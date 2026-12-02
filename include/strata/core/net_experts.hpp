@@ -1,0 +1,230 @@
+// SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#pragma once
+// Routed experts on another machine, over TCP (docs: NETWORK_MOE_RECON.md).
+//
+// The host keeps the dense weights, the state and its own expert tiers.  A worker holds a static set of experts (a
+// slice of (layer, expert) pairs) and answers one request per MoE layer: "these tokens, these experts, these router
+// weights" -> the weighted sum of those experts' outputs, one row per token.  Summing on the worker is what keeps the
+// reply to one row per token (5 KB as FP16) instead of one per expert; the host adds the partial rows into its own
+// combine.  The arithmetic is the CPU pool's native path (ggml-cpu's dot products), so a worker needs no GPU.
+//
+// The wire format has no pointers and no machine layout in it: fixed little-endian fields, so a worker on another
+// architecture (an Apple device) can speak it.  One request is in flight per window and layer: begin() sends,
+// finish() receives, and the host's own expert work runs in between.
+
+#include "strata/kernels/cpu/native_expert.hpp"
+#include "strata/kernels/cpu/pool.hpp"
+#include "strata/platform/tcp.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace strata::core::net {
+
+inline constexpr uint32_t kMagic = 0x58454E58u;   ///< "XNEX" read as little-endian bytes 58 4E 45 58
+inline constexpr uint16_t kVersion = 2;   ///< 2: Hold / HoldOk
+inline constexpr uint32_t kMaxTokens = 256;       ///< tokens per request (a decode window is at most 16)
+inline constexpr uint32_t kMaxEntriesPerToken = 32;
+
+enum class Msg : uint16_t { Hello = 1, HelloOk = 2, Request = 3, Result = 4, Error = 5, Bye = 6, Hold = 7, HoldOk = 8 };
+/// The element format of the rows on the wire.
+enum class Elem : uint8_t { F32 = 0, F16 = 1 };
+/// What a request's reply holds: one row per token, the weighted sum of that token's entries (Sum: the router's weights
+/// go with the request), or one row per entry, unweighted, in the entries' order (Rows: what the CPU pool writes, so the
+/// engine's combine is unchanged; five to ten times the bytes).
+enum class Reply : uint8_t { Sum = 0, Rows = 1 };
+
+/// One expert a token wants from the worker: row `tok` of the request's input, expert `expert`, the router's weight.
+struct Entry {
+    uint16_t tok = 0;
+    uint16_t expert = 0;
+    float weight = 0.0f;
+};
+
+/// acc[0, n) += w * row[0, n): the one accumulation both sides use, so the host and the tests add in the same way.
+void accumulate_rows(float* acc, const float* row, float w, int64_t n);
+
+/// What the host learns about the worker when it connects.
+struct WorkerInfo {
+    uint32_t n_embd = 0, n_layers = 0, n_expert = 0, threads = 0;
+    std::vector<uint8_t> held;   ///< n_layers x ceil(n_expert / 8) bits: the (layer, expert) pairs the worker holds
+    bool holds(int64_t layer, int64_t expert) const {
+        const size_t row = (n_expert + 7) / 8;
+        return layer >= 0 && layer < (int64_t) n_layers && expert >= 0 && expert < (int64_t) n_expert &&
+               (held[(size_t) layer * row + (size_t) (expert >> 3)] >> (expert & 7) & 1) != 0;
+    }
+};
+
+/// The host's end: one connection to one worker.
+class Client {
+public:
+    /// Connects and checks the worker's geometry against the host's (`n_embd`, `n_layers`, `n_expert`).
+    bool connect(const std::string& host, uint16_t port, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert,
+                 std::string& err);
+    void close();
+    bool connected() const { return sock_.valid(); }
+    const WorkerInfo& info() const { return info_; }
+    bool holds(int64_t layer, int64_t expert) const { return info_.holds(layer, expert); }
+    /// Asks the worker to hold `want` ((layer, expert) pairs, the host's most wanted first) and nothing else: it loads
+    /// what fits (its GPU first, then its RAM) and answers with what it holds now, which holds() then reports.  A worker
+    /// that cannot load a slice refuses (false with `err`).
+    bool hold(const std::vector<std::pair<int32_t, int32_t>>& want, std::string& err);
+
+    /// Sends the request for one layer: `x` is n_tok rows of n_embd floats (the layer's normed input), `entries` the
+    /// (token, expert, weight) triples the worker is to compute.  `x_elem` / `out_elem`: the rows' format going and
+    /// coming (FP16 halves each).  Returns at once; the worker computes while the host does its own share.
+    bool begin(int64_t layer, const float* x, int64_t n_tok, const Entry* entries, int64_t n_entries, Elem x_elem,
+               Elem out_elem, std::string& err, Reply reply = Reply::Sum);
+    /// Waits for the reply to the last begin().  `partial` is n_tok rows of n_embd floats (Sum): each token's weighted
+    /// sum of the worker's experts (zero for a token with no entry), which the host adds into its combine; or
+    /// n_entries rows (Rows): entry i's expert output, unweighted.
+    bool finish(float* partial, std::string& err);
+
+    // cumulative, for the per-window evidence line
+    double ms_begin() const { return ms_begin_; }
+    double ms_wait() const { return ms_wait_; }
+    double worker_ms() const { return worker_ms_; }
+    uint64_t bytes_sent() const { return sent_; }
+    uint64_t bytes_received() const { return received_; }
+    uint64_t requests() const { return requests_; }
+
+private:
+    platform::TcpSocket sock_;
+    WorkerInfo info_;
+    uint32_t window_ = 0;
+    bool pending_ = false;
+    int64_t pending_tok_ = 0, pending_entries_ = 0;
+    Reply pending_reply_ = Reply::Sum;
+    Elem pending_out_ = Elem::F32;
+    uint32_t pending_layer_ = 0;
+    double ms_begin_ = 0, ms_wait_ = 0, worker_ms_ = 0;
+    uint64_t sent_ = 0, received_ = 0, requests_ = 0;
+    std::vector<uint8_t> tx_, rx_;
+};
+
+/// A device beside the worker's CPU pool (a GPU holding some of the experts): for each request it takes the entries whose
+/// experts it holds and computes them while the pool does the rest.
+class Accelerator {
+public:
+    virtual ~Accelerator() = default;
+    /// Starts the entries this device holds (setting claimed[i] = 1 for each) and returns without waiting.  `x` is n_tok
+    /// rows of n_embd floats.  False with `err` on a failure.
+    virtual bool begin(int64_t layer, const float* x, int64_t n_tok, const Entry* entries, int64_t n_entries,
+                       uint8_t* claimed, std::string& err) = 0;
+    /// Waits for the last begin() and writes each claimed entry's row (the expert's output, unweighted, n_embd floats)
+    /// at rows + i * n_embd.
+    virtual bool finish(float* rows, std::string& err) = 0;
+};
+
+/// The worker's side: what it holds and how it computes.
+struct WorkerConfig {
+    int n_layers = 0, n_expert = 0;
+    /// The layers' native expert geometry (kernels::cpu::native_fmt), one per layer.
+    std::vector<kernels::cpu::NativeFmt> fmt;
+    /// The blob of (layer, expert) in `fmt[layer]`'s layout, or null where the worker does not hold it.  It must stay
+    /// valid for the worker's life (a mapped file, a RAM arena).
+    std::function<const uint8_t*(int64_t layer, int64_t expert)> blob;
+    /// Whether the worker holds (layer, expert): what it announces.  Unset: `blob` is asked.
+    std::function<bool(int64_t layer, int64_t expert)> holds;
+    /// Called once per request, before the blobs are asked, with the request's experts (a file source ages the blobs it
+    /// assembled for the layer before; the pointers `blob` returns then stay valid until the next call).  Optional.
+    std::function<void(int64_t layer, const int32_t* experts, int64_t n)> begin_layer;
+    /// Optional: a device that computes the experts it holds beside the CPU pool (the caller's; it outlives the worker).
+    Accelerator* accel = nullptr;
+    /// Optional: a host's Hold.  Loads `want` (most wanted first) as far as the machine holds it and drops what it held
+    /// before; `holds` and `blob` answer for the new set after it returns.  Unset: Hold is refused.
+    std::function<bool(const std::vector<std::pair<int32_t, int32_t>>& want, std::string& err)> assign;
+};
+
+class Worker {
+public:
+    /// `pool` computes the experts (the caller's: its threads, its placement).
+    Worker(WorkerConfig cfg, kernels::cpu::ExpertPool& pool) : cfg_(std::move(cfg)), pool_(pool) {}
+    bool listen(const std::string& bind_addr, uint16_t port, std::string& err);
+    uint16_t port() const { return port_; }
+    /// Serves connections one at a time until `stop` is set (checked every 100 ms while idle).
+    void serve(const std::atomic<bool>& stop);
+    uint64_t requests() const { return requests_; }
+
+private:
+    bool handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::string& err);
+    bool compute(uint32_t layer, int64_t n_tok, const float* x, const std::vector<Entry>& entries,
+                 std::vector<float>& partial, bool per_entry, std::string& err);
+    WorkerConfig cfg_;
+    kernels::cpu::ExpertPool& pool_;
+    platform::TcpSocket listener_;
+    uint16_t port_ = 0;
+    uint64_t requests_ = 0;
+    std::vector<kernels::cpu::NativeAct> act_;
+    std::vector<float> rows_;
+    std::vector<kernels::cpu::ExpertJobMulti> jobs_;
+    std::vector<uint8_t> claimed_;
+};
+
+}  // namespace strata::core::net
+
+namespace strata::core {
+
+/// The host's tier for the engine's expert dispatch (ExpertDispatch::net), in the shape of RemoteExperts: begin() claims
+/// the entries a CPU would serve that the worker holds, sends them and returns; owns() says which are claimed; finish()
+/// waits and writes each claimed entry's row (the expert's output, unweighted, as the CPU pool writes it) into `out`,
+/// so the GPU's combine is as it was.  The input rows go as FP32 and the output rows too unless `fp16_rows` (half the
+/// bytes; rounds the expert outputs to FP16, which the engine's checks have not seen).
+class NetExperts {
+public:
+    bool open(const std::string& host, uint16_t port, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert,
+              bool fp16_rows, std::string& err);
+    void close() { client_.close(); }
+    bool is_open() const { return client_.connected(); }
+    /// The worker holds (layer, expert): a CPU-served entry for it goes over the link.
+    bool holds(int64_t layer, int32_t expert) const { return client_.connected() && client_.holds(layer, expert); }
+    /// The split: the worker holds the experts this host would read from its files and no others.  `ranked`: every
+    /// (layer, expert) pair, the most used first (the profile; remote_ranking spreads the rest); `local(layer, expert)`:
+    /// the host keeps it in its VRAM or RAM.  The worker loads the others, the most used first, as far as its GPU and RAM
+    /// take them; `held` then counts the pairs it holds.  False with `err` when the worker refuses.
+    bool assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
+                const std::function<bool(int64_t, int64_t)>& local, int64_t& held, std::string& err);
+    /// `ids` (n_tok x k), `x` (n_tok rows of n_embd), `kind[i]` the plan's classification (-1: a CPU candidate; null:
+    /// every entry).  Sends one request for the claimed entries, if any.
+    /// `w` (n_tok x k, the router's weights as the combine applies them; null: none): with them the worker sends back
+    /// one weighted sum per token instead of one row per entry (a fifth to a tenth of the bytes), and finish() writes
+    /// each token's sum into its claimed entry of largest weight, divided by that weight, and zeros into its other
+    /// claimed entries, so the combine's w x row gives the sum.  Only the tokens with a claimed entry are sent.
+    bool begin(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
+               std::string& err, const float* w = nullptr);
+    bool owns(int64_t i) const { return i >= 0 && i < (int64_t) claimed_.size() && claimed_[(size_t) i] != 0; }
+    bool finish(float* out, std::string& err);
+    const net::Client& client() const { return client_; }
+    uint64_t claimed_entries() const { return claimed_total_; }
+    /// Cumulative counters for the run's report; two snapshots' difference is a stretch of it (the decode).
+    struct Stats {
+        uint64_t requests = 0, sent = 0, received = 0, entries = 0;
+        double ms_begin = 0, ms_wait = 0, worker_ms = 0;
+    };
+    Stats stats() const {
+        return {client_.requests(), client_.bytes_sent(), client_.bytes_received(), claimed_total_,
+                client_.ms_begin(), client_.ms_wait(), client_.worker_ms()};
+    }
+    /// One report line for the stretch from `since` to now over `rounds` (decode rounds, or tokens): the requests and
+    /// entries, the bytes each way, the host's wait in finish() and the worker's own compute, per round.
+    std::string report(const Stats& since, double rounds) const;
+
+private:
+    net::Client client_;
+    bool fp16_ = false, pending_ = false;
+    int64_t n_embd_ = 0;
+    std::vector<uint8_t> claimed_;
+    std::vector<net::Entry> entries_;
+    std::vector<int32_t> entry_row_;
+    std::vector<float> rows_, xs_, ws_;
+    std::vector<int32_t> tok_of_, slot_of_;   ///< Sum: per sent token its window token, and the slot its sum goes to
+    bool sum_ = false;
+    int64_t k_ = 0;
+    uint64_t claimed_total_ = 0;
+};
+
+}  // namespace strata::core

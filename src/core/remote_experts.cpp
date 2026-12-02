@@ -171,9 +171,9 @@ void RemoteExperts::close() {
 bool RemoteExperts::open(int device, int slots, int64_t layers, int64_t experts,
                          const std::vector<std::pair<int32_t, int32_t>>& ranked,
                          const ExpertCache& primary, ExpertSource& source,
-                         std::vector<uint8_t>& claimed, std::string& err, bool fit) {
+                         std::vector<uint8_t>& claimed, std::string& err, bool fit, bool allow_device0) {
     close();
-    if (device < 1 || device >= Runtime::count() || slots <= 0 || ranked.empty() ||
+    if (device < (allow_device0 ? 0 : 1) || device >= Runtime::count() || slots <= 0 || ranked.empty() ||
         layers <= 0 || experts <= 0 || claimed.size() != (size_t) layers * (size_t) experts) {
         err = "GPU" + std::to_string(device) + " experts: need the device, ranked experts and positive slot count";
         return false;

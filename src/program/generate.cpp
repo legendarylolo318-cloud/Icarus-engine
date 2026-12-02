@@ -51,6 +51,7 @@
 #include "strata/core/latent_share.hpp"
 #include "strata/core/pinned.hpp"
 #include "strata/core/remote_experts.hpp"
+#include "strata/core/net_experts.hpp"
 #include "strata/core/on_device.hpp"
 #include "strata/core/layer.hpp"
 #include "strata/core/layout.hpp"
@@ -335,6 +336,8 @@ struct Options {
     int expert_cache = -1;
     std::array<int, 3> expert_cache_remote{}; ///< CUDA1..3 slots; CUDA0 keeps dense/state/MTP
     std::string expert_cache_remote_placement = "stripe"; ///< stripe experts or assign complete layers to CUDA1..3
+    std::string net_experts;      ///< --net-experts HOST:PORT: a worker on another machine computes the experts it holds
+    bool net_experts_fp32 = false;   ///< --net-experts-fp32 (default: FP16 on the wire)
     bool expert_cache_cpu_order = false;
     /// **R4.2g.  ROUND 328 MEASURED THAT THE GLOBAL ADMISSION POLICY CANNOT WORK, AND THIS IS THE FIX.**
     /// The default policy hands out slots in arrival order from one counter shared by all 48 layers, so the
@@ -818,6 +821,10 @@ void usage() {
                  "  --vram-free-mib N    size the auto expert cache as if at most N MiB of VRAM were free at the\n"
                  "                       start (setup writes what its warm-up saw, less 32: the free VRAM moves a\n"
                  "                       few MiB between starts, the cache's slots with it, and the answers' bits)\n"
+                 "  --net-experts HOST:PORT  the experts a worker (xestrata-net-worker) on another machine holds are\n"
+                 "                       computed there instead of by the CPU (the experts this machine would read from\n"
+                 "                       its files; with it --adapt-every defaults to 0);\n"
+                 "                       --net-experts-fp32: the rows on the wire as FP32 (default FP16, half the bytes)\n"
                  "  --expert-cache-device1 N  pre-fill N experts on CUDA1 (experimental)\n"
                  "  --expert-cache-device2 N  pre-fill N more experts on CUDA2\n"
                  "  --expert-cache-device3 N  pre-fill N more experts on CUDA3\n"
@@ -995,13 +1002,13 @@ void drive_pool(void* user, const float* x_f, const int32_t* ids, const float* w
 }
 
 /// Plan v0.3 P6: the pool for a verify window.
-void drive_pool_multi(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
-                      int64_t tb, int64_t layer) {
+void drive_pool_multi(void* user, const float* x_f, const int32_t* ids, const float* w, int64_t n_tok, int64_t k,
+                      float* out, int64_t tb, int64_t layer) {
     Drive* t = (Drive*) user;
     t->d.layers = layer;
     t->d.lat_tb = tb;
     const Clock::time_point a = Clock::now();
-    strata::core::expert_pool_dispatch_multi(t->d, x_f, ids, n_tok, k, out);
+    strata::core::expert_pool_dispatch_multi(t->d, x_f, ids, n_tok, k, out, w);
     t->cpu_ms += std::chrono::duration<double, std::milli>(Clock::now() - a).count();
     ++t->calls;
     // the routing trace for the serve path: the same record format drive_pool writes (layer, k, ids, weights),
@@ -1036,8 +1043,8 @@ struct SplitDrive {
     const uint32_t* lat_xlseq[kMax] = {};         ///< its doorbell
     const uint8_t* lat_act0[kMax] = {};           ///< its q8_0 activation rows
 };
-void drive_pool_split(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
-                      int64_t tb, int64_t layer) {
+void drive_pool_split(void* user, const float* x_f, const int32_t* ids, const float* w, int64_t n_tok, int64_t k,
+                      float* out, int64_t tb, int64_t layer) {
     SplitDrive* s = (SplitDrive*) user;
     int st = 0;
     while (st + 1 < s->n && layer >= s->end[st]) ++st;
@@ -1049,7 +1056,7 @@ void drive_pool_split(void* user, const float* x_f, const int32_t* ids, int64_t 
     d.d.lat_xl = s->lat_xl[st];
     d.d.lat_xlseq = s->lat_xlseq[st];
     d.d.lat_act0 = s->lat_act0[st];
-    drive_pool_multi(s->base, x_f, ids, n_tok, k, out, tb, layer);
+    drive_pool_multi(s->base, x_f, ids, w, n_tok, k, out, tb, layer);
 }
 
 /// Layer split across GPUs: a later stage on its own device, with its own copy of the dense weights, a session, an
@@ -2579,6 +2586,8 @@ int main(int argc, char** argv) {
     shared.pool_cores = &o.pool_cores;
     shared.shared_expert_arena = &o.shared_expert_arena;
     shared.expert_cache_remote_placement = &o.expert_cache_remote_placement;
+    shared.net_experts = &o.net_experts;
+    shared.net_experts_fp32 = &o.net_experts_fp32;
     shared.expert_cache = &o.expert_cache;
     shared.gpu_consume = true;
     shared.cvec_files = &o.cvec_files;
@@ -2793,6 +2802,12 @@ int main(int argc, char** argv) {
     }
     // Layer split (multi-GPU): the later stages run layers [K_i, K_i+1) on their own GPUs (--split-device, default
     // the next discrete ones); "auto" chooses the K before anything is loaded (below).
+    // --net-experts: the adaptive tier, which reads the experts it swaps in from the files (the worker's among them), is
+    // off unless asked for (measured with Unsloth's UD-IQ4_XS over 1 GbE,
+    // 2026-12-01: 10.5 tok/s with it, 16.8 without)
+    if (!o.net_experts.empty()) {
+        if (!o.adapt_every_given) o.adapt_every = 0;
+    }
     // the RAM reserve: the experts' RAM copy, the pinned prompt buffers and the parked conversations leave it free
     if (o.ram_reserve_mib >= 0) strata::core::detail::set_ram_reserve_bytes((uint64_t) o.ram_reserve_mib << 20);
     o.conversation_cache_min_free_mib =
@@ -6483,9 +6498,34 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --net-experts: the worker's experts are computed there; a layer split has a dispatch per stage, which this does not reach
+    strata::core::NetExperts net_experts;
+    if (!o.net_experts.empty()) {
+        const size_t colon = o.net_experts.rfind(':');
+        const long port = colon == std::string::npos ? 0 : std::strtol(o.net_experts.c_str() + colon + 1, nullptr, 10);
+        if (colon == std::string::npos || colon == 0 || port <= 0 || port > 65535) {
+            std::fprintf(stderr, "xestrata generate: --net-experts takes HOST:PORT, not '%s'\n", o.net_experts.c_str());
+            return 1;
+        }
+        if (multi_gpu) {
+            std::fprintf(stderr, "xestrata generate: --net-experts does not go with a layer split\n");
+            return 1;
+        }
+        std::string nerr;
+        if (!net_experts.open(o.net_experts.substr(0, colon), (uint16_t) port, (uint32_t) g.n_embd, (uint32_t) g.n_layers,
+                              (uint32_t) g.n_expert, !o.net_experts_fp32, nerr)) {
+            std::fprintf(stderr, "xestrata generate: --net-experts %s: %s\n", o.net_experts.c_str(), nerr.c_str());
+            return 1;
+        }
+        std::fprintf(stderr, "xestrata generate: network worker %s connected (%u threads), rows as %s; its experts are "
+                             "named once this machine's tiers are filled\n",
+                     o.net_experts.c_str(), net_experts.client().info().threads, o.net_experts_fp32 ? "FP32" : "FP16");
+    }
+
     Drive drive;
     for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
         drive.d.remote[drive.d.remote_count++] = &remote_experts[(size_t) r];
+    if (net_experts.is_open()) drive.d.net = &net_experts;
     drive.d.hit_cpu_order = o.expert_cache_cpu_order;
     drive.d.split_rows = !o.no_split_rows;
     drive.d.pool = &pool;
@@ -7710,6 +7750,8 @@ int main(int argc, char** argv) {
         const Pin pin = !o.resident_pin || (pin_env != nullptr && std::strcmp(pin_env, "0") == 0) ? Pin::off
                         : pin_env != nullptr && std::strcmp(pin_env, "1") == 0 ? Pin::on
                                                                                : Pin::automatic;
+        // (--net-experts keeps the 8 GiB too: with 3 GiB, Unsloth's UD-IQ4_XS, whose experts the worker cannot all take,
+        // read the rest through a starved page cache and swapped, 4.1 tok/s against 17, 2026-12-01)
         if (!src.pin_cache_complement(xcache, err, pin, other_gpus, lend_from,
                                       strata::core::detail::ram_headroom(8ull << 30), budget,
                                       stages.empty() ? &profile : &profile_all)) {
@@ -7745,6 +7787,30 @@ int main(int argc, char** argv) {
                          (double) src.resident_bytes() / 1073741824.0, (long long) src.resident_count());
             mem_mark("the resident experts");
         }
+    }
+    // --net-experts, the split: the worker takes the experts this machine would read from its files (not in the VRAM
+    // cache, not in the RAM copy), the most used first, as far as its GPU and RAM hold them; the read-ahead skips them
+    if (net_experts.is_open()) {
+        const bool all_in_ram = srcp != &src;   // the arena: every expert in RAM, none for the worker
+        int64_t held = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!net_experts.assign(strata::core::remote_ranking(profile, g.n_layers, g.n_expert),
+                                [&](int64_t l, int64_t e) {
+                                    return all_in_ram || host_res[(size_t) (l * g.n_expert + e)] >= 0 ||
+                                           (src.complement_ready() && src.has_resident(l, e));
+                                },
+                                held, err)) {
+            std::fprintf(stderr, "xestrata generate: --net-experts %s: %s\n", o.net_experts.c_str(), err.c_str());
+            return 1;
+        }
+        std::vector<uint8_t> elsewhere((size_t) (g.n_layers * g.n_expert), 0);
+        for (int64_t l = 0; l < g.n_layers; ++l)
+            for (int64_t e = 0; e < g.n_expert; ++e)
+                elsewhere[(size_t) (l * g.n_expert + e)] = net_experts.holds(l, (int32_t) e) ? 1 : 0;
+        if (!all_in_ram) src.set_elsewhere(std::move(elsewhere));
+        std::fprintf(stderr, "xestrata generate: the network worker holds %lld of the experts this machine would read "
+                             "from its files (loaded in %.1f s)\n", (long long) held,
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     }
     // The experts the GPU does not hold read from the model files (--mmap-experts, no RAM copy): the window rule is
     // min-p unless --spec-window was given.  A round's time there swings with how many of its experts the SSD reads,
@@ -15299,6 +15365,7 @@ int main(int argc, char** argv) {
         const int64_t misses0 = drive.d.multi_misses, entries0 = drive.d.multi_entries;
         // the low-RAM mode's tiers during the decode only (the startup fill and the prompt read files too)
         const int64_t file_reads0 = src.file_reads(), ram_reads0 = src.ram_reads();
+        const strata::core::NetExperts::Stats net0 = net_experts.stats();
         const uint64_t file_bytes0 = src.file_read_bytes();
         const strata::core::FileExpertSource::IoCounters io0 = src.io_counters();
         const int64_t zc0 = src.zero_copies();
@@ -15603,6 +15670,8 @@ int main(int argc, char** argv) {
                         "file tier", (long long) (src.file_reads() - file_reads0),
                         (double) (src.file_read_bytes() - file_bytes0) / 1e6,
                         (double) (src.file_read_bytes() - file_bytes0) / 1e6 / (double) rounds);
+        if (rounds > 0 && net_experts.is_open())
+            std::printf("%-24s %s\n", "network experts", net_experts.report(net0, (double) rounds).c_str());
         if (rounds > 0 && src.io_stats()) {   // the Linux I/O path (upstream 149): the decode's file reads by page-cache residency
             const strata::core::FileExpertSource::IoCounters io = src.io_counters();
             std::printf("%-24s file reads: page cache held %.1f MB, not %.1f MB (mincore at the read); %lld computed from "

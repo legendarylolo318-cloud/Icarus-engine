@@ -35,6 +35,7 @@
 #include "strata/program/split_rules.hpp"
 #include "strata/core/expert_tier.hpp"
 #include "strata/core/remote_experts.hpp"
+#include "strata/core/net_experts.hpp"
 #include "strata/core/on_device.hpp"
 #include "strata/core/pinned.hpp"
 #include "strata/core/progress.hpp"
@@ -614,6 +615,7 @@ bool PlainModel::load(const PlainOptions& opt, std::string& err) {
     }
     finish_experts();
     if (!open_helpers(err)) return false;
+    if (!open_net_experts(err)) return false;
     strata::gpu::pin_reserve_release();   // loaded: the pinned memory's last reserve goes back
     set_adapt_period(4 * (int64_t) opt_.adapt_every);
     adapt_auto_ = adapt_period_ > 0 && !opt_.adapt_every_given;
@@ -2684,6 +2686,53 @@ bool PlainModel::open_helpers(std::string& err) {
     return true;
 }
 
+bool PlainModel::open_net_experts(std::string& err) {
+    if (opt_.net_experts.empty()) return true;
+    const size_t colon = opt_.net_experts.rfind(':');
+    const long port = colon == std::string::npos ? 0 : std::strtol(opt_.net_experts.c_str() + colon + 1, nullptr, 10);
+    if (colon == std::string::npos || colon == 0 || port <= 0 || port > 65535) {
+        err = "plain model: --net-experts takes HOST:PORT, not '" + opt_.net_experts + "'";
+        return false;
+    }
+    if (dense_) { err = "plain model: --net-experts: this model has no routed experts"; return false; }
+    auto net = std::make_shared<NetExperts>();
+    std::string why;
+    if (!net->open(opt_.net_experts.substr(0, colon), (uint16_t) port, (uint32_t) spec_.n_embd, (uint32_t) n_moe_,
+                   (uint32_t) spec_.n_expert, !opt_.net_experts_fp32, why)) {
+        err = "plain model: --net-experts " + opt_.net_experts + ": " + why;
+        return false;
+    }
+    // the split: the worker takes the experts this machine would read from its files (not in the VRAM tier, not in the
+    // RAM copy), the most used first, as far as its GPU and RAM hold them; the read-ahead skips them
+    const int64_t E = spec_.n_expert;
+    auto* file = dynamic_cast<FileExpertSource*>(src_own_.get());
+    int64_t held = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!net->assign(remote_ranking(prior_, n_moe_, E),
+                     [&](int64_t l, int64_t e) {
+                         return in_ram_ || file == nullptr || res_[(size_t) (l * E + e)] >= 0 ||
+                                (file->complement_ready() && file->has_resident(l, e));
+                     },
+                     held, why)) {
+        err = "plain model: --net-experts " + opt_.net_experts + ": " + why;
+        return false;
+    }
+    if (file != nullptr && !in_ram_) {
+        std::vector<uint8_t> elsewhere((size_t) (n_moe_ * E), 0);
+        for (int64_t l = 0; l < n_moe_; ++l)
+            for (int64_t e = 0; e < E; ++e) elsewhere[(size_t) (l * E + e)] = net->holds(l, (int32_t) e) ? 1 : 0;
+        file->set_elsewhere(std::move(elsewhere));
+    }
+    std::fprintf(stderr, "xestrata plain: network worker %s (%u threads) holds %lld of the experts this machine would "
+                 "read from its files (loaded in %.1f s), rows as %s\n", opt_.net_experts.c_str(),
+                 net->client().info().threads, (long long) held,
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                 opt_.net_experts_fp32 ? "FP32" : "FP16");
+    for (PlainModel* st : chain()) st->disp_.net = net.get();
+    net_ = std::move(net);
+    return true;
+}
+
 void PlainModel::finish_experts() {
     if (dense_) {   // no experts: every stage's weights in its VRAM
         for (PlainModel* st : chain())
@@ -4024,7 +4073,7 @@ bool PlainModel::reset(std::string& err) {
     return ok;
 }
 
-void PlainModel::pool_fn(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
+void PlainModel::pool_fn(void* user, const float* x_f, const int32_t* ids, const float* w, int64_t n_tok, int64_t k, float* out,
                          int64_t tb, int64_t layer) {
     PlainModel* m = (PlainModel*) user;
     // --batch-groups: the stages' threads take the pool (and its dispatch's buffers and helpers) one at a time
@@ -4036,7 +4085,7 @@ void PlainModel::pool_fn(void* user, const float* x_f, const int32_t* ids, int64
     m->dump_routes(layer, ids, n_tok, k);
     m->disp_.layers = layer;
     m->disp_.lat_tb = tb;
-    expert_pool_dispatch_multi(m->disp_, x_f, ids, n_tok, k, out);
+    expert_pool_dispatch_multi(m->disp_, x_f, ids, n_tok, k, out, w);
 }
 
 bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring, std::vector<strata::gpu::Graph*>& segs,

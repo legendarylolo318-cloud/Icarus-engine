@@ -6,6 +6,7 @@
 #include "strata/core/auto_pick.hpp"
 #include "strata/core/conversation_memory.hpp"
 #include "strata/core/remote_experts.hpp"
+#include "strata/core/net_experts.hpp"
 
 #include "strata/kernels/cpu/expert_layout.hpp"
 #include "strata/artifact/gguf_reader.hpp"
@@ -1654,6 +1655,7 @@ void FileExpertSource::warm(int64_t layer, const int64_t* experts, int64_t n) {
         const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) e;
         if (complement_ready_ && index < complement_offsets_.size() && complement_offsets_[index] != kNoComplement)
             continue;                                                    // in the RAM copy
+        if (index < elsewhere_.size() && elsewhere_[index] != 0) continue;   // on the network worker
         if (warm_stamp_) warm_stamp_[index].store(stamp, std::memory_order_relaxed);
         warm_count_.fetch_add(1, std::memory_order_relaxed);
         if (io_pf_ && direct_.empty() && gate_open()) {   // read it ahead on the I/O threads (instead of an madvise hint)
@@ -2839,7 +2841,7 @@ void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, cons
     const bool use_hits = graph_hits || (d.hits_ready() && d.decided);
     int64_t njobs = 0;
 
-    if (d.remote_count > 0) {
+    if (d.remote_count > 0 || d.net != nullptr) {
         int32_t kind[32];
         if (k > 32) {
             d.failed = true; d.fail = "remote experts: routing width exceeds 32"; return;
@@ -2853,6 +2855,16 @@ void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, cons
             if (!d.remote[r]->begin(d.layers, x_f, ids, 1, k, kind, d.host_res, remote_error)) {
                 d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
             }
+        // the worker on the network takes the entries still left for the CPU that it holds (a helper GPU's are marked
+        // by its own owns(); an entry both hold stays with the helper: kind is not changed here, so it is claimed
+        // by whichever is asked first, the helper)
+        if (d.net != nullptr) {
+            for (int r = 0; r < d.remote_count; ++r)
+                for (int64_t i = 0; i < k; ++i) if (d.remote[r]->owns(i)) kind[i] = 2;
+            if (!d.net->begin(d.layers, x_f, ids, 1, k, kind, remote_error)) {
+                d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
+            }
+        }
     }
 
     for (int64_t i = 0; i < k; ++i) {
@@ -2889,6 +2901,7 @@ void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, cons
 
         bool remote_owns = false;
         for (int r = 0; r < d.remote_count; ++r) remote_owns |= d.remote[r]->owns(i);
+        if (d.net != nullptr) remote_owns |= d.net->owns(i);
         if (remote_owns) {
             std::memset(out + (size_t) i * (size_t) n_embd, 0, (size_t) n_embd * sizeof(float));
             continue;
@@ -2907,12 +2920,15 @@ void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, cons
     // Plan v0.3 P4: rows of every expert across all threads (bitwise the same as `run`).
     if (d.split_rows) d.pool->run_split(d.jobs.data(), (int) njobs);
     else d.pool->run(d.jobs.data(), (int) njobs);
-    if (d.remote_count > 0) {
+    if (d.remote_count > 0 || d.net != nullptr) {
         static thread_local std::string remote_error;
         for (int r = 0; r < d.remote_count; ++r)
             if (!d.remote[r]->finish(out, remote_error)) {
                 d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
             }
+        if (d.net != nullptr && !d.net->finish(out, remote_error)) {
+            d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
+        }
     }
     ++d.layers;
     d.experts += k;
@@ -3318,7 +3334,7 @@ static void latent_cpu_run(ExpertDispatch& d, const int32_t* ids, int64_t n_tok,
 }
 
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
-                                float* out) {
+                                float* out, const float* w) {
     using namespace strata::kernels::cpu;
     if (d.failed) return;
     // (a window of more than MAXT tokens: an expert's tokens go to jobs of at most MAXT, as the CPU kernels take)
@@ -3376,7 +3392,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         auto helper_holds = [&](int32_t e) {
             for (int r = 0; r < d.remote_count; ++r)
                 if (d.remote[r]->holds(d.layers, e)) return true;
-            return false;
+            return d.net != nullptr && d.net->holds(d.layers, e);   // the network worker's too: never over PCIe
         };
         for (int64_t i = 0; i < n; ++i) {
             first_of[i] = i;
@@ -3437,7 +3453,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             return v != nullptr && std::strtol(v, nullptr, 10) != 0;
         }();
         int32_t standin = -1;
-        if (free_misses && d.remote_count == 0) {
+        if (free_misses && d.remote_count == 0 && d.net == nullptr) {
             for (int32_t e = 0; e < d.n_expert && standin < 0; ++e)
                 standin = d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e];
             if (standin >= 0) nmiss = 0;
@@ -3552,6 +3568,13 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             for (int64_t i = 0; i < n; ++i) if (d.remote[r]->owns(i)) kind[i] = 2;
         }
     }
+    if (d.net != nullptr) {   // the entries still left for the CPU that the network worker holds
+        static thread_local std::string net_error;
+        if (!d.net->begin(d.layers, x_f, ids, n_tok, k, kind, net_error, w)) {
+            d.failed = true; d.fail = net_error.c_str(); d.fail_layer = d.layers; return;
+        }
+        for (int64_t i = 0; i < n; ++i) if (d.net->owns(i)) kind[i] = 2;
+    }
     // the verify window's copy_rows_from_mapped zeroes the rows the GPU computed itself (STRATA_DEC_BATCH, the
     // default); STRATA_VERIFY_DEVICE_PLAN's copy_or_zero_from_mapped copies every row, so there the host still zeroes
     // them.  A layer with no row for the CPU quantizes no activation and fetches nothing (upstream a36be1db)
@@ -3567,8 +3590,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     // ---- the latent MoE (Edge0): the CPU share runs the A blobs over the window's D rows (the GPU computed D
     // and published them through the doorbell), then the U on the GPU from its q8_1 rows of h, or here.
     if (d.latent && any_cpu) {
-        if (d.remote_count > 0) {
-            d.failed = true; d.fail = "the latent MoE does not support helper GPUs"; d.fail_layer = d.layers;
+        if (d.remote_count > 0 || d.net != nullptr) {
+            d.failed = true; d.fail = "the latent MoE does not support helper GPUs or network experts"; d.fail_layer = d.layers;
             return;
         }
         static thread_local std::vector<int64_t> lmiss;
@@ -3699,12 +3722,15 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         if (native) d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data(), njobs);
         else d.pool->run_split_multi(d.jobs_multi.data(), njobs);
     }
-    if (d.remote_count > 0) {
+    if (d.remote_count > 0 || d.net != nullptr) {
         static thread_local std::string remote_error;
         for (int r = 0; r < d.remote_count; ++r)
             if (!d.remote[r]->finish(out, remote_error)) {
                 d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
             }
+        if (d.net != nullptr && !d.net->finish(out, remote_error)) {
+            d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
+        }
     }
     const auto c4 = std::chrono::steady_clock::now();
     pt("ran");
@@ -3713,7 +3739,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     d.ms_actq += ms(c1, c2);
     d.ms_jobs += ms(c2, c3);
     d.ms_run += ms(c3, c4);
-    if (split_m >= 0 && njobs > 0 && d.remote_count == 0) refine_split(d, split_m > 0, njobs, ms(c3, c4));
+    if (split_m >= 0 && njobs > 0 && d.remote_count == 0 && d.net == nullptr) refine_split(d, split_m > 0, njobs, ms(c3, c4));
     for (int64_t i = 0; i < n_tok * k; ++i) {
         const int64_t e = ids[i];
         if (e >= 0 && e < d.n_expert) d.job_of[(size_t) e] = -1;

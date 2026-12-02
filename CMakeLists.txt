@@ -216,10 +216,13 @@ target_link_libraries(strata-plan PRIVATE strata_plan)
 # ---- host-only platform and n-gram reader ----------------------------------
 # These never touched the GPU runtime; they sat inside the CUDA build only because their consumers did.
 add_library(strata_platform STATIC src/platform/memory.cpp src/platform/direct_file.cpp src/platform/process.cpp
-                                   src/platform/downgrade.cpp src/platform/io_priority.cpp)
+                                   src/platform/downgrade.cpp src/platform/io_priority.cpp src/platform/tcp.cpp)
 target_include_directories(strata_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 find_package(Threads REQUIRED)
 target_link_libraries(strata_platform PUBLIC strata_warnings Threads::Threads)
+if(WIN32)
+  target_link_libraries(strata_platform PUBLIC ws2_32)   # src/platform/tcp.cpp
+endif()
 
 # A video's frames in and out through the ffmpeg and ffprobe commands (host only; not linked into the engine's
 # start: a machine without ffmpeg runs everything but the video tools)
@@ -1950,6 +1953,26 @@ if(STRATA_NATIVE_EXPERTS)
                APPEND PROPERTY COMPILE_DEFINITIONS ${_strata_avxvnni})
   target_link_libraries(strata_kernels_cpu PUBLIC ggml-cpu ggml-base)
   target_compile_definitions(strata_kernels_cpu PUBLIC STRATA_NATIVE_EXPERTS=1)
+  # Routed experts on another machine over TCP (docs: NETWORK_MOE_RECON.md): the worker, the host's client, and a
+  # two-machine bench with synthetic experts.  CPU only: the worker computes with the pool's native path.
+  add_library(strata_net_experts STATIC src/core/net_experts.cpp)
+  target_link_libraries(strata_net_experts PUBLIC strata_kernels_cpu strata_platform)
+  if(TARGET strata_core)
+    target_link_libraries(strata_core PUBLIC strata_net_experts)   # ExpertDispatch::net
+    # serves a model's experts (read from its GGUF) to another machine's engine
+    add_executable(xestrata-net-worker src/core/net_worker_main.cpp)
+    target_link_libraries(xestrata-net-worker PRIVATE strata_engine strata_net_experts strata_artifact)
+  endif()
+  add_executable(xestrata-net-bench src/core/net_experts_bench.cpp)
+  target_link_libraries(xestrata-net-bench PRIVATE strata_net_experts)
+  target_include_directories(xestrata-net-bench PRIVATE src/core)
+  if(STRATA_BUILD_TESTS)
+    add_executable(net_experts_test src/core/net_experts_test.cpp)
+    target_link_libraries(net_experts_test PRIVATE strata_net_experts)
+    target_include_directories(net_experts_test PRIVATE src/core)
+    add_test(NAME net_experts_test COMMAND net_experts_test)
+    set_tests_properties(net_experts_test PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+  endif()
   if(STRATA_BUILD_TESTS)
     # the Q5_1 block dequantizer (a Q5_1 PLE table, upstream #651) against ggml's, synthetic blocks: no model, no GPU
     add_executable(dequant_q5_1_test tests/core/dequant_q5_1_test.cpp)

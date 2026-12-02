@@ -53,6 +53,7 @@ struct ExpertLayout;
 namespace strata::core {
 
 class RemoteExperts;
+class NetExperts;
 class LatentDense;
 struct LoadStats;
 
@@ -346,6 +347,7 @@ struct ExpertDispatch {
     RouterLookahead* lookahead = nullptr;   ///< CS-T: warms the next layer's predicted file-tier experts
     RemoteExperts* remote[3] = {}; ///< optional CUDA1..3 tiers for otherwise CPU-served rows
     int remote_count = 0;
+    NetExperts* net = nullptr;     ///< optional: a worker on another machine for otherwise CPU-served rows (--net-experts)
     int64_t n_expert = strata::kernels::cpu::NE;
 
     /// Counters, for the driver to report rather than for control flow.
@@ -619,8 +621,9 @@ void set_tail_skip_rank(int r);
 /// STRATA_ROUTE_TAIL_SKIP=auto: the serve start-up's rule picks the rank (7, or off with every expert in VRAM, 90% or
 /// more cached, or --batch slots)
 bool tail_skip_auto();
+/// `w` (n_tok x k, optional): the router's weights, for the network worker's weighted sums (NetExperts::begin).
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
-                                float* out);
+                                float* out, const float* w = nullptr);
 /// The routing counts expert_pool_dispatch_multi keeps for layer d.layers (d.usage, or d.route_rec by window), for a
 /// window whose experts ran without the pool (every one in VRAM: MoeWindow::resident_plan).
 void expert_pool_count(ExpertDispatch& d, const int32_t* ids, int64_t n_tok, int64_t k);
@@ -915,8 +918,12 @@ public:
     /// pages (the experts of the slots the prompt path borrows: their refill reads them again).  The mappings stay; a
     /// later read faults the bytes in from the file.  Returns the bytes released (0: nothing, or not Linux).
     uint64_t drop_cached_pages(const std::function<bool(int64_t, int64_t)>& keep);
+    /// --net-experts: the experts another machine computes (n_layers x n_expert flags, layer-major; empty: none).  The
+    /// read-ahead (`warm`) skips them, so the decode reads none of their bytes from the files.  Set before the decode.
+    void set_elsewhere(std::vector<uint8_t> flags) { elsewhere_ = std::move(flags); }
 
 private:
+    std::vector<uint8_t> elsewhere_;
     /// The RAM copy's blob of residency index `index` (through the rotation's ownership table when it is on), or null
     const uint8_t* resident_blob(size_t index) const;
     const uint8_t* mapped_blob(int64_t layer, int64_t expert) const;

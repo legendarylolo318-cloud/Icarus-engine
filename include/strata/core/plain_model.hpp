@@ -66,6 +66,7 @@ namespace strata::core {
 
 
 class RemoteExperts;
+class NetExperts;
 class PlainCpu;
 
 struct PlainOptions {
@@ -186,6 +187,10 @@ struct PlainOptions {
     /// (--expert-cache-remote-placement)
     std::array<int, 3> expert_cache_remote{};
     std::string expert_cache_remote_placement = "stripe";
+    /// --net-experts HOST:PORT: the experts a worker on another machine holds (xestrata-net-worker) are computed there
+    /// instead of by the CPU (core/net_experts.hpp); --net-experts-fp32: the rows on the wire as FP32 (default FP16)
+    std::string net_experts;
+    bool net_experts_fp32 = false;
     /// --split-roles any|helper and --split-skip-if-fits: the second GPU's role in --layer-split auto (a stage of the
     /// split, a helper expert cache, or none), as Qwen3.8-Flash-Next's (core/split_role.hpp)
     bool split_roles_helper = false;
@@ -628,6 +633,8 @@ public:
     bool replicate_cvec(std::string& err);
     /// STRATA_RAM_ADAPT's moves into the RAM copy so far
     int64_t ram_adapts() const { return complement_ != nullptr ? complement_->ram_adapts() : 0; }
+    /// --net-experts: the connection to the worker (null without one)
+    const NetExperts* net_experts() const { return net_.get(); }
     /// ...of them, copied out of a stage buffer
     int64_t ram_staged() const { return complement_ != nullptr ? complement_->ram_staged() : 0; }
     /// The layer split's first blocks after GPU 0's (empty: one GPU).
@@ -651,6 +658,9 @@ private:
     std::array<int, 3> helper_dev_{-1, -1, -1};
     std::array<std::unique_ptr<RemoteExperts>, 3> helpers_;
     bool open_helpers(std::string& err);
+    /// the root's --net-experts: the connection to the worker, in every stage's dispatch
+    std::shared_ptr<NetExperts> net_;
+    bool open_net_experts(std::string& err);
     /// The free slots of each layer take `want`'s (layer, expert) pairs in order, read in parallel; `filled`: how many
     bool fill_tier(const std::vector<std::pair<int64_t, int32_t>>& want, int64_t& filled, std::string& err);
     PlainModel* root_ = this;
@@ -1047,7 +1057,7 @@ private:
     static void prompt_gemm_free(PromptGemm* g);
     PromptGemm& prompt_gemm();
     std::unique_ptr<PromptGemm, void (*)(PromptGemm*)> prompt_gemm_{nullptr, nullptr};
-    static void pool_fn(void* user, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out,
+    static void pool_fn(void* user, const float* x_f, const int32_t* ids, const float* w, int64_t n_tok, int64_t k, float* out,
                         int64_t tb, int64_t layer);
 
     // GLM-5.3-Flash (glm5-next), plain_glm5.cpp

@@ -103,6 +103,8 @@ struct SharedOptionFields {
     std::string* pool_cores = nullptr;
     std::string* shared_expert_arena = nullptr;
     std::string* expert_cache_remote_placement = nullptr;
+    std::string* net_experts = nullptr;   ///< --net-experts HOST:PORT: a worker (xestrata-net-worker) on another machine
+    bool* net_experts_fp32 = nullptr;     ///< --net-experts-fp32: the rows on the wire as FP32 (default FP16)
     int* expert_cache = nullptr;         ///< auto -> -1
     bool gpu_consume = false;            ///< --gpu: applied at startup, before the runtime
     std::vector<std::pair<std::string, float>>* cvec_files = nullptr;
@@ -312,6 +314,8 @@ int parse_shared_option(const std::string& a, Next&& next, const SharedOptionFie
     if (a == "--dump-routing" && f.dump_routing) { *f.dump_routing = next(a.c_str()); return 1; }
     if (a == "--pool-cores" && f.pool_cores) { *f.pool_cores = next(a.c_str()); return 1; }
     if (a == "--shared-expert-arena" && f.shared_expert_arena) { *f.shared_expert_arena = next(a.c_str()); return 1; }
+    if (a == "--net-experts" && f.net_experts) { *f.net_experts = next(a.c_str()); return 1; }
+    if (a == "--net-experts-fp32" && f.net_experts_fp32) { *f.net_experts_fp32 = true; return 1; }
     if (a == "--expert-cache-remote-placement" && f.expert_cache_remote_placement) {
         *f.expert_cache_remote_placement = next(a.c_str()); return 1;
     }

@@ -126,3 +126,17 @@ Verdict:
 Suggested order for the future project (opinion): (1) wire `StageLink` over TCP/RDMA-less sockets for a 2-node layer split
 (desktop front, laptop back), measure; (2) add a `NetExperts` modeled on `RemoteExperts` for laptop-held cold experts; (3) phones/tablets
 as small layer stages or opportunistic expert hosts, only after the LAN numbers are real.
+
+## 6. Status: the first working piece (2026-12-01)
+
+Built and tested on the desktop (free mode, loopback only; not yet over the LAN, not yet in either engine):
+
+- `include/strata/platform/tcp.hpp`, `src/platform/tcp.cpp`: a blocking TCP socket (POSIX, and a Winsock branch that is `unverified`: not compiled).
+- `include/strata/core/net_experts.hpp`, `src/core/net_experts.cpp`: the wire protocol (16-byte header, Hello / Request / Result / Error, little-endian,
+  window numbers), `net::Worker` (holds a static expert set, computes with `ExpertPool::run_split_multi_native`, returns the
+  weighted per-token sum as FP32 or FP16) and `net::Client` (`begin` / `finish`, the `RemoteExperts` shape).
+- `net_experts_test` (CTest): worker and client in one process; FP32 replies are bit for bit the local pool's.
+- `xestrata-net-bench`: `server`, `client HOST` and `loopback` modes with synthetic experts, for the two-machine latency and compute numbers.
+
+Not done: hooking `Client` into `expert_pool_dispatch_multi` (both engines), the host-side combine of the partial rows, a worker
+that reads real GGUF experts, placement (which experts go to the worker), prefill, reconnects.

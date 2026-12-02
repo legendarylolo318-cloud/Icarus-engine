@@ -34,6 +34,7 @@
 #include "strata/core/dflash2.hpp"
 #include "strata/core/window_rows.hpp"
 #include "strata/core/plain_model.hpp"
+#include "strata/core/net_experts.hpp"
 #include "strata/core/auto_pick.hpp"
 #include "strata/core/runtime.hpp"
 #include "strata/core/control_vector.hpp"
@@ -2627,6 +2628,10 @@ static void plain_usage(const std::string& arch) {
                  "                       which computes the rows routed to them instead of the CPU\n"
                  "  --expert-cache-remote-placement stripe|layer  the helpers' experts dealt out in turn (default), or\n"
                  "                       each layer's to one helper\n"
+                 "  --net-experts HOST:PORT  the experts a worker (xestrata-net-worker) on another machine holds are\n"
+                 "                       computed there instead of by the CPU (the experts this machine would read from\n"
+                 "                       its files; with it --adapt-every defaults to 0);\n"
+                 "                       --net-experts-fp32: the rows on the wire as FP32 (default FP16, half the bytes)\n"
                  "  --pipeline-windows N  with a layer split: 1 (the default there), the windows a prompt is read\n"
                  "                       through pipelined over the stages; 2 (two stages, the MTP layer) the decode\n"
                  "                       too, the first stage on a guess of the next window; 0 serial\n"
@@ -2805,6 +2810,8 @@ int plain_main(int argc, char** argv) {
     shared.batch = &opt.batch_slots;
     shared.batch_clamp0 = true;
     shared.expert_cache_remote = opt.expert_cache_remote.data();
+    shared.net_experts = &opt.net_experts;
+    shared.net_experts_fp32 = &opt.net_experts_fp32;
     shared.expert_cache_remote_clamp0 = true;
     shared.split_roles_helper = &opt.split_roles_helper;
     shared.split_skip_if_fits = &opt.split_skip_if_fits;
@@ -3198,6 +3205,9 @@ int plain_main(int argc, char** argv) {
                                 "mtp or auto drafts with the model's MTP layer");
         }
     }
+    // --net-experts: the adaptive tier reads the experts it swaps in from the files, which the worker now holds (as
+    // generate.cpp's): off unless asked for
+    if (!opt.net_experts.empty() && !opt.adapt_every_given) opt.adapt_every = 0;
     if (!model.load(opt, err) || !model.prompt_warm(err)) return start_failed(err);
     if (const auto& rs = model.rope_full(); rs.type != strata::kernels::RopeScalingType::None) {
         std::fprintf(stderr, "xestrata (%s): rope scaling %s, factor %.6g (freq_scale %.6g, base %.6g, mscale %.6f), "
@@ -3367,6 +3377,9 @@ int plain_main(int argc, char** argv) {
         std::fprintf(stderr, "xestrata (%s): below the VRAM tier: %lld routed entries read over PCIe; experts taken "
                              "from RAM %lld, from the files %lld (%.1f MB)\n", arch.c_str(), (long long) model.offloaded(),
                      (long long) model.ram_reads(), (long long) model.file_reads(), (double) model.file_read_bytes() / 1e6);
+    if (const strata::core::NetExperts* net = model.net_experts(); net != nullptr)   // the whole run, by token
+        std::fprintf(stderr, "xestrata (%s): network experts, a generated token: %s\n", arch.c_str(),
+                     net->report({}, (double) std::max<size_t>(1, produced.size())).c_str());
     if (model.ram_adapts() > 0)
         std::fprintf(stderr, "xestrata (%s): %lld experts moved into the RAM copy in the places of unused ones, %lld of "
                              "them out of a stage buffer (XESTRATA_RAM_ADAPT)\n", arch.c_str(),
