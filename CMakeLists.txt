@@ -1956,7 +1956,7 @@ if(STRATA_NATIVE_EXPERTS)
   target_compile_definitions(strata_kernels_cpu PUBLIC STRATA_NATIVE_EXPERTS=1)
   # Routed experts on another machine over TCP (docs: NETWORK_MOE_RECON.md): the worker, the host's client, and a
   # two-machine bench with synthetic experts.  CPU only: the worker computes with the pool's native path.
-  add_library(strata_net_experts STATIC src/core/net_experts.cpp)
+  add_library(strata_net_experts STATIC src/core/net_experts.cpp src/core/blob_store.cpp)
   target_link_libraries(strata_net_experts PUBLIC strata_kernels_cpu strata_platform)
   if(TARGET strata_core)
     target_link_libraries(strata_core PUBLIC strata_net_experts)   # ExpertDispatch::net

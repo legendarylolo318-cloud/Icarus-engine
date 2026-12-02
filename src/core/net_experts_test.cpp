@@ -10,7 +10,9 @@
 // does not hold, a model of another shape, and a reply for the wrong window.
 #include "net_synth.hpp"
 
+#include "strata/core/blob_store.hpp"
 #include "strata/core/net_experts.hpp"
+#include "strata/kernels/cpu/expert_layout.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -19,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -225,7 +228,7 @@ int main() {
             return held[(size_t) (l * kExperts + e)] ? blobs[(size_t) ((l * kExperts + e) % kBlobs)].data() : nullptr;
         };
         std::vector<std::pair<int32_t, int32_t>> asked;
-        hc.assign = [&](const std::vector<std::pair<int32_t, int32_t>>& want, std::string&) {
+        hc.assign = [&](const std::vector<std::pair<int32_t, int32_t>>& want, net::HostBlobs&, std::string&) {
             asked = want;
             std::fill(held.begin(), held.end(), 0);
             for (size_t i = 0; i < want.size() && i < (size_t) room; ++i)
@@ -288,6 +291,148 @@ int main() {
         strata::platform::Sha256 h;
         for (const char c : two) h.update(&c, 1);
         check(hex(h.finish()) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "SHA-256 in pieces");
+        std::vector<uint8_t> long_one(100003);
+        for (size_t i = 0; i < long_one.size(); ++i) long_one[i] = (uint8_t) (i * 131 + i / 7);
+        for (const size_t n : {(size_t) 55, (size_t) 56, (size_t) 64, (size_t) 65, (size_t) 4096, long_one.size()})
+            check(strata::platform::sha256(long_one.data(), n) == strata::platform::sha256_scalar(long_one.data(), n),
+                  "SHA-256 by the CPU's instructions is the scalar one");
+    }
+
+    // a worker without model files: the host's layout, the hashes and the bytes it does not have, kept on its disk
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / ("xestrata-net-test-" + std::to_string(std::random_device{}()));
+        strata::core::BlobStore store;
+        check(store.open(dir, 1ull << 30, 0, err), "the store opens");
+        std::vector<std::vector<uint8_t>> mem((size_t) (kLayers * kExperts));
+        std::vector<cpu::NativeFmt> got_fmt;
+        int from_host = 0;
+        net::WorkerConfig sc;
+        sc.configure = [&](const std::vector<cpu::NativeFmt>& fmt, int64_t n_expert, std::string& why) {
+            got_fmt = fmt;
+            if (n_expert != kExperts) { why = "not the test's"; return false; }
+            return true;
+        };
+        sc.holds = [&](int64_t l, int64_t e) { return !mem[(size_t) (l * kExperts + e)].empty(); };
+        sc.blob = [&](int64_t l, int64_t e) -> const uint8_t* {
+            const auto& b = mem[(size_t) (l * kExperts + e)];
+            return b.empty() ? nullptr : b.data();
+        };
+        sc.assign = [&](const std::vector<std::pair<int32_t, int32_t>>& want, net::HostBlobs& h, std::string& why) {
+            for (auto& b : mem) b.clear();
+            from_host = 0;
+            std::vector<strata::platform::Sha256Digest> ids;
+            if (!h.hashes(want, 0, (uint32_t) want.size(), ids, why)) return false;
+            for (size_t i = 0; i < want.size(); ++i) {
+                auto& b = mem[(size_t) (want[i].first * kExperts + want[i].second)];
+                b.resize(got_fmt[(size_t) want[i].first].bytes);
+                if (store.read(ids[i], b.data(), b.size())) continue;
+                if (!h.blob(want[i].first, want[i].second, b.data(), b.size(), why)) return false;
+                if (strata::platform::sha256(b.data(), b.size()) != ids[i]) { why = "hash"; return false; }
+                store.write(ids[i], b.data(), b.size());
+                ++from_host;
+            }
+            return true;
+        };
+        sc.on_disconnect = [&] { for (auto& b : mem) b.clear(); };
+        net::Worker sw(sc, pool);
+        check(sw.listen("127.0.0.1", 0, err), "listen (no model files)");
+        std::atomic<bool> sstop{false};
+        std::thread ss([&] { sw.serve(sstop); });
+        const std::vector<cpu::NativeFmt> layers((size_t) kLayers, f);
+        const auto print = net::layout_fingerprint(layers);
+        {
+            net::Client c;
+            check(!c.connect("127.0.0.1", sw.port(), (uint32_t) cpu::H, kLayers, kExperts, err, &print) && c.refused(),
+                  "a host that sends no layout is refused");
+            auto bad = layers;
+            for (const int t : {4, 77, -1, 1 << 30}) {   // one ggml removed, and ones it never had
+                bad[1].gu_type = t;
+                check(!c.connect("127.0.0.1", sw.port(), (uint32_t) cpu::H, kLayers, kExperts, err, &print, 5000, &bad) && c.refused(),
+                      "a layout with an unknown type is refused");
+            }
+            bad = layers;
+            bad[1].n_ff = 1 << 20;
+            check(!c.connect("127.0.0.1", sw.port(), (uint32_t) cpu::H, kLayers, kExperts, err, &print, 5000, &bad) && c.refused(),
+                  "a layout out of range is refused");
+            check(c.connect("127.0.0.1", sw.port(), (uint32_t) cpu::H, kLayers, kExperts, err, &print, 5000, &layers) &&
+                      c.info().streams, "the host's layout is taken");
+            check(net::layout_fingerprint(got_fmt) == print, "and is the host's");
+            net::LinkSpeed sp;
+            check(c.measure(sp, 5, 1 << 20, 2000, err) && sp.rtt_ms > 0 && sp.mb_s > 0, "the link is measured");
+            check(!c.hold({{0, 0}}, err) && !c.connected(), "a Hold without the experts behind it fails and ends the link");
+        }
+        std::vector<std::vector<uint8_t>> mine((size_t) (kLayers * kExperts));   // each expert its own bytes
+        for (int i = 0; i < kLayers * kExperts; ++i) net::test::synth_native_blob(f, 100 + i, mine[(size_t) i]);
+        const auto mb = [&](int64_t l, int64_t e, std::vector<uint8_t>& b) { b = mine[(size_t) (l * kExperts + e)]; return true; };
+        const auto loc = [](int64_t, int64_t e) { return e % 2 == 0; };
+        const int wanted = kLayers * kExperts / 2;
+        std::vector<float> x((size_t) cpu::H, 0.5f), one((size_t) cpu::H), two((size_t) cpu::H);
+        const int32_t id[1] = {3};
+        const auto load = [&](std::vector<float>& out, uint64_t& sent) {
+            strata::core::NetExperts ne;
+            int64_t n = 0;
+            return ne.open("127.0.0.1", sw.port(), (uint32_t) cpu::H, kLayers, kExperts, false, err) &&
+                   ne.assign({}, loc, n, err, mb) && n == wanted && ne.begin(1, x.data(), id, 1, 1, nullptr, err) && ne.owns(0) &&
+                   ne.finish(out.data(), err) && ((sent = ne.client().hold_sent()), true);
+        };
+        // NetExperts takes the layout from the process's expert layout, as the engines do
+        cpu::ExpertLayout lay;
+        lay.native = true;
+        lay.n_layers = kLayers;
+        lay.n_expert = kExperts;
+        lay.fmt = layers;
+        lay.offset.assign((size_t) kLayers, 0);
+        lay.bytes.assign((size_t) kLayers, f.bytes);
+        lay.max_blob = f.bytes;
+        const cpu::ExpertLayout before = cpu::expert_layout();
+        cpu::expert_layout_set(lay);
+        uint64_t sent = 0;
+        check(load(one, sent) && from_host == wanted && sent == (uint64_t) wanted * f.bytes, "the first load sends every expert");
+        check(load(two, sent) && from_host == 0 && sent == 0, "the second sends none");
+        check(std::memcmp(one.data(), two.data(), one.size() * sizeof(float)) == 0, "and computes the same");
+        {   // a damaged file, and a half-written one
+            int hit = 0;
+            for (const auto& it : fs::recursive_directory_iterator(dir))
+                if (it.is_regular_file() && hit++ == 0) {
+                    std::FILE* fp = std::fopen(it.path().string().c_str(), "r+b");
+                    std::fputc(0x5a, fp);
+                    std::fputc(0xa5, fp);
+                    std::fclose(fp);
+                }
+            check(load(two, sent) && from_host == 1 && store.damaged() == 1, "a damaged one is sent again");
+            check(std::memcmp(one.data(), two.data(), one.size() * sizeof(float)) == 0, "and computes the same too");
+            std::FILE* fp = std::fopen((dir / "x.part").string().c_str(), "wb");
+            std::fclose(fp);
+            store.mark();
+            check(store.prune() == 0 && !fs::exists(dir / "x.part"), "an interrupted write is cleaned up");
+        }
+        {   // pruning: the oldest go, the ones used since the mark stay
+            const uint64_t all = (uint64_t) wanted * f.bytes, half = (uint64_t) (wanted / 2) * f.bytes;
+            strata::core::BlobStore small;
+            check(small.open(dir, half, 0, err), "a smaller limit");
+            const auto keep = strata::platform::sha256(mine[1].data(), mine[1].size());
+            std::vector<uint8_t> b(f.bytes);
+            check(small.read(keep, b.data(), b.size()), "one is used");
+            check(small.prune() == all - half && small.read(keep, b.data(), b.size()), "down to the limit, not the one used");
+            strata::core::BlobStore full;
+            check(full.open(dir, 1ull << 40, UINT64_MAX / 4, err) && !full.write(keep, b.data(), b.size()), "a full disk takes none");
+        }
+        cpu::expert_layout_set(before);
+        sstop = true;
+        ss.join();
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        // a host that is not on the list
+        sc.allow = {"192.0.2.1"};
+        net::Worker aw(sc, pool);
+        check(aw.listen("127.0.0.1", 0, err), "listen (allow)");
+        std::atomic<bool> astop{false};
+        std::thread as([&] { aw.serve(astop); });
+        net::Client c;
+        check(!c.connect("127.0.0.1", aw.port(), (uint32_t) cpu::H, kLayers, kExperts, err, &print, 2000, &layers), "a stranger is turned away");
+        astop = true;
+        as.join();
     }
 
     // a lost worker: the layout and the weights compared, a worker that stops answering, a stranger that says nothing, and
@@ -308,7 +453,7 @@ int main() {
         hc.begin_layer = [&](int64_t, const int32_t*, int64_t) {
             if (const int ms = stall_ms.exchange(0); ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
         };
-        hc.assign = [&](const std::vector<std::pair<int32_t, int32_t>>& want, std::string&) {
+        hc.assign = [&](const std::vector<std::pair<int32_t, int32_t>>& want, net::HostBlobs&, std::string&) {
             std::fill(held.begin(), held.end(), 0);
             for (const auto& [l, e] : want) held[(size_t) (l * kExperts + e)] = 1;
             return true;

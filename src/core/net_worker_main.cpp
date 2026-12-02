@@ -2,8 +2,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // xestrata-net-worker: serves a model's routed experts to another machine's engine (--net-experts HOST:PORT).
 //
-//   xestrata-net-worker --model MODEL.gguf [--port 5555] [--bind ADDR] [--from-layer N] [--workers N]
-//                       [--gpu-experts N|auto] [--gpu-device D] [--ram-gib G] [--hold-all] [--mtp]
+//   xestrata-net-worker --allow ADDR[,ADDR...]|any [--cache DIR|off] [--cache-gib G] [options]
+//   xestrata-net-worker --model MODEL.gguf [--allow ADDR...] [--from-layer N] [--hold-all] [--mtp] [options]
+//   options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D] [--ram-gib G]
+//
+// Without --model the worker needs no model files and serves any model: the host sends its experts' layout, and during a
+// Hold the worker asks for the experts' SHA-256, takes those it has from its disk (--cache, default the user's cache
+// folder, at most --cache-gib, default 64, and never the disk's last 10 GiB) and gets the others from the host.  Every
+// expert is compared with its hash, wherever it came from.  --allow names the hosts' addresses; nothing else tells a host
+// from a stranger yet, so it must be given there ("any" on a network of your own).
+//
+// With --model the experts are read from that file:
 //
 // The split (the default): the worker holds nothing until the host's Hold names the experts the host would otherwise
 // read from its own files, the most used first.  The worker keeps as many as fit in the VRAM of GPU D (default 0;
@@ -17,6 +26,7 @@
 // native kernels (the CPU pool, and the GPU tier's grouped kernels).
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/artifact/model_spec.hpp"
+#include "strata/core/blob_store.hpp"
 #include "strata/core/conversation_memory.hpp"
 #include "strata/core/expert_source.hpp"
 #include "strata/core/expert_cache.hpp"
@@ -32,7 +42,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -92,20 +104,110 @@ private:
     const uint8_t* owned_ = nullptr;
 };
 
+/// The experts of a worker without model files: from its disk where the store has them, else from the host whose Hold
+/// runs.  Each one's bytes are compared with the SHA-256 the host gave for it.
+class HostSource final : public strata::core::ExpertSource {
+public:
+    strata::core::BlobStore store;
+    std::atomic<uint32_t> done{0}, from_disk{0}, unstored{0};
+    std::atomic<uint64_t> received{0};
+
+    void reset(int64_t layers, int64_t experts) {
+        E_ = experts;
+        id_.assign((size_t) (layers * experts), {});
+        known_.assign((size_t) (layers * experts), 0);
+    }
+    /// A Hold begins: `order` is what it names (kept until end()), `planned` about how many will be loaded.
+    void begin(net::HostBlobs& host, const std::vector<std::pair<int32_t, int32_t>>& order, uint32_t planned) {
+        host_ = &host;
+        order_ = order;
+        planned_ = planned;
+        at_.assign(id_.size(), 0);
+        for (size_t i = 0; i < order_.size(); ++i) at_[(size_t) order_[i].first * E_ + order_[i].second] = i;
+        std::fill(known_.begin(), known_.end(), 0);   // another host, or other weights of the same shape
+        done = from_disk = unstored = 0;
+        received = 0;
+        why_.clear();
+        store.mark();
+    }
+    void end() { host_ = nullptr; }
+    std::string why() { const std::lock_guard<std::mutex> lock(mu_); return why_; }
+
+    const uint8_t* blob(int64_t l, int64_t e) override {
+        buf_.resize((size_t) strata::kernels::cpu::expert_layout().blob_bytes(l, e));
+        return copy_blob(l, e, buf_.data()) ? buf_.data() : nullptr;
+    }
+    bool copy_blob(int64_t l, int64_t e, uint8_t* dst) override {
+        const size_t n = (size_t) strata::kernels::cpu::expert_layout().blob_bytes(l, e), i = (size_t) (l * E_ + e);
+        strata::platform::Sha256Digest id;
+        {
+            const std::lock_guard<std::mutex> lock(mu_);
+            if (!known_[i] && !ask_from(i)) return false;
+            id = id_[i];
+        }
+        if (store.read(id, dst, n)) { ++done; ++from_disk; return true; }
+        {
+            const std::lock_guard<std::mutex> lock(mu_);
+            if (host_ == nullptr) { why_ = "an expert is no longer on this disk"; return false; }
+            if (!host_->blob(l, e, dst, n, why_)) return false;
+        }
+        if (strata::platform::sha256(dst, n) != id) {
+            const std::lock_guard<std::mutex> lock(mu_);
+            why_ = "the host sent an expert that does not match its hash";
+            return false;
+        }
+        received += n;
+        if (store.is_open() && !store.write(id, dst, n)) ++unstored;
+        ++done;
+        return true;
+    }
+
+private:
+    /// The hashes of expert `i` and of those after it in the Hold's order.  Under mu_.
+    bool ask_from(size_t i) {
+        if (host_ == nullptr) { why_ = "an expert outside this Hold"; return false; }
+        std::vector<std::pair<int32_t, int32_t>> ask;
+        for (size_t k = at_[i]; k < order_.size() && ask.size() < 128; ++k)
+            if (!known_[(size_t) order_[k].first * E_ + order_[k].second]) ask.push_back(order_[k]);
+        std::vector<strata::platform::Sha256Digest> ids;
+        if (!host_->hashes(ask, done, planned_, ids, why_)) return false;
+        for (size_t k = 0; k < ask.size(); ++k) {
+            const size_t j = (size_t) ask[k].first * E_ + ask[k].second;
+            id_[j] = ids[k];
+            known_[j] = 1;
+        }
+        if (!known_[i]) why_ = "an expert outside this Hold";
+        return known_[i] != 0;
+    }
+    std::mutex mu_;   ///< the link to the host, the hashes and why_
+    net::HostBlobs* host_ = nullptr;
+    std::vector<std::pair<int32_t, int32_t>> order_;
+    std::vector<size_t> at_;
+    std::vector<strata::platform::Sha256Digest> id_;
+    std::vector<uint8_t> known_, buf_;
+    uint32_t planned_ = 0;
+    int64_t E_ = 0;
+    std::string why_;
+};
+
 std::atomic<bool> g_stop{false};
 void on_signal(int) { g_stop = true; }
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: xestrata-net-worker --model MODEL.gguf [--port 5555] [--bind ADDR] [--from-layer N] "
-                 "[--workers N] [--gpu-experts N|auto] [--gpu-device D] [--ram-gib G] [--hold-all] [--mtp]\n");
+                 "usage: xestrata-net-worker --allow ADDR[,ADDR...]|any [--cache DIR|off] [--cache-gib G] [options]\n"
+                 "       xestrata-net-worker --model MODEL.gguf [--allow ADDR...] [--from-layer N] [--hold-all] [--mtp] [options]\n"
+                 "options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D] [--ram-gib G]\n"
+                 "Without --model this machine needs no model files: the host, whose address --allow names, sends what it "
+                 "is to hold.\n");
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     namespace cpu = strata::kernels::cpu;
-    std::string model, bind;
+    std::string model, bind, allow, cache;
+    double cache_gib = 64;
     int port = 5555, from_layer = 0, workers = 0, gpu_experts = 0, gpu_device = 0;
     double ram_gib = -1;
     bool with_mtp = false, hold_all = false;
@@ -119,52 +221,68 @@ int main(int argc, char** argv) {
                       : a == "--gpu-experts" ? (i + 1 < argc && (gpu_experts = std::strcmp(argv[i + 1], "auto") == 0
                                                                       ? -1 : std::atoi(argv[i + 1])) != 0 && ++i)
                       : a == "--ram-gib" ? (i + 1 < argc && (ram_gib = std::atof(argv[++i])) >= 0)
+                      : a == "--allow" ? next(allow) : a == "--cache" ? next(cache)
+                      : a == "--cache-gib" ? (i + 1 < argc && (cache_gib = std::atof(argv[++i])) >= 0)
                       : a == "--hold-all" ? (hold_all = true)
                       : a == "--mtp" ? (with_mtp = true) : false;
         if (!ok) { usage(); return 2; }
     }
-    if (model.empty()) { usage(); return 2; }
+    const bool streams = model.empty();   // no model files: the host sends the layout and the experts
+    if (streams && (allow.empty() || hold_all || with_mtp || from_layer != 0)) { usage(); return 2; }
 
     std::string err;
     strata::ModelSpec spec;
     std::vector<int64_t> blocks;
-    try {
-        const strata::GgufModel gguf = strata::GgufModel::open(model);
-        if (!strata::read_model_spec(gguf.meta(), spec, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
-    } catch (const std::exception& e) {
-        std::fprintf(stderr, "%s: %s\n", model.c_str(), e.what());
-        return 1;
-    }
-    for (int64_t l = 0; l < spec.n_layer; ++l) if (spec.layer_routes(l)) blocks.push_back(l);
-    if (with_mtp && spec.n_nextn == 1) blocks.push_back(spec.n_layer);   // the MTP layer's experts: the engine's last MoE layer
-    if (blocks.empty()) { std::fprintf(stderr, "%s has no routed experts\n", model.c_str()); return 1; }
-    if (!strata::core::expert_layout_from_gguf(model, blocks, spec.n_expert, spec.n_embd, spec.n_ff_exp, err)) {
-        std::fprintf(stderr, "%s\n", err.c_str());
-        return 1;
-    }
-    const cpu::ExpertLayout& lay = cpu::expert_layout();
-    if (lay.mixed()) { std::fprintf(stderr, "this model's experts differ from expert to expert: not served yet\n"); return 1; }
-    for (const cpu::NativeFmt& f : lay.fmt)
-        if (f.had_block != 0 || f.r1q2 || f.gu_colscale != nullptr) {
-            std::fprintf(stderr, "this model's experts are folded, rotated or latent: not served yet\n");
+    strata::core::FileExpertSource file;
+    HostSource host;
+    if (streams) {
+        if (cache != "off") {
+            const std::filesystem::path dir = cache.empty() ? strata::core::BlobStore::default_dir() : std::filesystem::path(cache);
+            if (dir.empty() || !host.store.open(dir, (uint64_t) (cache_gib * 1073741824.0), 10ull << 30, err)) {
+                std::fprintf(stderr, "the cache: %s (--cache DIR, or --cache off)\n", dir.empty() ? "no home folder" : err.c_str());
+                return 1;
+            }
+        }
+    } else {
+        try {
+            const strata::GgufModel gguf = strata::GgufModel::open(model);
+            if (!strata::read_model_spec(gguf.meta(), spec, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "%s: %s\n", model.c_str(), e.what());
             return 1;
         }
-    from_layer = std::max(0, std::min(from_layer, (int) lay.n_layers));
-
-    strata::core::FileExpertSource src;
-    src.set_gguf(model);
-    if (!src.open(std::string(), lay.n_layers, spec.n_expert, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (int64_t l = 0; l < spec.n_layer; ++l) if (spec.layer_routes(l)) blocks.push_back(l);
+        if (with_mtp && spec.n_nextn == 1) blocks.push_back(spec.n_layer);   // the MTP layer's experts: the engine's last MoE layer
+        if (blocks.empty()) { std::fprintf(stderr, "%s has no routed experts\n", model.c_str()); return 1; }
+        if (!strata::core::expert_layout_from_gguf(model, blocks, spec.n_expert, spec.n_embd, spec.n_ff_exp, err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        const cpu::ExpertLayout& lay = cpu::expert_layout();
+        if (lay.mixed()) { std::fprintf(stderr, "this model's experts differ from expert to expert: not served yet\n"); return 1; }
+        for (const cpu::NativeFmt& f : lay.fmt)
+            if (f.had_block != 0 || f.r1q2 || f.gu_colscale != nullptr) {
+                std::fprintf(stderr, "this model's experts are folded, rotated or latent: not served yet\n");
+                return 1;
+            }
+        from_layer = std::max(0, std::min(from_layer, (int) lay.n_layers));
+        file.set_gguf(model);
+        if (!file.open(std::string(), lay.n_layers, spec.n_expert, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    }
+    strata::core::ExpertSource& src = streams ? (strata::core::ExpertSource&) host : file;
+    const cpu::ExpertLayout& lay = cpu::expert_layout();
     cpu::ExpertPool pool(workers, /*pin=*/true);
 
-    const int64_t L = lay.n_layers, E = spec.n_expert;
+    int64_t L = streams ? 0 : lay.n_layers, E = streams ? 0 : spec.n_expert;   // each host's, without model files
     GpuExperts gpu;
-    gpu.h_ = lay.fmt[0].n_embd;
+    gpu.h_ = streams ? 0 : lay.fmt[0].n_embd;
     const strata::core::ExpertCache none;
     // the slice a Hold gave: on the GPU, or copied into `arena` (ram_ptr); held = either
     std::vector<uint8_t> on_gpu((size_t) (L * E), 0), in_ram((size_t) (L * E), 0);
     std::vector<const uint8_t*> ram_ptr((size_t) (L * E), nullptr);
     std::unique_ptr<uint8_t[]> arena;
     uint64_t arena_bytes = 0;
+    std::deque<std::vector<uint8_t>> from_gpu;   // a request's GPU-held experts copied back for the CPU (no model files)
 
     if (hold_all && gpu_experts != 0) {   // the earlier mode: experts of the held layers in VRAM, spread across them
         std::vector<std::pair<int32_t, int32_t>> ranked = strata::core::remote_ranking({}, L, E);
@@ -183,7 +301,12 @@ int main(int argc, char** argv) {
     }
 
     // a Hold: the GPU first (the most wanted), then RAM while it fits, the rest left to the host
-    auto assign = [&](const std::vector<std::pair<int32_t, int32_t>>& asked, std::string& why) -> bool {
+    auto ram_budget = [&]() -> uint64_t {   // G GiB, or what the system reports available now less 2 GiB for the rest
+        if (ram_gib >= 0) return (uint64_t) (ram_gib * 1073741824.0);
+        const auto m = strata::core::sample_host_memory();
+        return m && m->available > (2ull << 30) ? m->available - (2ull << 30) : 0;
+    };
+    auto load = [&](const std::vector<std::pair<int32_t, int32_t>>& asked, std::string& why) -> bool {
         const auto t0 = std::chrono::steady_clock::now();
         gpu.remote.close();
         arena.reset();
@@ -202,13 +325,7 @@ int main(int argc, char** argv) {
                 return false;
             on_gpu = std::move(claimed);
         }
-        // RAM: G GiB, or what the system reports available now less 2 GiB for the rest of the machine
-        uint64_t budget = 0;
-        if (ram_gib >= 0) {
-            budget = (uint64_t) (ram_gib * 1073741824.0);
-        } else if (const auto m = strata::core::sample_host_memory(); m && m->available > (2ull << 30)) {
-            budget = m->available - (2ull << 30);
-        }
+        const uint64_t budget = ram_budget();
         std::vector<std::pair<int32_t, int32_t>> to_ram;
         std::vector<uint64_t> at;
         uint64_t total = 0;
@@ -233,7 +350,7 @@ int main(int argc, char** argv) {
                         if (!src.copy_blob(to_ram[i].first, to_ram[i].second, arena.get() + at[i])) bad = true;
                 });
             for (auto& t : ts) t.join();
-            if (bad) { why = "reading the experts from the model file failed"; return false; }
+            if (bad) { why = streams ? host.why() : "reading the experts from the model file failed"; return false; }
             arena_bytes = total;
             for (size_t i = 0; i < to_ram.size(); ++i) {
                 const size_t idx = (size_t) to_ram[i].first * E + to_ram[i].second;
@@ -242,7 +359,7 @@ int main(int argc, char** argv) {
             }
         }
         // the file's pages are a second copy now (the GPU's and the RAM copy's): given back, the GPU-held ones too
-        src.drop_cached_pages([](int64_t, int64_t) { return false; });
+        if (!streams) file.drop_cached_pages([](int64_t, int64_t) { return false; });
         int64_t held = 0;
         for (size_t i = 0; i < on_gpu.size(); ++i) held += (on_gpu[i] || in_ram[i]) ? 1 : 0;
         std::printf("xestrata-net-worker: Hold of %zu experts: %lld on GPU %d (%.2f GiB), %zu in RAM (%.2f GiB), "
@@ -253,12 +370,77 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
         return true;
     };
+    auto release = [&] {
+        gpu.remote.close();
+        arena.reset();
+        arena_bytes = 0;
+        std::fill(on_gpu.begin(), on_gpu.end(), 0);
+        std::fill(in_ram.begin(), in_ram.end(), 0);
+        std::fill(ram_ptr.begin(), ram_ptr.end(), nullptr);
+    };
+    auto assign = [&](const std::vector<std::pair<int32_t, int32_t>>& asked, net::HostBlobs& from, std::string& why) -> bool {
+        if (!streams) return load(asked, why);
+        release();   // what is free is measured without the last slice
+        uint64_t room = ram_budget(), want = 0, planned = 0;
+        double vram = 0;
+        if (std::string e; gpu_experts != 0 && strata::core::RemoteExperts::preflight(gpu_device, vram, e))
+            room += (uint64_t) (std::max(0.0, vram - 0.5) * 1073741824.0);
+        for (const auto& [l, e] : asked) if ((want += lay.blob_bytes(l, e)) <= room) ++planned;
+        host.begin(from, asked, (uint32_t) planned);
+        const bool ok = load(asked, why);
+        host.end();
+        if (!ok && !host.why().empty()) why = host.why();   // what stopped the source, rather than what it stopped
+        if (!ok) return false;
+        const uint64_t gone = host.store.prune();
+        std::printf("xestrata-net-worker: %u of them from this disk, %.2f GiB from the host", host.from_disk.load(),
+                    (double) host.received.load() / 1073741824.0);
+        if (host.unstored > 0) std::printf("; %u not kept: the disk has less than 10 GiB free", host.unstored.load());
+        if (host.store.damaged() > 0) std::printf("; %llu damaged ones replaced", (unsigned long long) host.store.damaged());
+        if (gone > 0) std::printf("; %.2f GiB of old ones deleted", (double) gone / 1073741824.0);
+        std::printf("\n");
+        std::fflush(stdout);
+        return true;
+    };
 
     strata::core::net::WorkerConfig cfg;
+    for (size_t a = 0; a < allow.size() && allow != "any";) {
+        const size_t c = std::min(allow.find(',', a), allow.size());
+        if (c > a) cfg.allow.push_back(allow.substr(a, c - a));
+        a = c + 1;
+    }
+    if (!allow.empty() && allow != "any" && cfg.allow.empty()) { usage(); return 2; }
     cfg.accel = gpu_experts != 0 ? &gpu : nullptr;
-    cfg.n_layers = (int) L;
-    cfg.n_expert = (int) E;
-    cfg.fmt = lay.fmt;
+    if (streams) {
+        cfg.configure = [&](const std::vector<cpu::NativeFmt>& fmt, int64_t n_expert, std::string& why) {
+            release();
+            cpu::ExpertLayout n;
+            n.native = true;
+            n.n_layers = (int64_t) fmt.size();
+            n.n_expert = n_expert;
+            n.fmt = fmt;
+            n.max_blob = 0;
+            for (const cpu::NativeFmt& f : fmt) {
+                n.offset.push_back(n.total);
+                n.bytes.push_back(f.bytes);
+                n.total += (uint64_t) f.bytes * (uint64_t) n_expert;
+                n.max_blob = std::max<uint64_t>(n.max_blob, f.bytes);
+            }
+            cpu::expert_layout_set(n);
+            if (gpu_experts != 0 && !strata::core::RemoteExperts::computes_layout(why)) return false;
+            L = n.n_layers;
+            E = n_expert;
+            gpu.h_ = fmt[0].n_embd;
+            on_gpu.assign((size_t) (L * E), 0);
+            in_ram.assign((size_t) (L * E), 0);
+            ram_ptr.assign((size_t) (L * E), nullptr);
+            host.reset(L, E);
+            return true;
+        };
+    } else {
+        cfg.n_layers = (int) L;
+        cfg.n_expert = (int) E;
+        cfg.fmt = lay.fmt;
+    }
     if (hold_all) {
         cfg.holds = [from_layer](int64_t l, int64_t) { return l >= from_layer; };
         cfg.blob = [&src, from_layer](int64_t l, int64_t e) -> const uint8_t* {
@@ -266,26 +448,34 @@ int main(int argc, char** argv) {
         };
     } else {
         cfg.holds = [&](int64_t l, int64_t e) { return on_gpu[(size_t) (l * E + e)] || in_ram[(size_t) (l * E + e)]; };
-        // a GPU-held expert in a request the GPU does not take (a window larger than its buffers): read from the file
+        // a GPU-held expert in a request the GPU does not take (a window larger than its buffers): read from the file, or
+        // without one back from the GPU, else from the disk's copy
         cfg.blob = [&](int64_t l, int64_t e) -> const uint8_t* {
             const size_t i = (size_t) (l * E + e);
-            return in_ram[i] ? ram_ptr[i] : on_gpu[i] ? src.blob(l, e) : nullptr;
+            if (in_ram[i]) return ram_ptr[i];
+            if (!on_gpu[i]) return nullptr;
+            if (!streams) return src.blob(l, e);
+            from_gpu.emplace_back((size_t) lay.blob_bytes(l, e));
+            uint8_t* dst = from_gpu.back().data();
+            const int32_t li = (int32_t) l, ei = (int32_t) e;
+            uint8_t hit = 0;
+            std::string e2;
+            if (gpu.remote.copy_cached_blobs(&li, &ei, &dst, 1, &hit, e2) && hit != 0) return dst;
+            return host.copy_blob(l, e, dst) ? dst : nullptr;
         };
         cfg.assign = assign;
         // the host went away: its slice goes back to this machine (a new host's Hold loads one again)
         cfg.on_disconnect = [&] {
             if (gpu.remote.device() < 0 && arena == nullptr) return;
-            gpu.remote.close();
-            arena.reset();
-            arena_bytes = 0;
-            std::fill(on_gpu.begin(), on_gpu.end(), 0);
-            std::fill(in_ram.begin(), in_ram.end(), 0);
-            std::fill(ram_ptr.begin(), ram_ptr.end(), nullptr);
+            release();
             std::printf("xestrata-net-worker: the host disconnected; its experts' RAM and VRAM are free again\n");
             std::fflush(stdout);
         };
     }
-    cfg.begin_layer = [&src](int64_t l, const int32_t* ids, int64_t n) { src.begin_layer(l, ids, n); };
+    cfg.begin_layer = [&](int64_t l, const int32_t* ids, int64_t n) {
+        from_gpu.clear();
+        src.begin_layer(l, ids, n);
+    };
     // Verify: an expert on the GPU is compared as the GPU holds it, where its VRAM can be read back (else the file's bytes)
     cfg.held_copy = [&](int64_t l, int64_t e, std::vector<uint8_t>& bytes) {
         if (gpu.remote.device() < 0 || !gpu.remote.holds(l, (int32_t) e)) return false;
@@ -316,7 +506,11 @@ int main(int argc, char** argv) {
     if (!worker.listen(bind, (uint16_t) port, err)) { std::fprintf(stderr, "listen: %s\n", err.c_str()); return 1; }
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
-    std::printf("xestrata-net-worker: %s: %lld MoE layers x %lld experts (n_embd %lld, n_ff %lld); holds layers %d..%lld; "
+    if (streams)
+        std::printf("xestrata-net-worker: no model files: a host sends what this machine is to hold (allowed: %s; cache: %s); "
+                    "listening on port %u (%d pool threads)\n", allow.c_str(),
+                    host.store.is_open() ? host.store.dir().string().c_str() : "off", (unsigned) worker.port(), pool.size());
+    else std::printf("xestrata-net-worker: %s: %lld MoE layers x %lld experts (n_embd %lld, n_ff %lld); holds layers %d..%lld; "
                 "%s; listening on port %u (%d pool threads)\n",
                 model.c_str(), (long long) lay.n_layers, (long long) spec.n_expert, (long long) spec.n_embd,
                 (long long) spec.n_ff_exp, from_layer, (long long) lay.n_layers - 1,

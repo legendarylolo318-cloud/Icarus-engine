@@ -5,10 +5,10 @@
 // Wire format (all little-endian; every message is a 16-byte header and `bytes` of payload):
 //
 //   header   u32 magic "XNEX" | u16 version | u16 type | u32 window | u32 bytes
-//   Hello    u32 n_embd | u32 n_layers | u32 n_expert | u32 flags(0) | u8[32] layout (zeros: not compared)
-//                                                                                            host -> worker
-//   HelloOk  u32 n_embd | u32 n_layers | u32 n_expert | u32 threads | held bitmap | u64 ram_free | u64 vram_free
-//                                                                                            worker -> host
+//   Hello    u32 n_embd | u32 n_layers | u32 n_expert | u32 flags (bit 0: the layers follow) | u8[32] layout (zeros: not
+//            compared) | n_layers x { i32 gate | i32 up | i32 down (ggml types) | u32 n_ff }      host -> worker
+//   HelloOk  u32 n_embd | u32 n_layers | u32 n_expert | u32 threads | held bitmap | u64 ram_free | u64 vram_free |
+//            u32 flags (bit 0: no model files, AskHashes and AskBlob come during a Hold)      worker -> host
 //   Request  u32 layer | u32 n_tok | u32 n_entries | u8 x_elem | u8 out_elem | u16 flags (bit 0: reply per entry;
 //            bits 8-15: the activation type, with x_elem Act)
 //            n_entries x { u16 tok | u16 expert | f32 weight } | n_tok rows of x_elem             host -> worker
@@ -21,6 +21,12 @@
 //                                                                                            worker -> host
 //   Verify   u32 count | count x { u16 layer | u16 expert }                                host -> worker
 //   VerifyOk count x u8[32] (SHA-256 of the expert's blob as the worker holds it)          worker -> host
+//   during a Hold, from a worker without model files, any number of times before its HoldOk:
+//   AskHashes u32 done | u32 planned | u32 count | count x { u16 layer | u16 expert }       worker -> host
+//   Hashes   count x u8[32] (SHA-256 of the expert's blob)                                  host -> worker
+//   AskBlob  u16 layer | u16 expert                                                         worker -> host
+//   Blob     the expert's blob                                                              host -> worker
+//   Ping     u32 reply bytes | anything          Pong   that many bytes                     host -> worker -> host
 //   Error    UTF-8 text                                                                     either way
 //   Bye      (empty)                                                                        host -> worker
 //
@@ -32,6 +38,7 @@
 #include "strata/platform/env.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
 #include "strata/kernels/cpu/canon_expert.hpp"
+#include "strata/kernels/cpu/tq_cpu.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -52,6 +59,8 @@ using Clock = std::chrono::steady_clock;
 
 constexpr size_t kHeader = 16;
 constexpr uint32_t kMaxPayload = 64u << 20;
+constexpr uint32_t kMaxPong = 1u << 20;
+constexpr uint32_t kMaxAsk = 4096;        // experts in one AskHashes
 
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
@@ -179,6 +188,15 @@ platform::Sha256Digest layout_fingerprint(const std::vector<cpu::NativeFmt>& fmt
     return h.finish();
 }
 
+bool layout_wire_ok(const std::vector<cpu::NativeFmt>& fmt, std::string& why) {
+    for (const cpu::NativeFmt& f : fmt)
+        if (f.had_block != 0 || f.r1q2 || f.gu_colscale != nullptr) {
+            why = "its experts are folded, rotated or latent";
+            return false;
+        }
+    return !fmt.empty();
+}
+
 void accumulate_rows(float* acc, const float* row, float w, int64_t n) {
     for (int64_t i = 0; i < n; ++i) acc[i] += w * row[i];
 }
@@ -186,7 +204,8 @@ void accumulate_rows(float* acc, const float* row, float w, int64_t n) {
 // ===================================================== Client =====================================================
 
 bool Client::connect(const std::string& host, uint16_t port, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert,
-                     std::string& err, const platform::Sha256Digest* layout, int timeout_ms) {
+                     std::string& err, const platform::Sha256Digest* layout, int timeout_ms,
+                     const std::vector<cpu::NativeFmt>* fmt) {
     close();
     refused_ = false;
     if (!platform::tcp_connect(host, port, sock_, err, timeout_ms)) return false;
@@ -196,9 +215,17 @@ bool Client::connect(const std::string& host, uint16_t port, uint32_t n_embd, ui
     put<uint32_t>(tx_, n_embd);
     put<uint32_t>(tx_, n_layers);
     put<uint32_t>(tx_, n_expert);
-    put<uint32_t>(tx_, 0);
+    const bool layers = fmt != nullptr && layout != nullptr && fmt->size() == n_layers;
+    put<uint32_t>(tx_, layers ? 1 : 0);
     const platform::Sha256Digest none{};
     for (const uint8_t b : layout != nullptr ? *layout : none) put<uint8_t>(tx_, b);
+    for (size_t l = 0; layers && l < fmt->size(); ++l) {
+        const cpu::NativeFmt& f = (*fmt)[l];
+        put<int32_t>(tx_, f.gu_type);
+        put<int32_t>(tx_, f.up_type);
+        put<int32_t>(tx_, f.d_type);
+        put<uint32_t>(tx_, (uint32_t) f.n_ff);
+    }
     Header h;
     if (!send_msg(sock_, tx_, Msg::Hello, 0, err) || !recv_msg(sock_, h, rx_, err)) {
         refused_ = err.rfind("protocol version", 0) == 0 || err.rfind("not an XeStrata", 0) == 0;
@@ -231,7 +258,9 @@ bool Client::connect(const std::string& host, uint16_t port, uint32_t n_embd, ui
         return false;
     }
     w.held.assign(held, held + held_bytes);
-    if (!r.get(w.ram_free) || !r.get(w.vram_free)) { err = "malformed reply to Hello"; close(); return false; }
+    uint32_t wflags = 0;
+    if (!r.get(w.ram_free) || !r.get(w.vram_free) || !r.get(wflags)) { err = "malformed reply to Hello"; close(); return false; }
+    w.streams = (wflags & 1u) != 0;
     info_ = std::move(w);
     window_ = 0;
     pending_ = false;
@@ -262,7 +291,36 @@ bool Client::verify(const std::vector<std::pair<int32_t, int32_t>>& pairs, std::
     return true;
 }
 
-bool Client::hold(const std::vector<std::pair<int32_t, int32_t>>& want, std::string& err) {
+bool Client::measure(LinkSpeed& out, int pings, size_t bytes, int timeout_ms, std::string& err) {
+    if (!sock_.valid()) { err = "not connected"; return false; }
+    if (pending_) { err = "a request is in flight"; return false; }
+    sock_.set_timeout(timeout_ms);
+    const auto ping = [&](size_t payload, uint32_t back, double& ms) {
+        const auto t0 = Clock::now();
+        begin_msg(tx_);
+        put<uint32_t>(tx_, back);
+        tx_.resize(tx_.size() + payload, 0);
+        Header h;
+        if (!send_msg(sock_, tx_, Msg::Ping, 0, err) || !recv_msg(sock_, h, rx_, err)) return false;
+        if (h.type != (uint16_t) Msg::Pong || rx_.size() != back) { err = "malformed reply to Ping"; return false; }
+        ms = ms_since(t0);
+        return true;
+    };
+    std::vector<double> t((size_t) std::max(1, pings));
+    bool ok = true;
+    for (double& ms : t) if (!(ok = ok && ping(3000, 3000, ms))) break;
+    if (ok) {
+        std::nth_element(t.begin(), t.begin() + (std::ptrdiff_t) (t.size() / 2), t.end());
+        out.rtt_ms = t[t.size() / 2];
+        double ms = 0;
+        if (bytes > 0 && (ok = ping(bytes, 0, ms))) out.mb_s = (double) bytes / 1e3 / std::max(0.001, ms);
+    }
+    sock_.set_timeout(30000);
+    return ok;
+}
+
+bool Client::hold(const std::vector<std::pair<int32_t, int32_t>>& want, std::string& err, const HoldServer* serve) {
+    hold_sent_ = 0;
     if (!sock_.valid()) { err = "not connected"; return false; }
     if (pending_) { err = "a request is in flight"; return false; }
     begin_msg(tx_);
@@ -277,9 +335,43 @@ bool Client::hold(const std::vector<std::pair<int32_t, int32_t>>& want, std::str
     }
     Header h;
     sock_.set_timeout(600000);   // it reads tens of GB from its disk
-    const bool sent = send_msg(sock_, tx_, Msg::Hold, 0, err) && recv_msg(sock_, h, rx_, err);
+    bool sent = send_msg(sock_, tx_, Msg::Hold, 0, err) && recv_msg(sock_, h, rx_, err);
+    // a worker without model files asks for what it does not have; the last message is its HoldOk (or Error)
+    std::vector<std::pair<int32_t, int32_t>> pairs;
+    std::vector<platform::Sha256Digest> ids;
+    std::vector<uint8_t> bytes;
+    while (sent && (h.type == (uint16_t) Msg::AskHashes || h.type == (uint16_t) Msg::AskBlob)) {
+        Reader q{rx_.data(), rx_.size()};
+        const bool hashes = h.type == (uint16_t) Msg::AskHashes;
+        uint32_t done = 0, planned = 0, count = 1;
+        sent = !hashes || (q.get(done) && q.get(planned) && q.get(count) && count <= kMaxAsk);
+        pairs.resize(sent ? count : 0);
+        for (auto& [l, e] : pairs) {
+            uint16_t a = 0, b = 0;
+            sent = sent && q.get(a) && q.get(b) && a < info_.n_layers && b < info_.n_expert;
+            l = a;
+            e = b;
+        }
+        if (!sent) { err = "malformed question during Hold"; break; }
+        if (serve == nullptr || !serve->hashes || !serve->blob) {
+            err = "the worker has no model files and this host does not send its experts";
+            sent = false;
+            break;
+        }
+        begin_msg(tx_);
+        if (hashes) {
+            if (serve->progress) serve->progress(done, planned, hold_sent_);
+            if (!serve->hashes(pairs, ids) || ids.size() != pairs.size()) { err = "this host could not read its experts"; sent = false; break; }
+            for (const auto& d : ids) tx_.insert(tx_.end(), d.begin(), d.end());
+        } else {
+            if (!serve->blob(pairs[0].first, pairs[0].second, bytes)) { err = "this host could not read an expert"; sent = false; break; }
+            tx_.insert(tx_.end(), bytes.begin(), bytes.end());
+            hold_sent_ += bytes.size();
+        }
+        sent = send_msg(sock_, tx_, hashes ? Msg::Hashes : Msg::Blob, 0, err) && recv_msg(sock_, h, rx_, err);
+    }
     sock_.set_timeout(30000);
-    if (!sent) return false;
+    if (!sent) { drop(); return false; }   // out of step: nothing more can be asked on it
     if (h.type == (uint16_t) Msg::Error) { err = "worker: " + std::string(rx_.begin(), rx_.end()); return false; }
     Reader r{rx_.data(), rx_.size()};
     uint32_t held = 0;
@@ -403,7 +495,7 @@ bool Client::finish(float* partial, std::string& err) {
 // ===================================================== Worker =====================================================
 
 bool Worker::listen(const std::string& bind_addr, uint16_t port, std::string& err) {
-    if (cfg_.fmt.size() != (size_t) cfg_.n_layers || cfg_.n_layers <= 0 || cfg_.n_expert <= 0 || !cfg_.blob) {
+    if (!cfg_.blob || (!cfg_.configure && (cfg_.fmt.size() != (size_t) cfg_.n_layers || cfg_.n_layers <= 0 || cfg_.n_expert <= 0))) {
         err = "the worker's configuration is incomplete";
         return false;
     }
@@ -416,6 +508,13 @@ void Worker::serve(const std::atomic<bool>& stop) {
         platform::TcpSocket s;
         std::string err;
         if (!platform::tcp_accept(listener_, s, err)) continue;
+        if (!cfg_.allow.empty()) {
+            const std::string who = s.peer(), addr = who.substr(0, who.rfind(':'));
+            if (std::find(cfg_.allow.begin(), cfg_.allow.end(), addr) == cfg_.allow.end()) {
+                std::fprintf(stderr, "xestrata: expert link: %s is not allowed (--allow)\n", addr.c_str());
+                continue;
+            }
+        }
         s.set_keepalive(20);      // a host that lost its power or its cable gives the worker back within a minute
         s.set_timeout(30000);     // a message once begun, and each send; an idle host is waited for without a limit
         std::string why;
@@ -425,12 +524,98 @@ void Worker::serve(const std::atomic<bool>& stop) {
     }
 }
 
+namespace {
+/// The host at the other end of a Hold.
+class SocketBlobs final : public HostBlobs {
+public:
+    explicit SocketBlobs(platform::TcpSocket& s) : s_(s) {}
+    bool broken = false;
+    bool hashes(const std::vector<std::pair<int32_t, int32_t>>& pairs, uint32_t done, uint32_t planned,
+                std::vector<platform::Sha256Digest>& out, std::string& err) override {
+        begin_msg(tx_);
+        put<uint32_t>(tx_, done);
+        put<uint32_t>(tx_, planned);
+        put<uint32_t>(tx_, (uint32_t) pairs.size());
+        for (const auto& [l, e] : pairs) { put<uint16_t>(tx_, (uint16_t) l); put<uint16_t>(tx_, (uint16_t) e); }
+        if (!ask(Msg::AskHashes, Msg::Hashes, pairs.size() * 32, err)) return false;
+        out.resize(pairs.size());
+        if (!pairs.empty()) std::memcpy(out.data(), rx_.data(), rx_.size());
+        return true;
+    }
+    bool blob(int64_t layer, int64_t expert, uint8_t* dst, size_t n, std::string& err) override {
+        begin_msg(tx_);
+        put<uint16_t>(tx_, (uint16_t) layer);
+        put<uint16_t>(tx_, (uint16_t) expert);
+        if (!ask(Msg::AskBlob, Msg::Blob, n, err)) return false;
+        std::memcpy(dst, rx_.data(), n);
+        return true;
+    }
+
+private:
+    bool ask(Msg q, Msg a, size_t n, std::string& err) {
+        if (broken) { err = "the link to the host is gone"; return false; }
+        Header h;
+        if (!send_msg(s_, tx_, q, 0, err) || !recv_msg(s_, h, rx_, err)) { broken = true; return false; }
+        if (h.type == (uint16_t) a && rx_.size() == n) return true;
+        err = "malformed answer from the host";
+        broken = true;
+        return false;
+    }
+    platform::TcpSocket& s_;
+    std::vector<uint8_t> tx_, rx_;
+};
+}  // namespace
+
+bool Worker::take_layout(const uint8_t* p, size_t n, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert,
+                         const uint8_t* fingerprint, std::string& err) {
+    // the numbers come from the network: each one in its range before anything is sized by it
+    if (n_embd == 0 || n_embd > 65536 || n_layers == 0 || n_layers > 4096 || n_expert == 0 || n_expert > 65535 ||
+        n != (size_t) n_layers * 16) {
+        err = "this worker has no model files, and the host's layout is missing or malformed";
+        return false;
+    }
+    Reader r{p, n};
+    std::vector<cpu::NativeFmt> fmt((size_t) n_layers);
+    for (cpu::NativeFmt& f : fmt) {
+        int32_t gate = 0, up = 0, down = 0;
+        uint32_t ff = 0;
+        r.get(gate);
+        r.get(up);
+        r.get(down);
+        r.get(ff);
+        // a type outside ggml's table, or one it has removed (a block of no size), would be read past or divided by
+        const auto known = [](int32_t t) {
+            return cpu::tq_supported(t) || (t >= 0 && t < GGML_TYPE_COUNT && ggml_blck_size((ggml_type) t) > 0 &&
+                                            ggml_type_size((ggml_type) t) > 0);
+        };
+        if (!known(gate) || !known(up) || !known(down) || ff == 0 || ff > cpu::kNativeMaxFF) {
+            err = "the host's layout is out of range";
+            return false;
+        }
+        if (!cpu::native_fmt(gate, down, n_embd, ff, f, err, up)) return false;
+        if (f.act_bytes > cpu::kNativeActBytes || f.h_bytes > cpu::kNativeHBytes || f.bytes + 64 > kMaxPayload) {
+            err = "the host's experts are larger than this worker takes";
+            return false;
+        }
+    }
+    const platform::Sha256Digest mine = layout_fingerprint(fmt);
+    if (std::memcmp(mine.data(), fingerprint, 32) != 0) {
+        err = "this worker lays the host's expert formats out differently (another build?)";
+        return false;
+    }
+    if (!cfg_.configure(fmt, n_expert, err)) return false;
+    cfg_.fmt = std::move(fmt);
+    cfg_.n_layers = (int) n_layers;
+    cfg_.n_expert = (int) n_expert;
+    return true;
+}
+
 bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::string& err) {
     std::vector<uint8_t> in, out;
     std::vector<float> x, partial;
     std::vector<Entry> entries;
-    const int64_t H = cfg_.fmt[0].n_embd;
-    const platform::Sha256Digest layout = layout_fingerprint(cfg_.fmt);
+    int64_t H = cfg_.fmt.empty() ? 0 : cfg_.fmt[0].n_embd;
+    platform::Sha256Digest layout = layout_fingerprint(cfg_.fmt);
     bool greeted = false;
     const auto opened = Clock::now();
     while (!stop.load()) {
@@ -453,6 +638,16 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
                 err = "malformed Hello";
                 send_error(s, h.window, err);
                 return false;
+            }
+            if (cfg_.configure) {
+                if (greeted) { err = "a second Hello"; send_error(s, h.window, err); return false; }
+                if ((flags & 1u) == 0 || !take_layout(r.p + r.o, r.n - r.o, n_embd, n_layers, n_expert, lp, err)) {
+                    if (err.empty()) err = "this worker has no model files, and the host's experts cannot be sent to it";
+                    send_error(s, h.window, err);
+                    return false;
+                }
+                H = n_embd;
+                layout = layout_fingerprint(cfg_.fmt);
             }
             if ((int64_t) n_embd != H || (int) n_layers != cfg_.n_layers || (int) n_expert != cfg_.n_expert) {
                 err = "the host's model (n_embd " + std::to_string(n_embd) + ", layers " + std::to_string(n_layers) +
@@ -481,10 +676,19 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
                     if (held) out[o + (size_t) l * row + (size_t) (e >> 3)] |= (uint8_t) (1u << (e & 7));
                 }
             put_memory(out, cfg_);
+            put<uint32_t>(out, cfg_.configure ? 1 : 0);
             if (!send_msg(s, out, Msg::HelloOk, h.window, err)) return false;
             continue;
         }
         if (!greeted) { err = "a Hello comes first"; send_error(s, h.window, err); return false; }
+        if (h.type == (uint16_t) Msg::Ping) {
+            uint32_t back = 0;
+            if (!r.get(back) || back > kMaxPong) { err = "malformed Ping"; send_error(s, h.window, err); return false; }
+            begin_msg(out);
+            out.resize(out.size() + back, 0);
+            if (!send_msg(s, out, Msg::Pong, h.window, err)) return false;
+            continue;
+        }
         if (h.type == (uint16_t) Msg::Verify) {
             uint32_t count = 0;
             bool ok = r.get(count) && count <= 4096;
@@ -534,7 +738,12 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
                 send_error(s, h.window, "this worker serves a fixed set of experts (no Hold)");
                 continue;
             }
-            if (!cfg_.assign(want, why)) {
+            SocketBlobs from(s);
+            s.set_timeout(120000);   // the host may read what it sends from a slow disk
+            const bool loaded = cfg_.assign(want, from, why);
+            s.set_timeout(30000);
+            if (from.broken) { err = "Hold: " + why; send_error(s, h.window, err); return false; }
+            if (!loaded) {
                 send_error(s, h.window, "Hold: " + why);
                 continue;
             }
@@ -729,7 +938,8 @@ void NetExperts::close() {
 }
 
 bool NetExperts::connect_to(net::Client& c, std::string& err, int timeout_ms) const {
-    if (!c.connect(host_, port_, (uint32_t) n_embd_, n_layers_, n_expert_, err, have_layout_ ? &layout_ : nullptr, timeout_ms))
+    if (!c.connect(host_, port_, (uint32_t) n_embd_, n_layers_, n_expert_, err, have_layout_ ? &layout_ : nullptr, timeout_ms,
+                   send_layout_ ? &fmt_ : nullptr))
         return false;
     if (act_inputs_) c.set_formats(fmt_);
     return true;
@@ -752,6 +962,8 @@ bool NetExperts::open(const std::string& host, uint16_t port, uint32_t n_embd, u
     if (have_layout_) {
         fmt_.assign(lay.fmt.begin(), lay.fmt.begin() + n_layers);
         layout_ = net::layout_fingerprint(fmt_);
+        std::string ignored;
+        send_layout_ = net::layout_wire_ok(fmt_, ignored);
     }
     act_inputs_ = have_layout_ && (v == nullptr || std::strcmp(v, "0") != 0);
     if (!connect_to(client_, err, 5000)) {
@@ -763,6 +975,81 @@ bool NetExperts::open(const std::string& host, uint16_t port, uint32_t n_embd, u
     }
     configured_ = true;
     state_ = client_.connected() ? "online" : "offline";
+    if (std::string why; client_.connected() && !check_link(client_, true, why)) {   // assign() starts the retries
+        client_.drop();
+        state_ = "offline";
+        std::fprintf(stderr, "xestrata: WARNING: the network worker %s:%u stopped answering (%s)\n", host_.c_str(),
+                     (unsigned) port_, why.c_str());
+    }
+    return true;
+}
+
+bool NetExperts::check_link(net::Client& c, bool speed, std::string& err) {
+    net::LinkSpeed s;
+    link_checked_ = std::chrono::steady_clock::now();
+    if (!c.measure(s, speed ? 15 : 5, speed ? (size_t) 8 << 20 : 0, speed ? 10000 : 5000, err)) return false;
+    // a token waits for dozens of round trips: at 1.5 ms each they alone cost more than a whole token does over a cable
+    // (3 KB there and back on 1 GbE: 0.15 ms at the median, over Wi-Fi 5 to 26 ms, 2026-12)
+    const bool slow = s.rtt_ms > (link_slow_ ? 1.0 : 1.5) || (speed && s.mb_s < 40);
+    if (speed)
+        std::fprintf(stderr, "xestrata: the link to the network worker %s:%u: %.2f ms a round trip, %.0f MB/s\n", host_.c_str(),
+                     (unsigned) port_, s.rtt_ms, s.mb_s);
+    if (slow && !link_slow_)
+        std::fprintf(stderr, "xestrata: WARNING: the link to the network worker %s:%u is slow (%.1f ms a round trip%s): replies "
+                             "will be slow too. Is one of the two machines on Wi-Fi, or a cable loose?\n", host_.c_str(),
+                     (unsigned) port_, s.rtt_ms, speed ? (", " + std::to_string((int) s.mb_s) + " MB/s").c_str() : "");
+    if (!slow && link_slow_ && !speed)
+        std::fprintf(stderr, "xestrata: the link to the network worker %s:%u is fast again (%.2f ms a round trip)\n",
+                     host_.c_str(), (unsigned) port_, s.rtt_ms);
+    link_slow_ = slow;
+    if (configured_) state_ = slow ? "slow" : "online";
+    return true;
+}
+
+bool NetExperts::hold_on(net::Client& c, std::string& err) {
+    net::HoldServer serve;
+    const size_t E = n_expert_;
+    hashes_.resize((size_t) n_layers_ * E);
+    have_hash_.resize((size_t) n_layers_ * E, 0);
+    serve.blob = blob_;
+    serve.hashes = [&](const std::vector<std::pair<int32_t, int32_t>>& pairs, std::vector<platform::Sha256Digest>& out) {
+        // read and hashed on several threads (once a run: a worker that comes back asks again)
+        std::atomic<size_t> next{0};
+        std::atomic<bool> bad{false};
+        const auto work = [&] {
+            std::vector<uint8_t> b;
+            for (size_t i; !bad && (i = next.fetch_add(1)) < pairs.size();) {
+                const size_t at = (size_t) pairs[i].first * E + (size_t) pairs[i].second;
+                if (have_hash_[at]) continue;
+                if (!blob_(pairs[i].first, pairs[i].second, b)) { bad = true; return; }
+                hashes_[at] = platform::sha256(b.data(), b.size());
+                have_hash_[at] = 1;
+            }
+        };
+        const unsigned nt = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u);
+        std::vector<std::thread> ts;
+        for (unsigned t = 1; t < nt; ++t) ts.emplace_back(work);
+        work();
+        for (auto& t : ts) t.join();
+        if (bad) return false;
+        out.clear();
+        for (const auto& [l, e] : pairs) out.push_back(hashes_[(size_t) l * E + (size_t) e]);
+        return true;
+    };
+    auto said = std::chrono::steady_clock::now();
+    const auto t0 = said;
+    serve.progress = [&](uint32_t done, uint32_t planned, uint64_t sent) {
+        const auto now = std::chrono::steady_clock::now();
+        if (std::chrono::duration<double>(now - said).count() < 5.0) return;
+        said = now;
+        std::fprintf(stderr, "xestrata: the network worker is loading its experts: %u of about %u, %.1f GiB sent to it so far, "
+                             "%.0f s\n", done, planned, (double) sent / 1073741824.0,
+                     std::chrono::duration<double>(now - t0).count());
+    };
+    if (!c.hold(want_, err, blob_ ? &serve : nullptr)) return false;
+    if (c.info().streams)
+        std::fprintf(stderr, "xestrata: the network worker has no model files: %.2f GiB of experts sent to it, the others from "
+                             "its own disk\n", (double) c.hold_sent() / 1073741824.0);
     return true;
 }
 
@@ -847,7 +1134,7 @@ void NetExperts::retry_loop() {
             const std::lock_guard<std::mutex> lock(mu_);
             if (stop_) return;
         }
-        ok = ok && next_.hold(want_, err) && check_weights(next_, wrong, err);
+        ok = ok && hold_on(next_, err) && check_weights(next_, wrong, err);
         const std::lock_guard<std::mutex> lock(mu_);
         if (stop_) return;
         if (ok) { ready_ = true; return; }
@@ -890,7 +1177,10 @@ void NetExperts::watch_loop() {
 void NetExperts::tend() {
     if (!configured_) return;
     if (client_.connected()) {
-        if (client_.idle_closed()) lose("it closed the connection");
+        if (client_.idle_closed()) { lose("it closed the connection"); return; }
+        // every 30 s between replies: a cable that came loose leaves the connection on Wi-Fi without a word
+        if (std::chrono::steady_clock::now() - link_checked_ < std::chrono::seconds(30)) return;
+        if (std::string err; !check_link(client_, false, err)) lose(err);
         return;
     }
     {
@@ -907,6 +1197,8 @@ void NetExperts::tend() {
     replies_ = 0;
     slowest_ms_ = 0;
     state_ = "online";
+    link_slow_ = false;
+    if (std::string err; !check_link(client_, true, err)) { lose(err); return; }
     int64_t held = 0;
     for (const auto& [l, e] : want_) held += client_.holds(l, e) ? 1 : 0;
     std::fprintf(stderr, "xestrata: the network worker %s:%u is back and holds %lld experts again\n", host_.c_str(),
@@ -979,7 +1271,7 @@ bool NetExperts::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
     want_ = want;
     if (!client_.connected()) { start_retry(); return true; }
     bool wrong = false;
-    if (!client_.hold(want, err)) return false;
+    if (!hold_on(client_, err)) return false;
     if (!check_weights(client_, wrong, err)) return false;
     for (const auto& [l, e] : want) held += client_.holds(l, e) ? 1 : 0;
     return true;

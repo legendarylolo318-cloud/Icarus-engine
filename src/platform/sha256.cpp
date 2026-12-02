@@ -5,6 +5,12 @@
 #include <algorithm>
 #include <cstring>
 
+#if defined(__x86_64__)
+#include <cpuid.h>
+#include <immintrin.h>
+#define STRATA_SHA_NI_FN __attribute__((target("sha,sse4.1,ssse3")))
+#endif
+
 namespace strata::platform {
 
 namespace {
@@ -18,7 +24,58 @@ constexpr uint32_t K[64] = {
     0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
 uint32_t rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+
+#if defined(__x86_64__)
+/// The CPU's SHA instructions (CPUID 7.0:EBX bit 29) with SSSE3 and SSE4.1.
+bool cpu_sha_ok() {
+    static const bool ok = [] {
+        unsigned a = 0, b = 0, c = 0, d = 0;
+        if (!__get_cpuid(1, &a, &b, &c, &d) || (c & (1u << 9)) == 0 || (c & (1u << 19)) == 0) return false;
+        return __get_cpuid_count(7, 0, &a, &b, &c, &d) != 0 && (b & (1u << 29)) != 0;
+    }();
+    return ok;
+}
+
+/// `n` blocks with the SHA instructions: the same digest as Sha256::block, several times faster.
+STRATA_SHA_NI_FN void blocks_ni(uint32_t* h, const uint8_t* p, size_t n) {
+    const __m128i swap = _mm_set_epi64x(0x0c0d0e0f08090a0bll, 0x0405060700010203ll);
+    __m128i t = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i*) h), 0xB1);          // CDAB
+    __m128i s1 = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i*) (h + 4)), 0x1B);   // EFGH
+    __m128i s0 = _mm_alignr_epi8(t, s1, 8);                                            // ABEF
+    s1 = _mm_blend_epi16(s1, t, 0xF0);                                                 // CDGH
+    for (; n > 0; --n, p += 64) {
+        const __m128i a0 = s0, a1 = s1;
+        __m128i m[4];
+        for (int i = 0; i < 4; ++i) m[i] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*) (p + 16 * i)), swap);
+        for (int r = 0; r < 16; ++r) {
+            __m128i w = m[r & 3];
+            if (r >= 4) {   // w[i-16] + s0(w[i-15]) + w[i-7] + s1(w[i-2])
+                w = _mm_sha256msg1_epu32(w, m[(r + 1) & 3]);
+                w = _mm_add_epi32(w, _mm_alignr_epi8(m[(r + 3) & 3], m[(r + 2) & 3], 4));
+                w = _mm_sha256msg2_epu32(w, m[(r + 3) & 3]);
+                m[r & 3] = w;
+            }
+            const __m128i k = _mm_add_epi32(w, _mm_loadu_si128((const __m128i*) (K + 4 * r)));
+            s1 = _mm_sha256rnds2_epu32(s1, s0, k);
+            s0 = _mm_sha256rnds2_epu32(s0, s1, _mm_shuffle_epi32(k, 0x0E));
+        }
+        s0 = _mm_add_epi32(s0, a0);
+        s1 = _mm_add_epi32(s1, a1);
+    }
+    t = _mm_shuffle_epi32(s0, 0x1B);      // FEBA
+    s1 = _mm_shuffle_epi32(s1, 0xB1);     // DCHG
+    _mm_storeu_si128((__m128i*) h, _mm_blend_epi16(t, s1, 0xF0));         // DCBA
+    _mm_storeu_si128((__m128i*) (h + 4), _mm_alignr_epi8(s1, t, 8));      // HGFE
+}
+#endif
 }  // namespace
+
+void Sha256::blocks(const uint8_t* p, size_t n) {
+#if defined(__x86_64__)
+    if (!scalar_ && cpu_sha_ok()) { blocks_ni(h_, p, n); return; }
+#endif
+    for (; n > 0; --n, p += 64) block(p);
+}
 
 void Sha256::block(const uint8_t* p) {
     uint32_t w[64];
@@ -46,9 +103,11 @@ void Sha256::update(const void* data, size_t n) {
         p += take;
         n -= take;
         if (have + take < 64) return;
-        block(buf_);
+        blocks(buf_, 1);
     }
-    for (; n >= 64; p += 64, n -= 64) block(p);
+    blocks(p, n / 64);
+    p += n / 64 * 64;
+    n %= 64;
     if (n > 0) std::memcpy(buf_, p, n);
 }
 
@@ -63,6 +122,13 @@ Sha256Digest Sha256::finish() {
     Sha256Digest out;
     for (int i = 0; i < 32; ++i) out[(size_t) i] = (uint8_t) (h_[i / 4] >> (24 - 8 * (i % 4)));
     return out;
+}
+
+Sha256Digest sha256_scalar(const void* data, size_t n) {
+    Sha256 h;
+    h.scalar_ = true;
+    h.update(data, n);
+    return h.finish();
 }
 
 Sha256Digest sha256(const void* data, size_t n) {

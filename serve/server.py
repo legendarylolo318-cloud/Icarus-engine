@@ -1391,14 +1391,19 @@ class StrataEngine:
         self.pump.start()
 
     def _net_helper(self, state: str) -> None:
-        """The network worker's state as the engine says it between requests ("online", "offline"): kept for GET
+        """The network worker's state as the engine says it between requests ("online", "slow", "offline"): kept for GET
         /v1/status and said when it changed."""
         old, self.info["net_helper"] = self.info.get("net_helper"), state
         if state == "offline" and old != "offline":
             print("[xestrata] WARNING: the network helper is gone: this PC computes its experts itself, slower, until it "
                   "is back (it is tried again in the background)", flush=True)
-        elif state == "online" and old == "offline":
+        elif old == "offline":
             print("[xestrata] the network helper is back", flush=True)
+        if state == "slow" and old != "slow":
+            print("[xestrata] WARNING: the link to the network helper is slow, and replies will be too: is one of the two "
+                  "PCs on Wi-Fi, or a cable loose?", flush=True)
+        elif state == "online" and old == "slow":
+            print("[xestrata] the link to the network helper is fast again", flush=True)
 
     def _pump(self):
         proc, lines = self.proc, self.lines             # this process's: a restart replaces both (#344)
