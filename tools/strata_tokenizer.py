@@ -255,7 +255,7 @@ class Tokenizer:
             if all(theirs.findall(s) == regex.compile(pattern).findall(s) for s in _PRE_PROBES):
                 hits.append(name)
         if not hits:
-            raise ValueError("tokenizer.json's pre-tokenizer is not a shape XeStrata knows (%s)" % regex_str[:80])
+            raise ValueError("tokenizer.json's pre-tokenizer is not a shape Icarus knows (%s)" % regex_str[:80])
         return sorted(hits)[0]
 
     @classmethod

@@ -2472,7 +2472,7 @@ bool FileExpertSource::reserve_exchanges(int64_t n, std::string& err, int64_t bo
         const bool room = !mixed ? false : have == 0 || have >= extra + (1ull << 30);
         rotate_want = mixed && room ? 1 : 0;
         if (mixed)
-            std::fprintf(stderr, "xestrata: the exchange buffer rotation: %s (the pack's layers differ in block size: "
+            std::fprintf(stderr, "icarus: the exchange buffer rotation: %s (the pack's layers differ in block size: "
                                  "%.2f GiB more page-locked RAM, %.2f GiB available; XESTRATA_EXCHANGE_ROTATE=0/1 picks "
                                  "one)\n", rotate_want == 1 ? "on" : "off",
                          (double) extra / 1073741824.0, (double) have / 1073741824.0);
@@ -3193,7 +3193,7 @@ void refine_split(ExpertDispatch& d, bool both, int experts, double ms) {
     t.c *= f;
     t.cb0 *= f;
     t.cb *= f;
-    std::fprintf(stderr, "xestrata: PCIe split: the decode's CPU pool calls took %.2fx the start-up times; an expert on "
+    std::fprintf(stderr, "icarus: PCIe split: the decode's CPU pool calls took %.2fx the start-up times; an expert on "
                          "the CPU is now %.3f ms (%.3f beside the link), update %d of 3\n", ratio, t.c, t.cb, r.updates);
 }
 
@@ -3721,7 +3721,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             if (jo >= 0 && d.jobs_multi[(size_t) jo].nt >= MAXT) {
                 static std::atomic<bool> said{false};
                 if (n_tok <= MAXT && !said.exchange(true))
-                    std::fprintf(stderr, "xestrata: expert %lld of layer %lld is routed more than %d times in a window "
+                    std::fprintf(stderr, "icarus: expert %lld of layer %lld is routed more than %d times in a window "
                                          "of %lld tokens (an id repeated within a token); it is computed in two "
                                          "jobs (#45, said once)\n",
                                  (long long) e, (long long) d.layers, MAXT, (long long) n_tok);
@@ -4392,12 +4392,12 @@ bool arena_host_usm_faster() {
             mapped = std::make_unique<PinnedArena>(kProbe, bounds, (uint64_t) 0, false);
             host = std::make_unique<PinnedArena>(kProbe, bounds, (uint64_t) 0, true);
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "xestrata: the expert arena: the host USM timing: %s: the registered mapping\n", e.what());
+            std::fprintf(stderr, "icarus: the expert arena: the host USM timing: %s: the registered mapping\n", e.what());
             return false;
         }
         void* dst = nullptr;
         if (!strata::gpu::alloc_device(&dst, (size_t) kProbe)) {
-            std::fprintf(stderr, "xestrata: the expert arena: the host USM timing: no device memory for 16 MiB\n");
+            std::fprintf(stderr, "icarus: the expert arena: the host USM timing: no device memory for 16 MiB\n");
             return false;
         }
         auto one = [dst](PinnedArena& a) {
@@ -4415,12 +4415,12 @@ bool arena_host_usm_faster() {
         const double m = one(*mapped), h = one(*host);
         strata::gpu::free(dst);
         if (m < 0 || h < 0) {
-            std::fprintf(stderr, "xestrata: the expert arena: the host USM timing failed (%s): the registered mapping\n",
+            std::fprintf(stderr, "icarus: the expert arena: the host USM timing failed (%s): the registered mapping\n",
                          strata::gpu::last_error());
             return false;
         }
         const bool on = h < m * 0.98;   // a tie keeps the mapping: the OS can take its pages back, host USM's not
-        std::fprintf(stderr, "xestrata: the expert arena, 16 MiB to the device: the registered mapping %.2f ms, host USM "
+        std::fprintf(stderr, "icarus: the expert arena, 16 MiB to the device: the registered mapping %.2f ms, host USM "
                              "%.2f ms: %s (XESTRATA_ARENA_HOST_USM=0/1 picks one)\n", m, h,
                      on ? "host USM" : "the registered mapping");
         return on;
@@ -4489,7 +4489,7 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
         const bool low = have != 0 && have < want + (uint64_t) blob + (2ull << 30);
         arena_mmap = map_file && low;
         if (map_file)
-            std::fprintf(stderr, "xestrata: the expert arena: %s from %s (%.2f GiB available for a %.2f GiB arena; "
+            std::fprintf(stderr, "icarus: the expert arena: %s from %s (%.2f GiB available for a %.2f GiB arena; "
                                  "XESTRATA_ARENA_MMAP=0/1 picks one)\n",
                          arena_mmap ? "mapped read-only" : "read into RAM", path.c_str(), (double) have / 1073741824.0,
                          (double) (want + (uint64_t) blob) / 1073741824.0);
@@ -4567,14 +4567,14 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
                     },
                     [](double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); },
                     [&](double w, uint64_t a) {
-                        std::fprintf(stderr, "xestrata generate: the expert arena needs %.2f GiB of RAM and %.2f GiB is "
+                        std::fprintf(stderr, "icarus generate: the expert arena needs %.2f GiB of RAM and %.2f GiB is "
                                              "available; waiting up to %.0f s for it (another engine still exiting?) - "
                                              "%.0f s so far (XESTRATA_ARENA_RAM_WAIT_S changes this)\n",
                                      (double) need / gib, (double) a / gib, wait_s, w);
                     },
                     waited, avail);
                 if (came)
-                    std::fprintf(stderr, "xestrata generate: %.2f GiB of RAM is available now (after %.1f s): loading the "
+                    std::fprintf(stderr, "icarus generate: %.2f GiB of RAM is available now (after %.1f s): loading the "
                                          "expert arena\n", (double) avail / gib, waited);
                 hm.available = avail;
             }
@@ -4631,7 +4631,7 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
             return false;
         }
         const bool alternate_usm = !host_usm;
-        std::fprintf(stderr, "xestrata: %s; the expert arena tries %s instead\n", e.what(),
+        std::fprintf(stderr, "icarus: %s; the expert arena tries %s instead\n", e.what(),
                      alternate_usm ? "host USM" : "registered mapping");
         try {
             a = new PinnedArena(want + (uint64_t) blob, bounds, (uint64_t) blob, alternate_usm, cuts);
@@ -4684,7 +4684,7 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
         std::filesystem::path(path).parent_path(), space_ec).available : 0;
     const bool room = !space_ec && free_disk >= want + (uint64_t) blob + (2ull << 30);
     if (write_map_file && !room)
-        std::fprintf(stderr, "xestrata generate: XESTRATA_ARENA_MMAP: NOT writing %s - %.1f GiB free on that drive, it needs "
+        std::fprintf(stderr, "icarus generate: XESTRATA_ARENA_MMAP: NOT writing %s - %.1f GiB free on that drive, it needs "
                              "%.1f GiB plus 2 GiB to spare; this start keeps the arena in RAM\n", path.c_str(),
                      (double) free_disk / 1073741824.0, (double) (want + (uint64_t) blob) / 1073741824.0);
     if (write_map_file && room) {
@@ -4698,7 +4698,7 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
         if (f) ok = std::fclose(f) == 0 && ok;
         if (ok) ok = std::rename(tmp.c_str(), path.c_str()) == 0;
         if (!ok) std::remove(tmp.c_str());
-        std::fprintf(stderr, "xestrata generate: XESTRATA_ARENA_MMAP: %s %s (the next start maps it)\n",
+        std::fprintf(stderr, "icarus generate: XESTRATA_ARENA_MMAP: %s %s (the next start maps it)\n",
                      ok ? "wrote" : "could NOT write", path.c_str());
     }
     a->hold_in_place();   // filled: locking or pinning it now does not zero it before the load (#42)

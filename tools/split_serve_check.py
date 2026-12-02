@@ -75,7 +75,7 @@ def make_engine(cfg, gpus, tag, extra_args=(), arena=None, min_free_gib=8.0, sta
         raise SystemExit(f"only {free:.1f} GiB of RAM available (< {min_free_gib}): not starting an engine")
     c = copy.deepcopy(cfg)
     cards = list(gpus) if isinstance(gpus, (list, tuple)) else [gpus]
-    c["gpu_pci"] = cards[0]                     # XeStrata names its cards by PCI address; the later ones: a layer split
+    c["gpu_pci"] = cards[0]                     # Icarus names its cards by PCI address; the later ones: a layer split
     if len(cards) > 1:
         c["split_pci"] = cards[1:]
     c["args"] = list(c["args"]) + list(extra_args) + (["--shared-expert-arena", arena] if arena else [])

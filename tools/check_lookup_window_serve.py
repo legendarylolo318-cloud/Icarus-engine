@@ -11,7 +11,7 @@ requests never repeat anything never sees it (Metal refused "window size out of 
 that asks for a text to be repeated three times, twice, and fails on an ERR line or on a request that did not end with
 DONE.  With --need-drafts it also requires that drafts were offered, i.e. that lookup windows really ran.
 
-  check_lookup_window_serve.py --exe build/contrib-llvm/xestrata-engine --pack-tokenizer PACK/tokenizer -- <engine args>
+  check_lookup_window_serve.py --exe build/contrib-llvm/icarus-engine --pack-tokenizer PACK/tokenizer -- <engine args>
 Exit 0 = pass, 1 = fail.
 """
 import argparse

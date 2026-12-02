@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// include/strata/inkling2/engine.hpp - Inkling-2-Mini's engine inside xestrata-engine (src/inkling2/ink_main.cpp).
+// include/strata/inkling2/engine.hpp - Inkling-2-Mini's engine inside icarus-engine (src/inkling2/ink_main.cpp).
 #pragma once
 
 namespace strata::inkling2 {

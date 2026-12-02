@@ -34,7 +34,7 @@ std::string compiler_workaround();
 bool svm_broken_kernel(const char* release);
 /// The kernel's release the engine tells the user to leave ("7.0.0-43-generic"), empty when there is nothing to
 /// tell: Linux, svm_broken_kernel's release, and an xe GPU (src/core/device.cpp).  The start log, the web app's
-/// notice and About, and xestrata --setup say it.
+/// notice and About, and icarus --setup say it.
 std::string svm_workaround();
 /// Ends the process on SIGTERM and SIGINT after the GPUs' queues are drained (at most 5 s), on a thread of its own; called
 /// first in main, before any thread exists (src/core/device.cpp).

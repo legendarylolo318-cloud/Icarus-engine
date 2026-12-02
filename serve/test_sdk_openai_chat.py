@@ -4,7 +4,7 @@
 
 The server runs on the mock engine (its reply is a script), so what is checked is the API's shape as the official
 client parses it, not a model's words.  Skipped without the `openai` package (it is a developer's tool, not one of
-XeStrata's dependencies).
+Icarus's dependencies).
 
     python -m unittest serve.test_sdk_openai_chat -v
 """

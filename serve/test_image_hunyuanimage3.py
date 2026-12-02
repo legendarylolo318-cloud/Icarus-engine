@@ -26,7 +26,7 @@ REAL = os.environ.get("XESTRATA_HUNYUANIMAGE3_TOKENIZER")
 
 def cfg(**kw) -> dict:
     """A run config's "images" section as setup --images writes HunyuanImage 3.0's (tools/image/qimage.py)."""
-    out = {"model_name": "hunyuan-image-3-distil", "family": "hunyuan-image-3", "exe": "xestrata-image",
+    out = {"model_name": "hunyuan-image-3-distil", "family": "hunyuan-image-3", "exe": "icarus-image",
            "quant": "w4a8", "diffusion_model": "dit.safetensors", "vae": "vae.safetensors",
            "tokenizer": "tokenizer.json", "system_prompt": "en_unified.txt", "vision": "shard.safetensors",
            "max_refs": 3, "steps": 8, "guidance": 2.5,
@@ -143,7 +143,7 @@ class Requests(unittest.TestCase):
             images.parse_edit_request({"prompt": "a cube"}, [png] * 4, cfg())
 
     def test_the_other_two_models_are_as_they_were(self):
-        qwen = {"exe": "xestrata-image", "diffusion_model": "dit.gguf", "vae": "vae.safetensors", "llm": "text.gguf",
+        qwen = {"exe": "icarus-image", "diffusion_model": "dit.gguf", "vae": "vae.safetensors", "llm": "text.gguf",
                 "schedule": "turbo"}
         job = images.parse_request({"prompt": "a cube", "size": "1024x1024"}, qwen)
         self.assertEqual((job["steps"], job["bucket"]), (images.TURBO_STEPS, None))
@@ -285,10 +285,10 @@ class Job(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.d = Path(self.tmp.name)
-        for name in ("xestrata-image", "dit.safetensors", "vae.safetensors", "tokenizer.json", "en_unified.txt",
+        for name in ("icarus-image", "dit.safetensors", "vae.safetensors", "tokenizer.json", "en_unified.txt",
                      "shard.safetensors"):
             (self.d / name).write_text("x", encoding="utf-8")
-        self.cfg = cfg(exe=str(self.d / "xestrata-image"), diffusion_model=str(self.d / "dit.safetensors"),
+        self.cfg = cfg(exe=str(self.d / "icarus-image"), diffusion_model=str(self.d / "dit.safetensors"),
                        vae=str(self.d / "vae.safetensors"), tokenizer=str(self.d / "tokenizer.json"),
                        system_prompt=str(self.d / "en_unified.txt"), vision=str(self.d / "shard.safetensors"))
         self.gen = images.ImageGen(self.cfg)
@@ -304,7 +304,7 @@ class Job(unittest.TestCase):
         (self.d / "en_unified.txt").unlink()
         self.assertEqual(self.gen.missing(), [str(self.d / "en_unified.txt")])
         with self.assertRaises(ValueError):
-            images.ImageGen(cfg(exe=str(self.d / "xestrata-image"), tokenizer=""))   # the tokenizer is required
+            images.ImageGen(cfg(exe=str(self.d / "icarus-image"), tokenizer=""))   # the tokenizer is required
 
     def test_the_engine_takes_no_text_encoder(self):
         self.assertNotIn("--text", self.gen.engine.command())

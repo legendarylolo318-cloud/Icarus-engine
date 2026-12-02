@@ -124,7 +124,7 @@ class Srv(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 httpd = Srv(("127.0.0.1", port), H)
 def term(*_):
-    print("[xestrata] stopped (fake)", flush=True)
+    print("[icarus] stopped (fake)", flush=True)
     os._exit(0)
 signal.signal(signal.SIGTERM, term)
 print(f"ready: http://127.0.0.1:{port}/v1", flush=True)
@@ -160,7 +160,7 @@ class FakeRoot(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
-        self.root = base / "XeStrata"
+        self.root = base / "Icarus"
         (self.root / "serve").mkdir(parents=True)
         (self.root / "setup.py").write_text(FAKE_SETUP)
         (self.root / "serve" / "server.py").write_text(FAKE_SERVER)
@@ -317,13 +317,13 @@ class Validation(FakeRoot):
 
     def test_data_dir_paths(self):
         self.assertRejected("strata_install", {"data_dir": "models"}, "absolute")
-        self.assertRejected("strata_install", {"data_dir": str(self.root.parent / "x" / ".." / "XeStrata-x")}, "'..'")
-        self.assertRejected("strata_install", {"data_dir": str(self.root.parent / "Documents")}, "named XeStrata")
+        self.assertRejected("strata_install", {"data_dir": str(self.root.parent / "x" / ".." / "Icarus-x")}, "'..'")
+        self.assertRejected("strata_install", {"data_dir": str(self.root.parent / "Documents")}, "named Icarus")
         self.assertRejected("strata_install", {"data_dir": str(self.root.parent / "nope" / "XeStrata-data")},
                             "does not exist")
         self.assertRejected("strata_install", {"data_dir": "//server/share/XeStrata-data"}, "network")
         self.assertRejected("strata_install", {"data_dir": "/etc/XeStrata-data"}, "system folder")
-        ok = [self.root.parent / "XeStrata-data", self.root / "models-here", self.root.parent / "XeStrata-big"]
+        ok = [self.root.parent / "XeStrata-data", self.root / "models-here", self.root.parent / "Icarus-big"]
         for d in ok:
             self.assertEqual(M.norm(self.tools.check_data_dir(str(d))), M.norm(d))
 
@@ -342,7 +342,7 @@ class Validation(FakeRoot):
         self.write_config("q2_0", log=str(Path(self.tmp.name).parent / "elsewhere.log"))
         res, err = self.call("strata_logs", {"source": "engine", "model": "q2_0"})
         self.assertTrue(err)
-        self.assertIn("outside the XeStrata folder", res["error"])
+        self.assertIn("outside the Icarus folder", res["error"])
         self.write_config("q2_0")
         res, err = self.call("strata_logs", {"source": "engine"})
         self.assertFalse(err)
@@ -420,7 +420,7 @@ class StartStop(FakeRoot):
         self.write_config("q2_0", port=port, delay=1.5)
         res, err = self.call("strata_start", {"wait_seconds": 30})
         self.assertFalse(err, res)
-        self.assertIn("XeStrata is running", res["summary"])
+        self.assertIn("Icarus is running", res["summary"])
         pid = res["server"]["pid"]
 
         st, _ = self.call("strata_status", {"hardware": False})
@@ -447,7 +447,7 @@ class StartStop(FakeRoot):
 
         res, err = self.call("strata_stop", {})
         self.assertFalse(err, res)
-        self.assertIn("Strata stopped", res["summary"])
+        self.assertIn("Icarus stopped", res["summary"])
         self.assertEqual(res["engine_unloaded"], "unloaded")
         self.assertEqual((self.root / "unloaded.txt").read_text().split(), [str(port)])
         ident = M.proc_identity(pid)
@@ -455,7 +455,7 @@ class StartStop(FakeRoot):
         st, _ = self.call("strata_status", {"hardware": False})
         self.assertEqual(st["running"], [])
         res, _ = self.call("strata_stop", {})
-        self.assertEqual(res["summary"], "XeStrata is not running")
+        self.assertEqual(res["summary"], "Icarus is not running")
 
     def test_start_reports_a_crash(self):
         self.write_config("q2_0", port=free_port(), crash=True)
@@ -508,7 +508,7 @@ class StartStop(FakeRoot):
         self.strata.save_state("server", {"pid": other.pid, "ident": "linux:1",
                                           "port": free_port(), "model": "q2_0"})
         res, _ = self.call("strata_stop", {})
-        self.assertEqual(res["summary"], "XeStrata is not running")
+        self.assertEqual(res["summary"], "Icarus is not running")
         self.assertFalse(M.proc_terminate(other.pid, "linux:1"))
         time.sleep(0.3)
         self.assertIsNone(other.poll())
@@ -542,7 +542,7 @@ class Helpers(unittest.TestCase):
     def test_progress_from_setup_output(self):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "setup.log"
-            f.write_text("=== Step 4: the XeStrata engine ===\n  [ok] engine\n=== Step 5: downloading X ===\n"
+            f.write_text("=== Step 4: the Icarus engine ===\n  [ok] engine\n=== Step 5: downloading X ===\n"
                          "\r  a.gguf:   1.00 / 50.00 GB (2%)   \r  a.gguf:  25.00 / 50.00 GB (50%)   \n")
             p = M.install_progress(M.read_tail(f, 50))
         self.assertEqual(p["step"], "5/7: downloading X")

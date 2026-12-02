@@ -15,7 +15,7 @@ main() {
       echo "\"git pull\" here yourself, then run ./update.sh again."
       exit 1
     fi
-    echo "Getting the newest XeStrata (git pull) ..."
+    echo "Getting the newest Icarus (git pull) ..."
     if ! git pull --ff-only; then
       echo
       echo "git pull did not succeed (the reason is above): nothing was updated. Files you changed here can stop it:"
@@ -23,7 +23,7 @@ main() {
       exit 1
     fi
   else
-    echo "This copy of XeStrata was not made with git, so it cannot fetch new files itself. Download the newest one:"
+    echo "This copy of Icarus was not made with git, so it cannot fetch new files itself. Download the newest one:"
     echo "  https://github.com/MistVVK/XeStrata/archive/refs/heads/main.zip"
     echo "unzip it anywhere and run ./setup.sh (or ./update.sh) in it: it finds the model files in XeStrata-data and"
     echo "sets itself up the same way - nothing big is downloaded again."

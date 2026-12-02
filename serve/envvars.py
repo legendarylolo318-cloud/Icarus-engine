@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """serve/envvars.py - XeStrata's environment variables: XESTRATA_<name>, else upstream's STRATA_<name>.
 
-The server, setup and the tools read every XeStrata setting of the environment through get(), and set the ones they
+The server, setup and the tools read every Icarus setting of the environment through get(), and set the ones they
 pass to the engine under the new name (the engine reads XESTRATA_<name> first: include/strata/platform/env.hpp).
 """
 from __future__ import annotations

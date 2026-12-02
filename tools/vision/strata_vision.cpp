@@ -6,7 +6,7 @@
 // the CPU without (int8 products by default, BF16 with XESTRATA_VISION_CPU_I8=0, on --threads threads, default one a
 // core).  The protocol is the one llama.cpp's mtmd reader spoke before it, so serve and the engines do not change:
 //
-//   xestrata-vision --mmproj <mmproj.gguf> [--model <text model, for a config that names it: not read>]
+//   icarus-vision --mmproj <mmproj.gguf> [--model <text model, for a config that names it: not read>]
 //                   [--gpu] [--gpu-pci ADDR] [--threads N] [--max-tokens N] [--min-tokens N]
 //
 // Resident: prints "READY <n_embd>", then per stdin line
@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
         }
     }
     if (mmproj.empty()) {
-        std::fprintf(stderr, "usage: xestrata-vision --mmproj <mmproj.gguf> [--model <model.gguf>] [--gpu] "
+        std::fprintf(stderr, "usage: icarus-vision --mmproj <mmproj.gguf> [--model <model.gguf>] [--gpu] "
                              "[--gpu-pci ADDR] [--threads N] [--max-tokens N] [--min-tokens N]\n");
         return 2;
     }
@@ -180,11 +180,11 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
         return 1;
     }
-    std::fprintf(stderr, "xestrata-vision: model files loaded in %.1f s (weights %.2f GB)\n",
+    std::fprintf(stderr, "icarus-vision: model files loaded in %.1f s (weights %.2f GB)\n",
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - load_t0).count(),
                  (double) vision.weight_bytes() / 1e9);
     if (!gpu)
-        std::fprintf(stderr, "xestrata-vision: on the CPU, %d threads, %s products (%s), no warm-up\n", threads,
+        std::fprintf(stderr, "icarus-vision: on the CPU, %d threads, %s products (%s), no warm-up\n", threads,
                      vision.cpu_i8() ? "int8" : "BF16",
                      vision.cpu_i8() ? strata::kernels::cpu::i8_gemm_isa_name(strata::kernels::cpu::i8_gemm_isa())
                                      : strata::kernels::cpu::bf16_gemm_isa_name(strata::kernels::cpu::bf16_gemm_isa()));
@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
         warm_tokens = (sz.w / align) * (sz.h / align);
         n_embd = vision.dim();
         if (max_tokens > 0 && warm_tokens > max_tokens + max_tokens / 8)
-            std::fprintf(stderr, "xestrata-vision: WARNING a 2048 x 2048 picture becomes %lld image tokens, over the "
+            std::fprintf(stderr, "icarus-vision: WARNING a 2048 x 2048 picture becomes %lld image tokens, over the "
                                  "limit of %lld (--max-tokens): pictures over it are refused\n",
                          (long long) warm_tokens, (long long) max_tokens);
     } else {
@@ -217,12 +217,12 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
             return 1;
         }
-        std::fprintf(stderr, "xestrata-vision: warmed up at %lld image tokens in %.1f s\n", (long long) warm_tokens,
+        std::fprintf(stderr, "icarus-vision: warmed up at %lld image tokens in %.1f s\n", (long long) warm_tokens,
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - warm_t0).count());
         // I7 (#3690): a picture that became 93,700 image tokens under --max-tokens 1024: the evidence line the
         // report asks for
         if (max_tokens > 0 && warm_tokens > max_tokens + max_tokens / 8)
-            std::fprintf(stderr, "xestrata-vision: WARNING the warm-up picture became %lld image tokens, over the limit "
+            std::fprintf(stderr, "icarus-vision: WARNING the warm-up picture became %lld image tokens, over the limit "
                                  "of %lld (--max-tokens): pictures over it are refused\n", (long long) warm_tokens,
                          (long long) max_tokens);
     }

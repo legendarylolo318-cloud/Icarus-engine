@@ -51,7 +51,7 @@ class Watch:
         try:
             again = action()
         except Exception as e:
-            print(f"[xestrata] WARNING: idle action {getattr(action, '__qualname__', None) or repr(action)} "
+            print(f"[icarus] WARNING: idle action {getattr(action, '__qualname__', None) or repr(action)} "
                   f"failed ({e!r})", flush=True)
             fails += 1
         else:

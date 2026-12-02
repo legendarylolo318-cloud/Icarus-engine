@@ -7,7 +7,7 @@ engine, so every model gets it alike, in the thinking and in the answer.
 
 From Project Maya (https://github.com/mw00/project-maya, MIT; the MIT text is Strata's, in NOTICE): its
 serve/loop_guard.py as of commits 249f914de, 86041fe69 and afd465ed1 - the detector, the guard's actions and their
-thresholds, and the tool-call rule are transcribed.  XeStrata's changes: the thinking is followed through the text
+thresholds, and the tool-call rule are transcribed.  Icarus's changes: the thinking is followed through the text
 (Qwen's and GLM's </think>, Harmony's channels) instead of one end-of-thinking id, Harmony's tool calls are among the
 markers, and the guard can rebuild its state from the tokens kept (rewind), since Service.run also ends a pass of its
 own (a stop string, the thinking budget).

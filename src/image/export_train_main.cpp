@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// src/image/export_train_main.cpp - xestrata-image-moss-train and xestrata-image-anima-train: a LoRA on MOSS-Image
+// src/image/export_train_main.cpp - icarus-image-moss-train and icarus-image-anima-train: a LoRA on MOSS-Image
 // (include/strata/image/moss_trainer.hpp) or Anima (include/strata/image/anima_trainer.hpp) as ai-toolkit's job for
 // the model trains one, from an export dir (tools/image/mf_pre.py --cache ms or an, then tools/image/mf_pre_export.py).
 // The executable's model is STRATA_TRAIN_MODEL ("moss-image" or "anima"), set by CMake.
@@ -52,20 +52,20 @@ constexpr bool kMoss = std::string_view(STRATA_TRAIN_MODEL) == "moss-image";
 
 void usage() {
     if (kMoss)
-        std::fprintf(stderr, "usage: xestrata-image-moss-train train --dit DIR --data EXPORT --out PREFIX [--rank N] "
+        std::fprintf(stderr, "usage: icarus-image-moss-train train --dit DIR --data EXPORT --out PREFIX [--rank N] "
                              "[--steps N] [--save-every N] [--lr F] [--seed N] [--caption-dropout F] "
                              "[--train-blocks LIST] [--only-if-contains PARTS] [--ignore-if-contains PARTS] "
                              "[--kind character|style|other] [--trigger PHRASE] [--vram-budget MIB] [--vram-control FILE] [--state FILE] "
                              "[--resume FILE] [--base int8|bf16] [--skip LIST] [--shift F]\n"
-                             "       xestrata-image-moss-train loss --dit DIR --data EXPORT --stem STEM [--sigma F] "
+                             "       icarus-image-moss-train loss --dit DIR --data EXPORT --stem STEM [--sigma F] "
                              "[--seed N] [--base int8|bf16]\n");
     else
-        std::fprintf(stderr, "usage: xestrata-image-anima-train train --dit FILE --data EXPORT --out PREFIX [--rank N] "
+        std::fprintf(stderr, "usage: icarus-image-anima-train train --dit FILE --data EXPORT --out PREFIX [--rank N] "
                              "[--steps N] [--save-every N] [--lr F] [--seed N] [--caption-dropout F] "
                              "[--train-blocks LIST] [--only-if-contains PARTS] [--ignore-if-contains PARTS] "
                              "[--kind character|style|other] [--trigger PHRASE] [--vram-budget MIB] [--vram-control FILE] [--state FILE] "
                              "[--resume FILE]\n"
-                             "       xestrata-image-anima-train loss --dit FILE --data EXPORT --stem STEM [--sigma F] "
+                             "       icarus-image-anima-train loss --dit FILE --data EXPORT --stem STEM [--sigma F] "
                              "[--seed N]\n");
 }
 

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 """serve/images.py - image generation (Qwen-Image-2.1-Turbo, Qwen-Image-2.1, Mage-Flow, HunyuanImage 3.0, MOSS-Image)
-through XeStrata's own image engine, xestrata-image.
+through Icarus's own image engine, icarus-image.
 
 POST /v1/images/generations takes OpenAI's request shape (prompt, size, n, response_format b64_json|url) plus Strata's
 own field seed; POST /v1/images/edits the same with reference images (OpenAI's multipart form, image or image[]; or JSON
@@ -13,7 +13,7 @@ and its pixels) and a strength (diffusers' img2img strength, above 0 and at most
 the first image's latent, strength_run; 1, the default of an edit, starts from noise).  A model without edits
 (MageTrail, Mage-Flow without its edit model, one without its vision file) takes one image as img2img's: its
 strength, else img2img_strength (with a mask, 1).  src/image/img_start.hpp.  The engine (src/image/strata_image.cpp,
-`xestrata-image --serve`) starts with the first image and stays, outside the server (serve/image_daemon.py, the next
+`icarus-image --serve`) starts with the first image and stays, outside the server (serve/image_daemon.py, the next
 server of the same image model and GPU finds it: a model switch does not lose it): its kernels built once, the
 prompt's text states and the layers that fit in VRAM kept between images, one image a request.  It runs Turbo's
 8 steps (CFG 1, the Euler flow sampler, the model's own sigmas), the image the one stable-diffusion.cpp makes with the
@@ -97,7 +97,7 @@ otherwise it lets go of everything but its process (about 200 MiB).  The daemon 
 1800) without a server.
 
 The config's "images" section (written by setup --images, tools/image/qimage.py):
-  {"exe": "engine/xestrata-image", "diffusion_model": "...Q8_0.gguf", "schedule": "turbo"|"base", "steps": 8|40,
+  {"exe": "engine/icarus-image", "diffusion_model": "...Q8_0.gguf", "schedule": "turbo"|"base", "steps": 8|40,
    "vae": "...", "llm": "...Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf", "quant": "Q8_0", "gpu_policy": "auto",
    "reload": "lazy"|"eager", "max_n": 16, "budget_s": 600, "max_side": 2048, "timeout_s": 3600, "uma": false,
    "out_dir": null, "keep_files": 64,
@@ -1413,7 +1413,7 @@ def upscale_fields(fields: dict) -> dict:
 def upscale_request(fields: dict) -> tuple[dict, str | None]:
     """POST /v1/images/upscale's fields (LocalAI's: model, scale; OpenAI's and vLLM-Omni's response_format,
     output_format, output_compression, seed; prompt for a redraw; extra_params: vLLM-Omni's color_correction_method,
-    and redraw, redraw_strength and redraw_model, XeStrata's) -> (the edits' request with its `upscale`, the image model
+    and redraw, redraw_strength and redraw_model, Icarus's) -> (the edits' request with its `upscale`, the image model
     a redraw names or None).  `model` is an upscaler (UPSCALE_MODELS' ids, or a method's name; none: auto); the scale
     its own where it has one (RealESRGAN x4plus's 4), else 2; no redraw unless extra_params asks for one."""
     u = upscale_fields(fields)
@@ -1971,7 +1971,7 @@ def place_words(moved: dict | None) -> str:
         return (f" Made on {moved['name']}, a free card auto picked for this job; the chat engine was left alone. "
                 "Tell the user so in a few words.")
     why = {"video": lambda: f"A video job has {moved['busy_name']}, the image GPU, for about {moved['left_s']} s more",
-           "server": lambda: f"Another XeStrata server's image job has {moved['busy_name']}, the image GPU",
+           "server": lambda: f"Another Icarus server's image job has {moved['busy_name']}, the image GPU",
            "vram": lambda: f"{moved['busy_name']}, the image GPU, has {moved['free_mib']} MiB free for this job, which "
                            f"needs {moved['need_mib']}"}.get(moved.get("busy") or "")
     if why is not None:
@@ -2877,7 +2877,7 @@ def daemon_address(cmd: list[str], env: dict) -> str:
     import json
     key = hashlib.sha256(json.dumps([cmd, [env.get(k) for k in ENGINE_ENV]]).encode()).hexdigest()[:16]
     user = str(os.getuid()) if hasattr(os, "getuid") else re.sub(r"\W", "", os.environ.get("USERNAME", "user"))
-    return str(Path(tempfile.gettempdir()) / f"xestrata-image-{user}-{key}.{'port' if os.name == 'nt' else 'sock'}")
+    return str(Path(tempfile.gettempdir()) / f"icarus-image-{user}-{key}.{'port' if os.name == 'nt' else 'sock'}")
 
 
 def gpu_key(env: dict) -> str:
@@ -2899,7 +2899,7 @@ class GpuTurn:
 
     def __init__(self, env: dict):
         user = str(os.getuid()) if hasattr(os, "getuid") else re.sub(r"\W", "", os.environ.get("USERNAME", "user"))
-        base = Path(tempfile.gettempdir()) / f"xestrata-image-gpu-{user}-{gpu_key(env)}"
+        base = Path(tempfile.gettempdir()) / f"icarus-image-gpu-{user}-{gpu_key(env)}"
         self.lock_path, self.list_path = Path(str(base) + ".lock"), Path(str(base) + ".daemons")
         self.f: Any = None
 
@@ -2987,7 +2987,7 @@ def stop_daemon_at(addr: str) -> bool:
 
 
 class ImageEngine:
-    """The image engine, `xestrata-image --serve`, through the image daemon (serve/image_daemon.py): started outside the
+    """The image engine, `icarus-image --serve`, through the image daemon (serve/image_daemon.py): started outside the
     server the first time and found again by the next server of the same image model and GPU, so a model switch does
     not lose it; one request line at a time (the caller serializes, the daemon between servers)."""
 
@@ -3280,7 +3280,7 @@ class ImageGen:
             if not isinstance(self.cfg.get(k), str) or not self.cfg[k]:
                 raise ValueError(f'the config\'s "images" section needs "{k}" (run setup with --images again)')
         if Path(self.cfg["exe"]).name.startswith("sd-cli"):
-            raise ValueError('the config\'s "images" section is for stable-diffusion.cpp, which XeStrata no longer '
+            raise ValueError('the config\'s "images" section is for stable-diffusion.cpp, which Icarus no longer '
                              "uses (run setup with --images again)")
         self.policy, self.reload = policy, reload
         # the ids the DiT does not take: the leading system turn's (HunyuanImage 3.0's DiT reads all of its own)
@@ -3297,7 +3297,7 @@ class ImageGen:
         self.lock = EngineLock(self)              # one request line at a time even when the service's turn is not taken
         self.long_job: dict | None = None         # a long job's state while it runs (videos.upscale): EngineLock
         self.loras = lora_api.folder(self.cfg)    # the adapters its DiT takes (serve/loras.py)
-        self.engine = ImageEngine(self.cfg, dict(os.environ) if env is None else env, self.dir / "xestrata-image.log",
+        self.engine = ImageEngine(self.cfg, dict(os.environ) if env is None else env, self.dir / "icarus-image.log",
                                   self._say)
         self.engine.on_progress = self._engine_progress
         self.tok = None
@@ -3442,7 +3442,7 @@ class ImageGen:
 
     def _lora_ignored(self, job: dict) -> list[dict]:
         """The applied adapters' keys that name no tensor of the model (PEFT's `base_layer.bias`, an auxiliary
-        projector, a flow-map sidecar): the response's xestrata-engine.lora_ignored and the log say them (up to 6
+        projector, a flow-map sidecar): the response's icarus-engine.lora_ignored and the log say them (up to 6
         names, and the count), as serve/loras.py's Folder.ignored kept them at the last scan."""
         got = lora_api.folder(self.cfg).ignored
         out = []
@@ -3453,7 +3453,7 @@ class ImageGen:
         return out
 
     def _say(self, text: str) -> None:
-        print(f"[xestrata] {text}", flush=True)
+        print(f"[icarus] {text}", flush=True)
         if self.log is not None:
             try:
                 self.log.write(f"[images] {text}\n")
@@ -4122,7 +4122,7 @@ class ImageGen:
                    "n": len(images), "refs": len(job.get("refs") or ()),
                    **({"strength": job["strength"]} if job.get("strength") is not None else {}),
                    **({"img2img": True} if job.get("init") else {}), **({"mask": True} if job.get("mask") else {}),
-                   "size": f"{job['width']}x{job['height']}", "seed": job["seed"], "engine": "xestrata-image",
+                   "size": f"{job['width']}x{job['height']}", "seed": job["seed"], "engine": "icarus-image",
                    "quant": self.cfg.get("quant"),
                    "text_encode_ms": round(sum(r.get("text_s", 0) for r in parts) * 1000, 1),
                    **({"size_choice_s": job["ratio_s"]} if "ratio_s" in job else {}),
@@ -4318,7 +4318,7 @@ class ImageGen:
         return list(self.ended)
 
     def status(self) -> dict:
-        out = {"enabled": True, "model": self.model, "engine": "xestrata-image", "quant": self.cfg.get("quant"),
+        out = {"enabled": True, "model": self.model, "engine": "icarus-image", "quant": self.cfg.get("quant"),
                "gpu_policy": self.policy, "running": self.engine.alive(), **self.totals,
                "stalls": self.engine.stall_count}
         heard = self.engine.heard
@@ -5172,7 +5172,7 @@ class ImageTools:
         return [f"{g.model}: {about.get(choice.get(g.model, ''), '') or self._about(g)}".rstrip(": ") for g in gens]
 
     def _skills(self):
-        """The skills' store (serve/skills.py): the server's, else XeStrata's own alone."""
+        """The skills' store (serve/skills.py): the server's, else Icarus's own alone."""
         return getattr(self.svc, "skills", None) or _builtin_skills()
 
     def _model_skill(self, g):
@@ -6369,7 +6369,7 @@ def upscale_images(svc, gen: ImageGen, job: dict,
     with gpu_turn(svc, gen, job, cancel) as policy:
         png, got = gen.upscale(job, cancel)
     u = job["upscaler"]
-    figures = {"seconds": round(time.monotonic() - t0, 2), "n": 1, "seed": job["seed"], "engine": "xestrata-image",
+    figures = {"seconds": round(time.monotonic() - t0, 2), "n": 1, "seed": job["seed"], "engine": "icarus-image",
                "size": f"{job['width']}x{job['height']}", "text_encode_ms": 0.0, "sampling_s": 0.0,
                "vae_decode_s": 0.0,
                "upscale": {"method": u["method"], "asked": u["asked"], "color": got.get("color", "none"),
@@ -6484,7 +6484,7 @@ def fix_images(svc, gen: ImageGen, job: dict, cancel: threading.Event | None = N
     gen.end(None)
     figures = {**{k: v for k, v in last.items() if k not in ("crop", "made_size", "mask")}, **totals,
                "seconds": round(time.monotonic() - t0, 2), "n": len(images), "seed": job["seed"],
-               "size": f"{job['width']}x{job['height']}", "engine": "xestrata-image", "detect_s": round(detect_s, 3),
+               "size": f"{job['width']}x{job['height']}", "engine": "icarus-image", "detect_s": round(detect_s, 3),
                "fix": {"parts": job["fix"]["parts"], "strength": job["fix"]["strength"],
                        "regions": report[0]["regions"] if report else [], "left_out": left,
                        **({"candidates": [r["regions"] for r in report]} if len(report) > 1 else {})}}
@@ -6933,9 +6933,9 @@ def restore_session(svc) -> None:
     svc.restore_after_load = None
     try:
         r = svc.engine.session_file("restore", path)
-        print(f"[xestrata] the conversation from before the image job is back ({r.get('tokens')} tokens)", flush=True)
+        print(f"[icarus] the conversation from before the image job is back ({r.get('tokens')} tokens)", flush=True)
     except Exception as e:                           # noqa: BLE001 - the engine runs, without the old cache
-        print(f"[xestrata] the conversation from before the image job was not restored ({e}); the next request "
+        print(f"[icarus] the conversation from before the image job was not restored ({e}); the next request "
               "reads its prompt again", flush=True)
     finally:
         with contextlib.suppress(OSError):

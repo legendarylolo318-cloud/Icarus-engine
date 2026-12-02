@@ -115,7 +115,7 @@ XeStrata's kernels are written from scratch (SYCL) and its prompt path and runti
   an environment variable `std::getenv("STRATA_X")` becomes `strata::env_get("X")` (include/strata/platform/env.hpp,
   which reads `XESTRATA_X` and then `STRATA_X`), and `os.environ.get("STRATA_X")` in serve/, setup.py and tools/ becomes
   `envvars.get("X")` (serve/envvars.py); a document or message names it `XESTRATA_X`;
-  a program is named by its output name (`xestrata-engine`, `xestrata-image`, `xestrata-*`: CMakeLists.txt sets
+  a program is named by its output name (`icarus-engine`, `icarus-image`, `xestrata-*`: CMakeLists.txt sets
   OUTPUT_NAME at its end, so a new `strata-*` target gets it there), while CMake's target names, options (`-DSTRATA_*`)
   and the namespace `strata` stay upstream's.
   `tools/lint/upstream_name.py` (run by `tools/lint/run.sh`) reports what was missed; a use that is upstream's on
@@ -141,7 +141,7 @@ Every idea is ported and measured, whether XeStrata wins or loses against upstre
   Both runs are XeStrata with one seed: they write one text unless the switch changes the output, so the difference is the switch's alone and a difference of 1 to 2% shows.
 
 ```sh
-A="env XESTRATA_X=0 build/contrib-llvm/xestrata-engine" B="env XESTRATA_X=1 build/contrib-llvm/xestrata-engine" \
+A="env XESTRATA_X=0 build/contrib-llvm/icarus-engine" B="env XESTRATA_X=1 build/contrib-llvm/icarus-engine" \
   PROFILE=data/expert-profile.bin DATA=<data> IDS=<ids> TIERS="32k" A_NAME=off B_NAME=on \
   python .claude/skills/upstream-sync/scripts/ab_pair.py generate|serve|usage <out> <GPU>
 python .claude/skills/upstream-sync/scripts/judge.py <out>        # B against A per cell

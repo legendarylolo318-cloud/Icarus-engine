@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 SPDX-License-Identifier: LGPL-3.0-or-later
 -->
 <!-- What every project of the launcher shares.  The NuGet packages' versions and hashes are fixed in each project's
-     packages.lock.json, for both targets (win-x64: the 7z, linux-x64: the xestrata-gui package); the builds of the
+     packages.lock.json, for both targets (win-x64: the 7z, linux-x64: the icarus-gui package); the builds of the
      7z and the packages restore with -p:RestoreLockedMode=true, which refuses anything the lock files do not name
      (`dotnet restore launcher/Tests` writes them again after a version is changed).  FSharp.Core is named here, not
      taken from the SDK, whose implicit version differs between the distributions' SDKs (Ubuntu's 10.0.114, Fedora's

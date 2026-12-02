@@ -17,12 +17,12 @@ namespace {
 // A round of the adaptive tier's swaps is due every `adapt_period` tokens, and its copies land over the windows that
 // follow: only a window with one of them waiting can tell the two forms apart, and only those are counted.
 WindowChoice& lag_choice() {
-    static WindowChoice c("xestrata adaptive tier", "ADAPT_LAG",
+    static WindowChoice c("icarus adaptive tier", "ADAPT_LAG",
                           "the previous round's swaps taken by the next window", 8, 2, 1.03, "a round");
     return c;
 }
 WindowChoice& disjoint_choice() {
-    static WindowChoice c("xestrata adaptive tier", "DISJOINT_ADAPT",
+    static WindowChoice c("icarus adaptive tier", "DISJOINT_ADAPT",
                           "a helper GPU's experts left out of the primary's candidates", 8, 3, 1.03, "a token");
     return c;
 }
@@ -56,7 +56,7 @@ int adapt_lag_forced() {
         char* end = nullptr;
         const long n = std::strtol(e, &end, 10);
         if (end == e || *end != 0 || n < 0) {
-            std::fprintf(stderr, "xestrata: XESTRATA_ADAPT_LAG=%s is not auto or a window count: auto\n", e);
+            std::fprintf(stderr, "icarus: XESTRATA_ADAPT_LAG=%s is not auto or a window count: auto\n", e);
             return 0;
         }
         return n == 0 ? 1 : (int) n;   // 0: off, the next window waits for the copies

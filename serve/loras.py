@@ -34,7 +34,7 @@ A listing entry - ImageGen.defaults' "loras" (the engine's capabilities: /health
 
 A file's keys that name no tensor of an adapter (PEFT's `base_layer.bias`, an auxiliary projector, a sidecar) are not
 dropped in silence: the scan keeps them in Folder.ignored, a request that applies such a file says them in its
-response's xestrata-engine (lora_ignored) and in the log, and so does the engine (image_lora.cpp, to its stderr).
+response's icarus-engine (lora_ignored) and in the log, and so does the engine (image_lora.cpp, to its stderr).
 A file whose metadata says rsLoRA is not listed: its scale is alpha / sqrt(rank), which the engine does not apply
 (docs).
 
@@ -676,7 +676,7 @@ class Folder:
             if repeated[entry["name"]] > 1:
                 entry = {**entry, "name": entry["path"]}
             if left:
-                self.ignored[entry["name"]] = left   # a request says them (images.py: xestrata-engine.lora_ignored)
+                self.ignored[entry["name"]] = left   # a request says them (images.py: icarus-engine.lora_ignored)
             self._listing.append(entry)
             self._by_name[entry["name"]] = entry
             self._by_path[entry["path"]] = entry
@@ -1192,7 +1192,7 @@ class Fetch:
             tag = tag_path.read_text(encoding="utf-8") if have and tag_path.exists() else ""
             if not tag or tag.startswith("W/"):
                 have = 0
-            headers = {"User-Agent": "XeStrata"}
+            headers = {"User-Agent": "Icarus"}
             if have:
                 headers.update({"Range": f"bytes={have}-", "If-Range": tag})
             try:

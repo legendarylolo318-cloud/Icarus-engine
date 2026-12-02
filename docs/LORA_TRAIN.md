@@ -16,7 +16,7 @@ For each of the four models (Mage-Flow, MageTrail, MOSS-Image, Qwen-Image-2.1), 
 each of the two kinds (a style, a character) must go through **train, save, load and generate** to the end. Each model's card (5, 7, 8, 9) judges it
 by the [checks below](#the-checks). Mage-Flow goes first, measured; then MOSS-Image, Qwen-Image-2.1 and MageTrail.
 
-Training is built inside the image engine (`xestrata-image`). `serve`'s `--train-lora` (card 10) is the entry point and reads a TOML setting.
+Training is built inside the image engine (`icarus-image`). `serve`'s `--train-lora` (card 10) is the entry point and reads a TOML setting.
 There is no text encoder training. The VAE and the text readers are not in VRAM during a training step: the step reads what preprocessing put on disk.
 
 ## The four models
@@ -75,7 +75,7 @@ alpha is a free value; **the default candidate is alpha = rank** (the multiplier
 Qwen-Image-2.1's MLP's first weight is one fused matrix on the GPU: `img_mlp.gate_up.weight`, 24576 rows × 4096 columns (`[2 * inter][dim]`).
 v1 saves it **split: `img_mlp.gate_layer` and `img_mlp.proj` as two weights** (the rows cut 12288 and 12288; `img_mlp.out` stays one).
 
-- All three readers apply the split form. Ours: the slots in `qi_dit.cpp` read gate_layer from row 0 and proj from row 12288, the bind of `xestrata-image-lora-probe` maps all 21 keys of its synthetic model (21 of 21), and `records/2026-10-29-image-lora/parity` gives cos 1.0000000 per weight for both the split and the fused form.
+- All three readers apply the split form. Ours: the slots in `qi_dit.cpp` read gate_layer from row 0 and proj from row 12288, the bind of `icarus-image-lora-probe` maps all 21 keys of its synthetic model (21 of 21), and `records/2026-10-29-image-lora/parity` gives cos 1.0000000 per weight for both the split and the fused form.
   The common dot-form reader cuts the fused weight by rows (LoRAs address the halves). diffusers 0.41.0: `img_mlp.gate_layer` and `img_mlp.proj` are the real
   modules and there is no `gate_up`.
 - If a file carries the fused `img_mlp.gate_up`, diffusers cannot find that target and **silently drops it** (the injection still succeeds while other targets match;
@@ -213,7 +213,7 @@ Names and contents follow sd-scripts' MOSS-Image (`library/strategy_moss_image.p
   Mage-VAE's raw output **is already packed** (its encoder turns a 16 x 16 patch into one token's 128 values), so Mage-Flow's `latents` are
   `[128][h][w]` with h, w the bucket's side over 16, and nothing is left for the reader to fold in. The 32-channel 1/8 raw output that does need the
   packing and the batch norm is a Flux2 VAE's (MOSS-Image and MageTrail).
-- Our own engine makes the values (the VAE is `xestrata-image`'s encoder; the text follows each model's reader through the same `text_states` path). Their match is
+- Our own engine makes the values (the VAE is `icarus-image`'s encoder; the text follows each model's reader through the same `text_states` path). Their match is
   checked against the inference goldens (card 4).
 - `original_size` and `crop_ltrb` are what preprocessing decided: the bucket is the shrink to the budget floored to the step, and `crop_ltrb` the centre window of the size that covers it (`tools/image/mf_pre.py` decides). The trainer reads them and does not re-pick a size.
 - The empty prompt's embedding (`uncond_*`) is always written: MOSS-Image's negative is empty, and adding a dropout later needs no re-caching.
@@ -338,7 +338,7 @@ The four trainers choose the weights a LoRA goes on with one part (`train::Targe
 
 The training takes a VRAM budget (MiB), decides its placement from it, and **shrinks, grows and pauses at a step's
 boundary**. One implementation in the four trainers' shared parts (`train::Trainer`, `train::Control`); the entries
-(`xestrata-image-qi-train`, `-mf-train`, `-moss-train`, `-anima-train`) take the same arguments. The loss, the
+(`icarus-image-qi-train`, `-mf-train`, `-moss-train`, `-anima-train`) take the same arguments. The loss, the
 gradients and the optimizer's computation do not change (only the placement).
 
 ### The low-VRAM form (when the budget is short, in the order it helps)
@@ -417,7 +417,7 @@ to wait for the training to end**). When they leave it grows or resumes. The hel
 hours (the training uses it closed only while the chat is idle, or shares the budget with the helper cache). A
 move to another card happens only where measured values (the state's and the weights' reload time, the chat's
 remaining time) show it cheaper (with no measurements it does not move). The bandwidth and compute measurements
-are `xestrata-device --bench` (one card at a time, cached per device).
+are `icarus-device --bench` (one card at a time, cached per device).
 
 ## Training from the browser
 
@@ -446,7 +446,7 @@ Distilled models are not in the training list. Qwen-Image-2.1 Turbo uses Qwen-Im
 ## The checks
 
 1. **The listing**: read `serve/loras.py`'s `Folder` for that family. The file must be in `listing`, not in `skipped`. Its `rank`, `trigger` and `targets` must be the real values.
-1. **The bind**: `xestrata-image-lora-probe`'s `map` must match every name with no refusal.
+1. **The bind**: `icarus-image-lora-probe`'s `map` must match every name with no refusal.
 1. **Generation and effect**: through serve, make the same prompt and seed with and without one adapter, show the difference with LPIPS and leave the eye check to a person
    (the way of `records/2026-10-29-image-lora/pipeline`).
 1. **The outside readers**: the same file must load in the common dot-form reader (once each in cards 5, 7, 8, 9). diffusers is only Qwen-Image-2.1, as in the table above.
@@ -531,7 +531,7 @@ None of these go into the product. They are cloned at the survey's versions unde
 
 | Use | Version |
 | --- | --- |
-| this repository | XeStrata dev `11824103d` (the code lines and numbers quoted here) |
+| this repository | Icarus dev `11824103d` (the code lines and numbers quoted here) |
 | the main source of the shared machinery | sd-scripts `cb70b96` |
 | the dot form's reading side, DoRA and LoKr | the common dot-form reader |
 | Qwen-Image-2.1's reference | diffusers 0.41.0 (`venv-mage`) and peft `d672982` (the DoRA math only, in a reference environment nothing in the product uses) |

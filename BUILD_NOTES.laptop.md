@@ -1,4 +1,4 @@
-# XeStrata build notes: the laptop (2026-11-30)
+# Icarus build notes: the laptop (2026-11-30)
 
 Build only. No model weights downloaded, no inference run, no upstream source changed (`git status` is clean; `LOCAL.md`, `.tools/`, `build/` and `third_party/main/llama.cpp` are git-ignored).
 
@@ -22,12 +22,12 @@ Items marked **unverified** were not checked on this machine.
 - Build status: 727 of 727 steps, 0 failures, 0 compiler warnings counted in the log.
 - Tests: `ctest -j2 -LE slow` gave 188 of 188 passed (12 of them skipped, reasons below), 131 s.
 - Binaries (in `build/contrib-llvm/`):
-  - `xestrata-engine` (195 MB)
-  - `xestrata-device` (5.3 MB)
+  - `icarus-engine` (195 MB)
+  - `icarus-device` (5.3 MB)
   - the test executables
-- Device check: `xestrata-device --list-devices` lists both GPUs. Ordinal 0 is the RTX 4060 (CUDA, 8 GB, free 7.57 GiB), ordinal 1 is the UHD iGPU (Level Zero, integrated).
-- Device picked by default: ordinal 0, the RTX 4060. `xestrata-device` printed `device 0: NVIDIA GeForce RTX 4060 Laptop GPU (CUDA 13.5)`, 24 compute units, subgroup size 32, FP64 yes. The code sorts integrated GPUs after discrete ones (`src/core/device.cpp`).
-- `xestrata-engine --help` prints its usage without loading a model.
+- Device check: `icarus-device --list-devices` lists both GPUs. Ordinal 0 is the RTX 4060 (CUDA, 8 GB, free 7.57 GiB), ordinal 1 is the UHD iGPU (Level Zero, integrated).
+- Device picked by default: ordinal 0, the RTX 4060. `icarus-device` printed `device 0: NVIDIA GeForce RTX 4060 Laptop GPU (CUDA 13.5)`, 24 compute units, subgroup size 32, FP64 yes. The code sorts integrated GPUs after discrete ones (`src/core/device.cpp`).
+- `icarus-engine --help` prints its usage without loading a model.
 - Disk: `build/contrib-llvm` 16 GB, `.tools` 7.8 GB.
 
 ### Skipped tests (all expected; none is a failure)
@@ -55,7 +55,7 @@ The 188 tests are the ones that need no model weights. The slow-labelled tests (
 | already present | pacman | `cuda`, `cmake`, `lld`, `hwloc`, `zstd`, `opencl-headers`, `blosc2`, `base-devel`, `git`, `python`, nvidia driver |
 | intel/llvm v7.2.1 with CUDA | built from source by `tools/intel_llvm_build.py` | into `.tools/intel-llvm-contrib/install` |
 | llama.cpp (pinned `3cf03257`) | `setup.get_llama_cpp()` (downloads, hash-verified) | into `third_party/main/llama.cpp` |
-| oneMath (XeStrata's fork, tag `xestrata-13`) | fetched by CMake at configure | cuBLAS backend built |
+| oneMath (Icarus's fork, tag `xestrata-13`) | fetched by CMake at configure | cuBLAS backend built |
 | oneDNN | fetched by CMake | stamp step in the build |
 | not installed | | oneMKL (not in Arch repos; `STRATA_ONEMKL=OFF`), cuDNN, ROCm, ccache, yay (not needed) |
 
@@ -76,7 +76,7 @@ cmake -S . -B build/contrib-llvm -G Ninja -DCMAKE_BUILD_TYPE=Release \
 - `STRATA_CUDA_ARCHS=sm_89` comes from nvidia-smi's compute capability 8.9. CMake confirmed `contrib: NVIDIA architectures 'sm_89', oneMKL backend OFF` and `CUDA toolkit /opt/cuda: CUDA 13.5: code for sm_89, cuBLAS`. The code is built for the NVIDIA dGPU only.
 - `STRATA_ONEMKL=OFF` is explicit. Its default (`auto`) would switch on oneMKL because the machine has an Intel iGPU, and oneMKL is not available on Arch. This is a deviation from the repo's default, as you asked.
 - Not set, so default: `STRATA_PORTABLE=ON`, `STRATA_CUDA_PATH=auto` (took `/opt/cuda`), `STRATA_CUDA_PTX=auto`.
-- cuDNN headers were not found, so image attention on NVIDIA takes XeStrata's own kernel.
+- cuDNN headers were not found, so image attention on NVIDIA takes Icarus's own kernel.
 
 ## Rebuild
 
@@ -84,15 +84,15 @@ Long jobs run in the background, with sleep blocked (`systemd-inhibit --what=sle
 
 ```bash
 cd ~/projects/XeStrata
-systemd-inhibit --what=sleep:idle --who=xestrata --why=build cmake --build build/contrib-llvm -j2
+systemd-inhibit --what=sleep:idle --who=icarus --why=build cmake --build build/contrib-llvm -j2
 ```
 
 Run and test with the toolchain's libraries on the path (without it every test that links `libsycl.so.9` fails to start):
 
 ```bash
 export LD_LIBRARY_PATH=$HOME/projects/XeStrata/.tools/intel-llvm-contrib/install/lib
-build/contrib-llvm/xestrata-device --list-devices
-build/contrib-llvm/xestrata-engine --help
+build/contrib-llvm/icarus-device --list-devices
+build/contrib-llvm/icarus-engine --help
 (cd build/contrib-llvm && ctest -j2 -LE slow --output-on-failure)
 ```
 
@@ -108,9 +108,9 @@ The toolchain script says it is finished and reuses the install when run again; 
 
 BUILD.md says to use about one compile job per 12 GB of RAM. For 16 GB that means 1, at most 2.
 
-- **XeStrata (SYCL files):** built with `-j2`, as asked. Load average reached about 18, because each SYCL file compiles its host and device parts as parallel subprocesses. RAM peaked at about 7 GiB used of 15 and never went close to the limit.
+- **Icarus (SYCL files):** built with `-j2`, as asked. Load average reached about 18, because each SYCL file compiles its host and device parts as parallel subprocesses. RAM peaked at about 7 GiB used of 15 and never went close to the limit.
 - **intel/llvm toolchain:** started at `--jobs 2`, then restarted (resumable) at `--jobs 6` and `--jobs 8` on your OK. This deviates from the -j1/-j2 instruction. Reason: plain LLVM compilation uses about 1 GiB per job here (RAM stayed at 4–7 GiB used). Speed went from about 450–600 steps per 10 minutes at `-j2` to about 135 steps a minute at `-j8`.
-- Total wall time (from the log timestamps): toolchain about 65 min including the restarts (about 14:56 to 16:01), XeStrata about 28 min (16:02 to 16:29), the 188 tests 131 s.
+- Total wall time (from the log timestamps): toolchain about 65 min including the restarts (about 14:56 to 16:01), Icarus about 28 min (16:02 to 16:29), the 188 tests 131 s.
 
 ## Errors hit and fixes
 
@@ -118,7 +118,7 @@ BUILD.md says to use about one compile job per 12 GB of RAM. For 16 GB that mean
 2. **`./setup.sh --check` stopped on missing packages** (`level-zero-loader`, `intel-compute-runtime`), even though only the NVIDIA build was wanted. Fix: you installed them; `--check` then ran to the end. They were not needed for the CUDA build itself.
 3. **First ctest run: about 100 failures in 0.00 s**, `libsycl.so.9: cannot open shared object file`. My mistake: I started `ctest` without `LD_LIBRARY_PATH`. That run was discarded (`~/.cache/xestrata-build/ctest-run1-invalid-no-ldpath.log`). The rerun with the library path passed everything.
 4. `intel_llvm_build.py` stopped with SIGINT twice, on purpose, to change `--jobs`. It resumed without losing work.
-5. No compile or link errors in the toolchain or in XeStrata. During the toolchain build, `xmx_probe` printed `no GPU reports FP16 and BF16 matrix engines to this build`; this probe is about Intel XMX and is not an error. The NVIDIA tensor cores are used through `mma_gemm`, which reads its tile shape from the device (AGENTS.md); whether it is chosen on the 4060 was not measured (**unverified**).
+5. No compile or link errors in the toolchain or in Icarus. During the toolchain build, `xmx_probe` printed `no GPU reports FP16 and BF16 matrix engines to this build`; this probe is about Intel XMX and is not an error. The NVIDIA tensor cores are used through `mma_gemm`, which reads its tile shape from the device (AGENTS.md); whether it is chosen on the 4060 was not measured (**unverified**).
 
 ## RAM and VRAM: what the models need against this laptop
 

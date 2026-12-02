@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Tests for a start beside a server already on the model's port (setup.py's attach_running: the packages' systemd
-service, or a start in another terminal): the same model is used, not started twice; another model of XeStrata's stops
+service, or a start in another terminal): the same model is used, not started twice; another model of Icarus's stops
 the start with how to free the port; anything else is left to the server's own message.  No GPU, no engine.
 
     python -m unittest tools.test_setup_attach

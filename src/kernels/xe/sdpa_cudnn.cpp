@@ -441,7 +441,7 @@ bool run_sdpa(sycl::queue& q, const uint16_t* q16, const uint16_t* k16, const ui
 bool cudnn(sycl::queue& q, const uint16_t* q16, const uint16_t* k16, const uint16_t* v16, int64_t q0, int64_t q1,
                 int64_t T, int64_t heads, int64_t hd, uint16_t* out16, int64_t batch) {
     return run_sdpa(q, q16 + q0 * heads * hd, k16, v16, q1 - q0, T, heads, heads, hd, out16, batch, false, 0,
-                    "xestrata-image");
+                    "icarus-image");
 }
 
 bool cudnn_train(sycl::queue& q, bool bwd, const uint16_t* q16, const uint16_t* k16, const uint16_t* v16,
@@ -483,7 +483,7 @@ bool cudnn_train(sycl::queue& q, bool bwd, const uint16_t* q16, const uint16_t* 
             if (!g->execute(handle, pack, ws).is_good()) throw std::runtime_error("cuDNN's SDPA training failed");
         });
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata-image: cuDNN's training attention is not taken on this GPU (%s)\n", e.what());
+        std::fprintf(stderr, "icarus-image: cuDNN's training attention is not taken on this GPU (%s)\n", e.what());
         return false;
     }
 }
@@ -541,7 +541,7 @@ bool run_conv(sycl::queue& q, const std::vector<int64_t>& key,
         });
     } catch (const std::exception& e) {   // this shape on the engine's own path from now on
         std::fprintf(stderr,
-                     "xestrata-image: cuDNN does not take a convolution of %s (%s): the engine's own path for it\n",
+                     "icarus-image: cuDNN does not take a convolution of %s (%s): the engine's own path for it\n",
                      what.c_str(), e.what());
         d.convs[key] = nullptr;
         return false;

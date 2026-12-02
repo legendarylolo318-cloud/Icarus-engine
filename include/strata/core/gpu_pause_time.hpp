@@ -105,7 +105,7 @@ inline std::string gpu_pause_stall_line(int64_t now, int64_t at_request, int64_t
 /// The per-request line (no newline), or "" when not available or below kGpuPauseReportMs.
 inline std::string gpu_pause_request_line(int64_t at_start, int64_t at_end) {
     if (at_start < 0 || at_end < at_start || at_end - at_start < kGpuPauseReportMs) return "";
-    return "xestrata serve: the graphics driver paused the GPU for " + std::to_string(at_end - at_start) +
+    return "icarus serve: the graphics driver paused the GPU for " + std::to_string(at_end - at_start) +
            " ms during this request while Linux moved memory the GPU uses; the request was slower by up to that much";
 }
 

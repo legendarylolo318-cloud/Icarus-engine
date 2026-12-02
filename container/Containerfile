@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# XeStrata in a container: the Fedora 45 package from the GitHub Releases (or an rpm put in container/rpm/), with the
+# Icarus in a container: the Fedora 45 package from the GitHub Releases (or an rpm put in container/rpm/), with the
 # GPU makers' libraries the package records.  Built on the user's PC (podman compose build), never distributed: the
 # contrib packages' cuBLAS and oneMKL are not free software.  docs/BUILD.md#podman
 # the image tools/package/build.sh builds the Fedora 45 packages in

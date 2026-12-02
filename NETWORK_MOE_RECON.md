@@ -1,4 +1,4 @@
-# Network MoE recon: splitting XeStrata's experts across LAN machines
+# Network MoE recon: splitting Icarus's experts across LAN machines
 
 Research only; no source changed. Read from the tree at clone time (2026-11-30). Line numbers drift; names are stable.
 Model in mind: Qwen3.8-Flash-Next (48 MoE layers x 512 experts = 24,576; top-10 routed; `n_embd` 2560, expert FF 640,
@@ -136,7 +136,7 @@ Built and tested on the desktop (free mode, loopback only; not yet over the LAN,
   window numbers), `net::Worker` (holds a static expert set, computes with `ExpertPool::run_split_multi_native`, returns the
   weighted per-token sum as FP32 or FP16) and `net::Client` (`begin` / `finish`, the `RemoteExperts` shape).
 - `net_experts_test` (CTest): worker and client in one process; FP32 replies are bit for bit the local pool's.
-- `xestrata-net-bench`: `server`, `client HOST` and `loopback` modes with synthetic experts, for the two-machine latency and compute numbers.
+- `icarus-net-bench`: `server`, `client HOST` and `loopback` modes with synthetic experts, for the two-machine latency and compute numbers.
 
 Not done: hooking `Client` into `expert_pool_dispatch_multi` (both engines), the host-side combine of the partial rows, a worker
 that reads real GGUF experts, placement (which experts go to the worker), prefill, reconnects.

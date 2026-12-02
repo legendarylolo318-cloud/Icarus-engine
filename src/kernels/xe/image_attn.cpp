@@ -162,7 +162,7 @@ void qi_attention(const uint16_t* q16, const uint16_t* k16, const uint16_t* v16,
                 const double i8ms = measured.seconds[0] * 1000, f16ms = measured.seconds[1] * 1000;
                 use = measured.pick == 0;
                 use = ch.put(qq.get_device(), key, use != 0);
-                std::fprintf(stderr, "xestrata-image: the attention's image rows %s at %lld rows of %lld keys (int8 "
+                std::fprintf(stderr, "icarus-image: the attention's image rows %s at %lld rows of %lld keys (int8 "
                                      "%.2f ms, 16-bit %.2f ms)\n", use ? "in int8" : "in 16 bits", (long long) (T - r0),
                              (long long) T, i8ms, f16ms);
             } else {
@@ -196,7 +196,7 @@ void qi_attention(const uint16_t* q16, const uint16_t* k16, const uint16_t* v16,
         const bool use = ch.put(qq.get_device(), key, measured.pick == 0);
         if (mk >= 0.0)
             std::fprintf(stderr,
-                         "xestrata-image: the attention's image rows by %s at %lld rows of %lld keys (the maker's %.2f "
+                         "icarus-image: the attention's image rows by %s at %lld rows of %lld keys (the maker's %.2f "
                          "ms, the engine's own %.2f ms)\n",
                          use ? "the maker's kernel" : "the engine's own", (long long) (T - r0), (long long) keys, mk, own);
         return use;

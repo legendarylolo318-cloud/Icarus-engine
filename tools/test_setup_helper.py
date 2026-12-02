@@ -50,9 +50,9 @@ class Addresses(unittest.TestCase):
 
 class Service(unittest.TestCase):
     def test_the_unit(self):
-        t = net_helper.unit_text(Path('/opt/x y/100%/$a"b/xestrata-net-worker'), ["/l 1", "/l2"],
+        t = net_helper.unit_text(Path('/opt/x y/100%/$a"b/icarus-net-worker'), ["/l 1", "/l2"],
                                  net_helper.worker_args(allow="10.0.0.2"))
-        self.assertIn('ExecStart="/opt/x y/100%%/$$a\\"b/xestrata-net-worker" "--port" "5555" "--gpu-experts" "auto" '
+        self.assertIn('ExecStart="/opt/x y/100%%/$$a\\"b/icarus-net-worker" "--port" "5555" "--gpu-experts" "auto" '
                       '"--allow" "10.0.0.2"\n', t)
         self.assertIn('Environment="LD_LIBRARY_PATH=/l 1:/l2"\n', t)
         self.assertNotIn("--insecure", t)

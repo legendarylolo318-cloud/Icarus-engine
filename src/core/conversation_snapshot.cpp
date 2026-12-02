@@ -541,7 +541,7 @@ void conversation_park_join() {
     std::lock_guard<std::mutex> lk(a.mu);
     if (a.pending.valid()) {
         const std::string e = a.pending.get();
-        if (!e.empty()) std::fprintf(stderr, "xestrata: XESTRATA_PARK_ASYNC: a parked K/V copy failed (%s)\n", e.c_str());
+        if (!e.empty()) std::fprintf(stderr, "icarus: XESTRATA_PARK_ASYNC: a parked K/V copy failed (%s)\n", e.c_str());
     }
 }
 
@@ -568,9 +568,9 @@ bool conversation_park_async_begin(size_t need) {
     a.slot_tag = a.slot != nullptr ? a.slot->tag : 0;
     if (park_trace_on() && park_vram_budget() != 0) {
         if (a.slot != nullptr)
-            std::fprintf(stderr, "xestrata parktrace: kv slot %zu MB tag %llu\n", need >> 20, (unsigned long long) a.slot_tag);
+            std::fprintf(stderr, "icarus parktrace: kv slot %zu MB tag %llu\n", need >> 20, (unsigned long long) a.slot_tag);
         else
-            std::fprintf(stderr, "xestrata parktrace: kv slot: none (%s)\n", why);
+            std::fprintf(stderr, "icarus parktrace: kv slot: none (%s)\n", why);
     }
     if (a.dev != dev || (a.stage != nullptr && a.slot == nullptr && a.cap < need)) {
         if (a.stage) strata::gpu::free(a.stage);
@@ -709,7 +709,7 @@ void conversation_park_join_for(const SavedConversation& image) {
     size_t hits = 0;
     for (const auto& k : image.kv) hits += vram_kv_find(k.dev_tag) != nullptr ? 1 : 0;
     if (park_trace_on() && park_vram_budget() != 0)
-        std::fprintf(stderr, "xestrata parktrace: kv restore: %zu of %zu layers from the slot\n", hits, image.kv.size());
+        std::fprintf(stderr, "icarus parktrace: kv restore: %zu of %zu layers from the slot\n", hits, image.kv.size());
     if (hits < image.kv.size()) conversation_park_join();
 }
 

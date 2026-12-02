@@ -14,7 +14,7 @@ to 30K tokens for the long-context positions: a novel, third_party/main/aozora-b
         third_party/main/aozora-bunko --seg-tokens 0 --out data/quant_quality/long/set.ids.json).
     python tools/quant_quality.py run --config CFG.json --out RUN.tsv [--ids set.ids.json] [--env K=V ...]
         [--gpu-experts] [--route-dump ROUTES.bin | --route-lock ROUTES.bin]
-        one `xestrata-engine --serve` engine (the config's exe and args), every segment one request whose tokens are all
+        one `icarus-engine --serve` engine (the config's exe and args), every segment one request whose tokens are all
         read through the decode windows (--short-read), where XESTRATA_LOGPOS / XESTRATA_LOGPOS_TOPK=64 write, per
         position, the log-probability of the text's next token and the 64 most likely tokens.  Fixed: the experts on the
         CPU (one VRAM slot, --expert-cache 1: the verify windows need a profile-filled tier, so the config must have

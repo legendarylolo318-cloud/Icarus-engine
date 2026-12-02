@@ -3,7 +3,7 @@
 """tools/image/mf_train_ref.py - the training side's ops in NumPy (FP64), what the engine's gradient kernels are
 checked against (include/strata/image/mf_train.hpp, src/image/mf_train.cpp).
 
-    PY=... python tools/image/mf_train_ref.py --probe build/free/xestrata-image-mf-train-probe [--dir /tmp/mf-train]
+    PY=... python tools/image/mf_train_ref.py --probe build/free/icarus-image-mf-train-probe [--dir /tmp/mf-train]
         [--op lnmod]
 
 Each case writes the op's inputs into <dir>/<case> the way the image engine dumps them (<name>.bin with <name>.json,

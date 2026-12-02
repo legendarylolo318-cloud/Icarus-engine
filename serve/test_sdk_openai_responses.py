@@ -3,7 +3,7 @@
 """serve/test_sdk_openai_responses.py - OpenAI's Python SDK reads what /v1/responses answers.
 
 The server runs on the mock engine, so what is checked is the shape the official client parses.  Skipped without the
-`openai` package (a developer's tool, not one of XeStrata's dependencies).
+`openai` package (a developer's tool, not one of Icarus's dependencies).
 
     python -m unittest serve.test_sdk_openai_responses -v
 """

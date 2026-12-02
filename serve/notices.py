@@ -36,7 +36,7 @@ def _build_record(engine_dir: Path) -> dict:
 
 
 def xestrata(engine_dir: Path | None, version: str) -> dict:
-    """XeStrata's own row: COPYING.LESSER, COPYING and NOTICE from the program's folder, a package's documents or the
+    """Icarus's own row: COPYING.LESSER, COPYING and NOTICE from the program's folder, a package's documents or the
     7z's top."""
     rec = _build_record(engine_dir) if engine_dir else {}
     places = [ROOT, ROOT.parent]
@@ -74,7 +74,7 @@ def engine_parts(engine_dir: Path | None) -> list[dict]:
 
 def launcher_parts() -> list[dict]:
     """The launcher window's parts where its package is installed (Linux; the 7z's are in its NOTICES.json)."""
-    for p in (Path("/usr/share/doc/xestrata-gui/notices.json"),):
+    for p in (Path("/usr/share/doc/icarus-gui/notices.json"),):
         try:
             return json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -121,7 +121,7 @@ def python_parts() -> list[dict]:
 
 
 def software(engine_exe: str | None, version: str) -> dict:
-    """GET /v1/licenses/software's answer: XeStrata, the free parts and the non-free ones, each with its texts."""
+    """GET /v1/licenses/software's answer: Icarus, the free parts and the non-free ones, each with its texts."""
     engine_dir = Path(engine_exe).resolve().parent if engine_exe and os.path.exists(engine_exe) else None
     parts = [*engine_parts(engine_dir), *launcher_parts(), *python_parts()]
     rec = _build_record(engine_dir) if engine_dir else {}

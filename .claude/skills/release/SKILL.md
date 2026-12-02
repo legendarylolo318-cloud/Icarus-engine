@@ -1,6 +1,6 @@
 ---
 name: release
-description: Make a GitHub release of XeStrata in stages - the version, main fast-forwarded to dev, the tag (xe and the version, e.g. xe0.1.39); first the four contrib-llvm packages, the window's xestrata-gui deb and rpms and the Windows 7z published with the notes (English then Japanese) and the older releases marked as old, then a speed table against upstream on Intel, NVIDIA and AMD GPUs. Only when the user asks for a release (/release).
+description: Make a GitHub release of XeStrata in stages - the version, main fast-forwarded to dev, the tag (xe and the version, e.g. xe0.1.39); first the four contrib-llvm packages, the window's icarus-gui deb and rpms and the Windows 7z published with the notes (English then Japanese) and the older releases marked as old, then a speed table against upstream on Intel, NVIDIA and AMD GPUs. Only when the user asks for a release (/release).
 disable-model-invocation: true
 argument-hint: "[VERSION, e.g. 0.1.39 or 0.1.39.1]"
 ---
@@ -9,7 +9,7 @@ argument-hint: "[VERSION, e.g. 0.1.39 or 0.1.39.1]"
 
 A release is the annotated tag `xe<VERSION>` on `main`, pushed to origin, and a published GitHub release on it, made in two stages:
 
-- the preliminary release (先行報): the four contrib-llvm packages, the window's `xestrata-gui` deb and rpms, the Windows 7z, `SHA256SUMS` and the notes;
+- the preliminary release (先行報): the four contrib-llvm packages, the window's `icarus-gui` deb and rpms, the Windows 7z, `SHA256SUMS` and the notes;
 - the final release (確定報): the speed table against upstream on an Intel, an NVIDIA and an AMD GPU added to the notes.
 
 Rules for the whole run:
@@ -19,7 +19,7 @@ Rules for the whole run:
 - `gh` only as `gh release ...` (the one exception to "git commands only" in the user's global instructions); everything else with git.
   Every `gh release` names `--repo MistVVK/XeStrata`: without it gh takes the `upstream` remote (Niko1221/Strata).
   Never print or read gh's token (`gh auth status` shows the account; leave its token lines out).
-- A release ships the contrib-llvm packages (the user's decision, 2026-10-09), the Windows 7z, a contrib-llvm build for Windows (the user's decision, 2026-10-14), and the Linux window's `xestrata-gui` for Ubuntu 26.04 and Fedora 44 and 45 (the user's decision, 2026-11-09; one package for every variant, free included; no Ubuntu 24.04 package). The free packages are built only when the user asks (`build-packages.sh xe<VERSION> free`), and not attached otherwise.
+- A release ships the contrib-llvm packages (the user's decision, 2026-10-09), the Windows 7z, a contrib-llvm build for Windows (the user's decision, 2026-10-14), and the Linux window's `icarus-gui` for Ubuntu 26.04 and Fedora 44 and 45 (the user's decision, 2026-11-09; one package for every variant, free included; no Ubuntu 24.04 package). The free packages are built only when the user asks (`build-packages.sh xe<VERSION> free`), and not attached otherwise.
 - The check of the packages and the 7z is their build alone (the user's decision, 2026-10-07): no CTest, no incus run, no Windows run, unless the user asks for them.
 - Work and commits are on `dev` (Japanese commit messages, one logical change per commit, `git add` and `git commit` joined with `&&`). `dev` itself is never pushed; `main` is.
 - A tag that has been pushed is never moved or deleted. A mistake after the push is fixed by a new version (the fourth number).
@@ -76,7 +76,7 @@ Steps 5 and 6 are done while it builds.
 Write `build/release/xe<VERSION>/NOTES.md`: the English section first, then the same content in Japanese (the user's decision, 2026-10-12), under a first line linking the two: `[English](#english) | [日本語](#日本語)`.
 
 - What changed for users since the previous release tag (`git log --no-merges <previous>..xe<VERSION>`; for the first release, since `origin/main`), grouped by what a user notices, not a list of commits.
-- How to install: README's install section, as it is there (the user's decision, 2026-10-11). On Linux two ways, in this order (the user's decision, 2026-10-19): `#### 1. Podman` (README's Podman part: the commands, `export PODMAN_COMPOSE_PROVIDER=podman-compose` among them, then its podman-compose, GPU and host lines), then `#### 2. apt / dnf`: the four numbered steps (download from the table with `SHA256SUMS`, `sha256sum -c SHA256SUMS --ignore-missing`, `sudo apt install ./…deb` or `sudo dnf install ./…rpm` with the release's file names, `xestrata --setup`, which shows the GPU makers' packages that are missing and the command that installs them: AGENTS.md, "Packages and versions", the notes do not list them), then the `> [!NOTE]` that without an NVIDIA GPU either CUDA version works the same, then the package table (Intel, AMD (RDNA2 or later), NVIDIA (Turing or later): `xestrata-contrib-cuda13.1`, `cuda13.4` on Fedora 44 and `cuda13.5` on Fedora 45; Intel, AMD (RDNA2 or later), NVIDIA Pascal and Volta: `xestrata-contrib-cuda12.4`), then the window's part (`xestrata-gui`: an extra, installed with `sudo apt install ./xestrata-gui_…deb` or `sudo dnf install ./xestrata-gui-…rpm` beside the main package, the distribution's .NET 10 runtime coming with it; `xestrata gui` opens it), then its Windows part (download `XeStrata-<VERSION>-windows-x64.7z`, start `xestrata.exe`; what it needs, the GPUs, where things go). A change to one goes into the other.
+- How to install: README's install section, as it is there (the user's decision, 2026-10-11). On Linux two ways, in this order (the user's decision, 2026-10-19): `#### 1. Podman` (README's Podman part: the commands, `export PODMAN_COMPOSE_PROVIDER=podman-compose` among them, then its podman-compose, GPU and host lines), then `#### 2. apt / dnf`: the four numbered steps (download from the table with `SHA256SUMS`, `sha256sum -c SHA256SUMS --ignore-missing`, `sudo apt install ./…deb` or `sudo dnf install ./…rpm` with the release's file names, `icarus --setup`, which shows the GPU makers' packages that are missing and the command that installs them: AGENTS.md, "Packages and versions", the notes do not list them), then the `> [!NOTE]` that without an NVIDIA GPU either CUDA version works the same, then the package table (Intel, AMD (RDNA2 or later), NVIDIA (Turing or later): `xestrata-contrib-cuda13.1`, `cuda13.4` on Fedora 44 and `cuda13.5` on Fedora 45; Intel, AMD (RDNA2 or later), NVIDIA Pascal and Volta: `xestrata-contrib-cuda12.4`), then the window's part (`icarus-gui`: an extra, installed with `sudo apt install ./icarus-gui_…deb` or `sudo dnf install ./icarus-gui-…rpm` beside the main package, the distribution's .NET 10 runtime coming with it; `icarus gui` opens it), then its Windows part (download `XeStrata-<VERSION>-windows-x64.7z`, start `icarus.exe`; what it needs, the GPUs, where things go). A change to one goes into the other.
 - When the version changed: saved conversations from another version are not read.
 - That the release has no free packages: a free build is made from the source (docs/BUILD.md).
 
@@ -89,22 +89,22 @@ In short, for when it is not there:
 
 Each section starts with the warnings below (the user's decision, 2026-10-21; AGENTS.md, "Intel Graphics Compiler"), then a line of the stage: 先行報: upstream との速さの比較は後で足す / Preliminary: the speed comparison with upstream follows.
 The first paragraph is the IGC bug, the second the Level Zero driver's, the third Ubuntu's 7.0.0 kernel from ABI 40 on: they stay while Ubuntu 26.04 or Debian 13 ships an IGC from 2.27 to 2.30, while Ubuntu 26.04 ships a compute-runtime older than 26.22, and while Ubuntu 26.04's resolute kernel carries the one-sided drm/pagemap backport; the user decides when they go.
-They name Podman, Fedora 44 or 45 and - on Ubuntu 24.04/26.04 with the HWE kernel - Intel's graphics PPA (xestrata --setup prints its commands) as the way out; the third paragraph's way out is Fedora 44 or 45 or an older kernel instead, since a container runs on the host's kernel and is no escape there.
+They name Podman, Fedora 44 or 45 and - on Ubuntu 24.04/26.04 with the HWE kernel - Intel's graphics PPA (icarus --setup prints its commands) as the way out; the third paragraph's way out is Fedora 44 or 45 or an older kernel instead, since a container runs on the host's kernel and is no escape there.
 
 ```markdown
 > [!WARNING]
-> **Intel Arc B-series, Lunar Lake and Panther Lake on Linux:** the Intel graphics compiler (IGC) 2.27 to 2.30, which Ubuntu 26.04 and Debian 13 ship, miscompiles some GPU code. XeStrata turns the affected optimization off by itself, at a cost of up to 10% in the decode of short prompts. For full speed, install with **Podman** (below; its image brings a fixed IGC), use **Fedora 44 or 45** (Fedora 45's IGC is 2.41), or - on Ubuntu 24.04/26.04 with the HWE kernel - update the driver from Intel's graphics PPA: `xestrata --setup` prints the commands.
+> **Intel Arc B-series, Lunar Lake and Panther Lake on Linux:** the Intel graphics compiler (IGC) 2.27 to 2.30, which Ubuntu 26.04 and Debian 13 ship, miscompiles some GPU code. XeStrata turns the affected optimization off by itself, at a cost of up to 10% in the decode of short prompts. For full speed, install with **Podman** (below; its image brings a fixed IGC), use **Fedora 44 or 45** (Fedora 45's IGC is 2.41), or - on Ubuntu 24.04/26.04 with the HWE kernel - update the driver from Intel's graphics PPA: `icarus --setup` prints the commands.
 >
-> **Every Intel GPU, a separate bug:** a compute-runtime older than 26.22 (Ubuntu 26.04 ships 26.05) can refuse device memory while the card's VRAM is free: the engine then fails to start, and only a reboot brings the card back. This release makes the engine retry the cache in pieces when the driver refuses the one big allocation, and start with what the card gives. The way out is the same: update the driver (26.22 or later), or use Fedora 44 or 45 / Podman. On Ubuntu 24.04/26.04 with the HWE kernel, `xestrata --setup` stops before starting and prints the PPA commands; `--old-driver` starts anyway.
+> **Every Intel GPU, a separate bug:** a compute-runtime older than 26.22 (Ubuntu 26.04 ships 26.05) can refuse device memory while the card's VRAM is free: the engine then fails to start, and only a reboot brings the card back. This release makes the engine retry the cache in pieces when the driver refuses the one big allocation, and start with what the card gives. The way out is the same: update the driver (26.22 or later), or use Fedora 44 or 45 / Podman. On Ubuntu 24.04/26.04 with the HWE kernel, `icarus --setup` stops before starting and prints the PPA commands; `--old-driver` starts anyway.
 >
 > **Ubuntu 26.04's kernel 7.0.0 from ABI 40 on, on Intel Arc GPUs:** the kernel's drm/pagemap bug can crash the kernel (Oops) or leak memory silently when the xe driver's SVM moves a page. XeStrata works around nothing; use **Fedora 44 or 45**, or a kernel without the error (Ubuntu's 7.0.0-38 or earlier, or the build with the fix). A container (Podman, incus) runs on the host's kernel, so it is no escape.
 ```
 
 ```markdown
 > [!WARNING]
-> **Linux の Intel Arc B シリーズ・Lunar Lake・Panther Lake:** Ubuntu 26.04 と Debian 13 が入れる Intel のグラフィックスのコンパイラー（IGC）2.27〜2.30 は、GPU のコードの一部を誤ってコンパイルします。XeStrata は該当する最適化を自動で切るので動きますが、短い prompt の decode が最大 10% 遅くなります。本来の速さで使うには、**Podman** で入れる（下の手順。中の IGC は直った版です）、**Fedora 44 か 45**（45 は 2.41 です）を使う、または Ubuntu 24.04/26.04 で HWE カーネルなら Intel の graphics PPA でドライバーを更新してください（`xestrata --setup` がコマンドを出します）。
+> **Linux の Intel Arc B シリーズ・Lunar Lake・Panther Lake:** Ubuntu 26.04 と Debian 13 が入れる Intel のグラフィックスのコンパイラー（IGC）2.27〜2.30 は、GPU のコードの一部を誤ってコンパイルします。XeStrata は該当する最適化を自動で切るので動きますが、短い prompt の decode が最大 10% 遅くなります。本来の速さで使うには、**Podman** で入れる（下の手順。中の IGC は直った版です）、**Fedora 44 か 45**（45 は 2.41 です）を使う、または Ubuntu 24.04/26.04 で HWE カーネルなら Intel の graphics PPA でドライバーを更新してください（`icarus --setup` がコマンドを出します）。
 >
-> **すべての Intel GPU に、別の不具合:** 26.22 より古い compute-runtime（Ubuntu 26.04 は 26.05 を入れます）は、カードの VRAM に空きがあっても GPU メモリの確保を断ることがあります。エンジンは起動に失敗し、カードは再起動しないと戻りません。この版から、エンジンは一括の確保を断られたときに expert cache を小分けで取り直し、確保できた分だけで起動します。抜け道は同じで、ドライバーを 26.22 以降に更新するか、Fedora 44 か 45 / Podman を使ってください。Ubuntu 24.04/26.04 で HWE カーネルなら、`xestrata --setup` は起動の前に止まって PPA のコマンドを出します（`--old-driver` でそのまま起動できます）。
+> **すべての Intel GPU に、別の不具合:** 26.22 より古い compute-runtime（Ubuntu 26.04 は 26.05 を入れます）は、カードの VRAM に空きがあっても GPU メモリの確保を断ることがあります。エンジンは起動に失敗し、カードは再起動しないと戻りません。この版から、エンジンは一括の確保を断られたときに expert cache を小分けで取り直し、確保できた分だけで起動します。抜け道は同じで、ドライバーを 26.22 以降に更新するか、Fedora 44 か 45 / Podman を使ってください。Ubuntu 24.04/26.04 で HWE カーネルなら、`icarus --setup` は起動の前に止まって PPA のコマンドを出します（`--old-driver` でそのまま起動できます）。
 >
 > **Ubuntu 26.04 のカーネル 7.0.0 の ABI 40 以降、Intel Arc GPU で:** カーネルの drm/pagemap の誤りにより、xe ドライバーの SVM がページを移すとカーネルが落ちたり（Oops）、メモリーが黙って漏れたりします。XeStrata は何も回避しません。**Fedora 44 か 45** を使うか、誤りのないカーネル（Ubuntu の 7.0.0-38 以前、または修正入りの版）にしてください。コンテナ（Podman、incus）はホストのカーネルで動くので抜け道になりません。
 ```
@@ -130,7 +130,7 @@ For anything not clearly public, stop and report it with the commit and file; do
 
 ## 8. The preliminary release (先行報)
 
-When `summary-contrib.txt` ends with `ALLDONE`: `build/release/xe<VERSION>/` holds the four contrib-llvm packages (two `.deb`, two `.rpm`, the Fedoras' Release naming its Fedora: fc44, fc45), the three `xestrata-gui` packages (a `.deb`, two `.rpm`), the Windows `.7z` and `SHA256SUMS`, and `(cd build/release/xe<VERSION> && sha256sum -c SHA256SUMS)` passes.
+When `summary-contrib.txt` ends with `ALLDONE`: `build/release/xe<VERSION>/` holds the four contrib-llvm packages (two `.deb`, two `.rpm`, the Fedoras' Release naming its Fedora: fc44, fc45), the three `icarus-gui` packages (a `.deb`, two `.rpm`), the Windows `.7z` and `SHA256SUMS`, and `(cd build/release/xe<VERSION> && sha256sum -c SHA256SUMS)` passes.
 
 ```sh
 git push origin main
@@ -171,7 +171,7 @@ The table's method stays fixed from release to release so the releases compare: 
 Every table of this step runs in a disposable Fedora 45 container of rootless Podman (the user's decision of 2026-11-05; Fedora 44 until the release that first moved it, 2026-11-18), one on each machine, made for the release by `scripts/podman-bench.sh` and removed with its images and its work folder once all three GPUs' tables are done (step 10), or as soon as something fails (made again from the start after the fix).
 The container moved from Fedora 44 to 45 with this skill's change (2026-11-18): the first release measured in it says so in its notes (Fedora 45 の入れ物 / the Fedora 45 container), and its tables do not compare one to one with the 44 container's releases - when such a comparison is wanted, measure the previous release once in both containers (the user's decision, 2026-11-18). It holds:
 
-- XeStrata: the release's Fedora 45 rpm (`build/release/xe<VERSION>/xestrata-contrib-cuda13.5-*.rpm`) installed by `container/` as a user's Podman install gets it, with the GPU makers' libraries its `BUILD.json` records: the engine `/usr/lib64/xestrata/engine/xestrata-engine`, its tree (`serve/`, `setup.py`) `/usr/share/xestrata`, its profile `/usr/share/xestrata/data/expert-profile.bin`.
+- XeStrata: the release's Fedora 45 rpm (`build/release/xe<VERSION>/xestrata-contrib-cuda13.5-*.rpm`) installed by `container/` as a user's Podman install gets it, with the GPU makers' libraries its `BUILD.json` records: the engine `/usr/lib64/xestrata/engine/icarus-engine`, its tree (`serve/`, `setup.py`) `/usr/share/xestrata`, its profile `/usr/share/xestrata/data/expert-profile.bin`.
   One GPU at a time with `ONEAPI_DEVICE_SELECTOR` (`level_zero:*` for the B70, `cuda:*` for the RTX 4070).
 - upstream: a copy of its newest release tag's tree, built in the same container (`scripts/podman/up_build.py`) by its own setup.py's functions: `build_engine` (CUDA, with NVIDIA's toolkit from its Fedora 44 repository - the only one so far, which the Fedora 45 image uses as well; switch when NVIDIA publishes one of Fedora 45's own) or `build_engine_hip` (HIP, with the development packages of the ROCm the image runs), and `build_image_engine` for its `sd-cli` (CUDA, HIP, Vulkan on Intel).
   On Intel its `sycl/` port, built by its `sycl/tools/build.sh` with the oneAPI DPC++ its docs/INTEL.md names (from Intel's repository; `AOT=<device>`: `LOCAL.md`) and run through `scripts/up-sycl.sh` with `UP_SYCL_DIRECT=1`: without its own image, but as its setup configures an Intel card (the arguments get what its `sycl/setup_intel.py` writes: the xe cards' expert profile, the streamed experts, KV streaming from 64K, the VRAM reserve, the prompt chunks; the engine the run-time switches of its `sycl/serve/strata-sycl.sh`).
@@ -197,7 +197,7 @@ $s/podman-bench.sh run env XE=... UP=... ... bash $s/bench.sh $o B70   # each of
 $s/podman-bench.sh clean                                             # after the last GPU, or after a failure
 ```
 
-In the container, `XE`, `XE_PROFILE`, `XE_ROOT` and `XE_LIB_DIRS` as `xe` printed them (the installed engine `/usr/lib64/xestrata/engine/xestrata-engine` with the library folders setup gives it, oneMKL's among them: without them oneMath falls back to XeStrata's own kernels on Intel), and `PY=python3`; `UP`, `UP_PROFILE`, `UP_ROOT` (and `UP_TREE`, `UP_SYCL_DIRECT` for the sycl/ port) as `upstream` printed them, each maker's in its own `$WORK/upstream-<maker>/`.
+In the container, `XE`, `XE_PROFILE`, `XE_ROOT` and `XE_LIB_DIRS` as `xe` printed them (the installed engine `/usr/lib64/xestrata/engine/icarus-engine` with the library folders setup gives it, oneMKL's among them: without them oneMath falls back to XeStrata's own kernels on Intel), and `PY=python3`; `UP`, `UP_PROFILE`, `UP_ROOT` (and `UP_TREE`, `UP_SYCL_DIRECT` for the sycl/ port) as `upstream` printed them, each maker's in its own `$WORK/upstream-<maker>/`.
 `run` starts the command in the running container (`podman exec`): run each table's command through it, in the background as before (`setsid nohup ... &`), and follow its output; a run stopped from outside is stopped by `clean`, not by killing the `podman exec`.
 
 ```sh
@@ -205,13 +205,13 @@ $s/podman-bench.sh run env XE=... UP=... XE_PROFILE=... UP_PROFILE=... DATA=<dat
 python $s/bench-collect.py $o xe<VERSION> <upstream tag>
 ```
 
-`bench.sh` runs a warm-up per engine, then each tier twice per engine with the engines alternating; `bench-collect.py` writes `matrix.json` and the tables (the medians), one pair per GPU. It also lists, per GPU, the downgrades XeStrata's runs said (`xestrata: downgrade KEY:`: a library the build and the GPU promise that the engine could not take, so it ran a slower path): a release does not go out with one nobody expected - find why first.
+`bench.sh` runs a warm-up per engine, then each tier twice per engine with the engines alternating; `bench-collect.py` writes `matrix.json` and the tables (the medians), one pair per GPU. It also lists, per GPU, the downgrades XeStrata's runs said (`icarus: downgrade KEY:`: a library the build and the GPU promise that the engine could not take, so it ran a slower path): a release does not go out with one nobody expected - find why first.
 A cell that does not fit the GPU's or the machine's memory stays `-` with the reason in the record; an engine that does not start at all stops the run (report it).
 `bench.sh` stops upstream once it is plainly at 10 tok/s or less; such a cell is `too slow`: not measurable, written 計測不能（低速）/ not measurable (too slow) in the notes, with a line saying upstream was stopped at 10 tok/s or less.
 
 ### serve and everyday use
 
-Beside that table, two smaller ones on the same GPUs and engines, closer to what a user meets, by the upstream merge's scripts (`tools/bench_core.py`), cut down to about 40 minutes a GPU (the AMD machine measures meanwhile): `xestrata-engine --serve` at 32K, sampled at temperature 0.7, and the engines' own `serve/server.py` with the Japanese chat and the coding agent; two rounds each, the engines alternating, each engine writing its own text.
+Beside that table, two smaller ones on the same GPUs and engines, closer to what a user meets, by the upstream merge's scripts (`tools/bench_core.py`), cut down to about 40 minutes a GPU (the AMD machine measures meanwhile): `icarus-engine --serve` at 32K, sampled at temperature 0.7, and the engines' own `serve/server.py` with the Japanese chat and the coding agent; two rounds each, the engines alternating, each engine writing its own text.
 They go into `$o/serve/`, apart from the table's `matrix.json`; the prompts come from the merge's `sync_prompts.py` (its 32K is the table's 32K, and it writes the follow-up questions).
 
 ```sh
@@ -247,7 +247,7 @@ And one more on the same GPUs (the user's decision of 2026-10-15; ComfyUI and Ma
 - About 15 minutes a GPU.
 
 ```sh
-x="XE_ROOT=/usr/share/xestrata XE_IMAGE_EXE=/usr/lib64/xestrata/engine/xestrata-image XE_LIB_DIRS=$XE_LIB_DIRS"
+x="XE_ROOT=/usr/share/xestrata XE_IMAGE_EXE=/usr/lib64/xestrata/engine/icarus-image XE_LIB_DIRS=$XE_LIB_DIRS"
 $r $x UP_ROOT=... DATA=<data> QUANT=<Q8_0, Q6_K on a 12 GB card> UP_IMAGE_BACKEND=... \
   [XE_IMAGE_PCI=<PCI address> UP_IMAGE_GPU=N] PY=python3 ROUNDS=2 python3 $u/bench_image.py $o/image <GPU>
 $r IMAGE_MODEL=mage-flow-turbo UP_ROOT=none $x DATA=<data> QUANT=Q8_0 [XE_IMAGE_PCI=<PCI address>] PY=python3 \

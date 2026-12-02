@@ -83,7 +83,7 @@ bool onednn(sycl::queue& q, const uint16_t* x, int64_t H, int64_t W, int64_t C, 
                                                             {stride, stride}, {pt, pl}, {pb, pr}, attr);
             it = d.prims.emplace(key, dnnl::convolution_forward(pd)).first;
         } catch (const dnnl::error& e) {   // this form alone (a stride or an output the library does not take)
-            std::fprintf(stderr, "xestrata-image: oneDNN takes no convolution of %lld x %lld x %lld to %lld in this form "
+            std::fprintf(stderr, "icarus-image: oneDNN takes no convolution of %lld x %lld x %lld to %lld in this form "
                          "(%s): the engine's own path for it\n", (long long) H, (long long) W, (long long) C,
                          (long long) O, e.what());
             d.refused.insert(key);
@@ -107,7 +107,7 @@ bool onednn(sycl::queue& q, const uint16_t* x, int64_t H, int64_t W, int64_t C, 
             platform::downgrade("image.conv.onednn", std::string("oneDNN's convolution is not taken on this GPU (") +
                                                      e.what() + "): the engine's own path");
         else
-            std::fprintf(stderr, "xestrata-image: oneDNN's convolution is not taken on this GPU (%s): the engine's own "
+            std::fprintf(stderr, "icarus-image: oneDNN's convolution is not taken on this GPU (%s): the engine's own "
                                  "path\n", e.what());
         d.failed = true;
         return false;

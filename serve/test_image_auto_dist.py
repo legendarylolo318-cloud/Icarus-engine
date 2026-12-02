@@ -13,13 +13,13 @@ from unittest import mock
 
 from serve import gpu_select, images, telemetry
 
-CFG = {"exe": "/tools/xestrata-image", "diffusion_model": "/models/dit.gguf",
+CFG = {"exe": "/tools/icarus-image", "diffusion_model": "/models/dit.gguf",
        "vae": "/models/vae.gguf", "llm": "/models/text.gguf"}
 
 
 class Gen:
     def __init__(self, need=None, model="default", owner=None, reserve=512, policy="auto"):
-        self.cfg = {"exe": "/tools/xestrata-image"}
+        self.cfg = {"exe": "/tools/icarus-image"}
         self.engine = SimpleNamespace(env={"GPU_PCI": "0000:03:00.0"})
         self.model, self.owner, self.reserve, self.policy = model, owner, reserve, policy
         self.need_answer, self.needs, self.released, self.said = need, [], [], []
@@ -138,7 +138,7 @@ class NamedCard(unittest.TestCase):
         scoped = {"GPU_PCI": "0000:0a:00.0"}
         with mock.patch.object(gpu_select, "scope", return_value=scoped) as scope:
             got = models.auto_card("0000:0a:00.0")
-        scope.assert_called_once_with("/tools/xestrata-image", {}, "0000:0a:00.0")
+        scope.assert_called_once_with("/tools/icarus-image", {}, "0000:0a:00.0")
         self.assertTrue(got.separate)
         self.assertEqual(got.gpu_pci, "0000:0a:00.0")
         self.assertFalse(images.can_lend(got))

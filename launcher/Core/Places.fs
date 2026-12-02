@@ -11,7 +11,7 @@ let app = Platform.current.App
 
 let setupPy = Path.Combine(app, "setup.py")
 
-/// The chat in the console (`xestrata chat`).
+/// The chat in the console (`icarus chat`).
 let chatPy = Path.Combine(app, "chat.py")
 
 /// An installed model's image generation changed (setup.py's setup_images, the config's "images" rewritten).

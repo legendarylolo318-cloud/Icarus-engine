@@ -54,7 +54,7 @@ def thresholds(total: int) -> tuple[int, int]:
 
 
 def severity(line: str) -> str:
-    """The word before a console line, matching the server's existing [xestrata] WARNING/ERROR/INFO lines."""
+    """The word before a console line, matching the server's existing [icarus] WARNING/ERROR/INFO lines."""
     if line.startswith("disk is critically full"):
         return "ERROR"
     if line.startswith(("disk space recovered", "disk is no longer critically full", "disk:")):

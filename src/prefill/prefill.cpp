@@ -2093,12 +2093,12 @@ bool Prefill::carve(size_t T, void* alloc) {
             const bool forced = v != nullptr && std::strtol(v, nullptr, 10) != 0;
             if (mmq_only && (int64_t) GR < (int64_t) T * K && (int64_t) T != said_chunk) {
                 said_chunk = (int64_t) T;
-                std::fprintf(stderr, "xestrata prefill: chunk %zu tokens: the int8 group scratch holds one group's rows "
+                std::fprintf(stderr, "icarus prefill: chunk %zu tokens: the int8 group scratch holds one group's rows "
                                      "(%zu of %zu; XESTRATA_MMQ_GROUP_CAP)\n", T, GR, T * K);
             }
             if (forced && !mmq_only && !said_ignored) {
                 said_ignored = true;
-                std::fprintf(stderr, "xestrata prefill: XESTRATA_MMQ_GROUP_CAP=1 is ignored: %s\n",
+                std::fprintf(stderr, "icarus prefill: XESTRATA_MMQ_GROUP_CAP=1 is ignored: %s\n",
                              !mp.any ? "the prompt path runs the FP16 path here, not the int8 products"
                                      : "a layer takes the FP16 fallback");
             }
@@ -2390,7 +2390,7 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
     }
     mtp.ms_prefill += ms_since(t0);
     if (timing)
-        std::fprintf(stderr, "xestrata draft kv: %lld cells from %lld (first needed %lld), batch %lld: drafter idle %.1f ms, "
+        std::fprintf(stderr, "icarus draft kv: %lld cells from %lld (first needed %lld), batch %lld: drafter idle %.1f ms, "
                      "the batches %.1f ms, all %.1f ms\n", (long long) n, (long long) cell0,
                      (long long) cell0 + (long long) r0, (long long) B, ms_idle, ms_since(tl0), ms_since(t0));
     return true;
@@ -2678,7 +2678,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         // STRATA_KVA_ANY_MODEL=1 (research): allowed on a shape KVA was not measured on, with a warning once
         static std::atomic<bool> warned{false};
         if (!warned.exchange(true))
-            std::fprintf(stderr, "xestrata prefill: WARNING: XESTRATA_KVA_ANY_MODEL=1: KVA was only measured on Qwen3.8-Flash-Next "
+            std::fprintf(stderr, "icarus prefill: WARNING: XESTRATA_KVA_ANY_MODEL=1: KVA was only measured on Qwen3.8-Flash-Next "
                                  "(48 layers, 512 experts); this model has %lld layers and %lld experts\n",
                          (long long) g.n_layers, (long long) g.n_expert);
     }
@@ -2764,7 +2764,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         if (strata::env_get("TRACE")) {   // the stage and the time, one clock for the process (upstream 14d076ee2, 3a2675302)
             static const Clock::time_point t0 = Clock::now();
             const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-            std::fprintf(stderr, "xestrata trace: prompt chunk %lld of %lld stage [%lld,%lld) %.1f ms\n", (long long) c0,
+            std::fprintf(stderr, "icarus trace: prompt chunk %lld of %lld stage [%lld,%lld) %.1f ms\n", (long long) c0,
                          (long long) n, (long long) stage_lb_, (long long) stage_le_, ms);
             std::fflush(stderr);
         }
@@ -3335,7 +3335,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             std::sort(u.begin(), u.end());
                             sum_u += (double) (std::unique(u.begin(), u.end()) - u.begin());
                         }
-                        std::fprintf(stderr, "xestrata prefill: selection overlap at %lld: 16-query tiles read %.1f%% of the "
+                        std::fprintf(stderr, "icarus prefill: selection overlap at %lld: 16-query tiles read %.1f%% of the "
                                              "cells one query at a time does\n", (long long) p0, sum_w > 0 ? 100.0 * sum_u / sum_w : 0.0);
                     }
                     // STRATA_IDX_FP16_CHECK: would FP16 pooled indexer keys select the same cells? (the KV-streaming
@@ -3381,7 +3381,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             if (p0 + t + 1 > m.cap) { ++sel_queries; shared += (double) c; cells += (double) w; }
                         }
                         if (qsa_index + 1 == g.n_qsa_layers())
-                            std::fprintf(stderr, "xestrata prefill: FP16 indexer keys: %lld of %lld selections identical; "
+                            std::fprintf(stderr, "icarus prefill: FP16 indexer keys: %lld of %lld selections identical; "
                                                  "where the selection is sparse, %.4f%% of cells shared (%lld queries)\n",
                                          same, queries, cells > 0 ? 100.0 * shared / cells : 100.0, sel_queries);
                     }
@@ -4536,7 +4536,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             stats_.experts_helper += n_help;
                             if (static bool said = false; !said) {
                                 said = true;
-                                std::fprintf(stderr, "xestrata: the helper GPU computes the prompt's experts it holds that at "
+                                std::fprintf(stderr, "icarus: the helper GPU computes the prompt's experts it holds that at "
                                                      "most %lld tokens route to (%lld of a layer's, %lld rows)\n",
                                              (long long) hs.max_rows, (long long) n_help, (long long) rows_help);
                             }
@@ -4556,7 +4556,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             stats_.experts_cpu += n_cpu;
                             if (static bool said = false; !said) {
                                 said = true;
-                                std::fprintf(stderr, "xestrata: XESTRATA_PREFILL_CPU_SHARE: the CPU pool computes %lld of a layer's "
+                                std::fprintf(stderr, "icarus: XESTRATA_PREFILL_CPU_SHARE: the CPU pool computes %lld of a layer's "
                                              "%lld streamed experts (share %.2f)\n", (long long) n_cpu, (long long) n_stream,
                                              stats_.cpu_share);
                             }
@@ -4590,7 +4590,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             static int64_t reported = -1;
                             if ((bgu || bdm || bbo || bh > 0) && reported != stats_.chunks) {
                                 reported = stats_.chunks;
-                                std::fprintf(stderr, "xestrata dbg: layer %lld (mmq %d, types %d/%d, %zu experts): non-finite GU %lld "
+                                std::fprintf(stderr, "icarus dbg: layer %lld (mmq %d, types %d/%d, %zu experts): non-finite GU %lld "
                                              "H %lld Dm %lld bo %lld of T %lld\n", (long long) l, (int) use_mmq, mmq_gt, mmq_dt,
                                              order.size(), (long long) bgu, (long long) bh, (long long) bdm, (long long) bbo,
                                              (long long) T);
@@ -4750,7 +4750,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             std::fprintf(stderr, " %lld non-finite (max |x| %.3g)", (long long) c, mx);
         };
         const int64_t last = (n - 1) % step;
-        std::fprintf(stderr, "xestrata dbg: prompt end: last residual row");
+        std::fprintf(stderr, "icarus dbg: prompt end: last residual row");
         bad(m.R + last * D, D);
         if (ss.ple.ready()) { std::fprintf(stderr, "; PLE history"); bad(ss.ple.hist, (int64_t) strata::kernels::NG_HIST * strata::kernels::NG_HC_DIM); }
         std::fprintf(stderr, "; GDN state 0");
@@ -4773,9 +4773,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             std::snprintf(b, sizeof b, " %s %.0f (%.1f%%)", kPfNames[i], pt.ms[i], total > 0 ? 100.0 * pt.ms[i] / total : 0.0);
             line += b;
         }
-        std::fprintf(stderr, "xestrata prefill timing: %lld tokens, GPU timeline %.0f ms, wall %.0f ms, host staging %.0f ms:%s\n",
+        std::fprintf(stderr, "icarus prefill timing: %lld tokens, GPU timeline %.0f ms, wall %.0f ms, host staging %.0f ms:%s\n",
                      (long long) n, total, ms_since(t_start), stats_.ms_experts_host, line.c_str());
-        std::fprintf(stderr, "xestrata prefill timing: host: chunk setup (PLE rows, the expert stream plan) %.0f ms, "
+        std::fprintf(stderr, "icarus prefill timing: host: chunk setup (PLE rows, the expert stream plan) %.0f ms, "
                              "waiting for each chunk %.0f ms, after each chunk (the draft layer, progress) %.0f ms, "
                              "PLE %.0f ms; at each MoE layer: the routing's sync %.0f ms, folding these marks %.0f ms "
                              "(the timing's own cost, charged to 'host grouping'), the grouping %.0f ms\n",
@@ -4787,7 +4787,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                          : kva.mode == KvaConfig::Mode::Linear ? "linear" : "identity";
         const char* only = kva.only == KvaConfig::Only::Gdn ? ", gdn layers only"
                          : kva.only == KvaConfig::Only::Qsa ? ", qsa layers only" : "";
-        std::fprintf(stderr, "xestrata prefill: KVA %s: split %lld, suffix %lld, approximated %lld of %lld positions "
+        std::fprintf(stderr, "icarus prefill: KVA %s: split %lld, suffix %lld, approximated %lld of %lld positions "
                              "in %lld of %lld chunks, mode %s%s%s\n",
                      kva_run ? "on" : "off (capture)", (long long) kva_split, (long long) kva_suffix,
                      (long long) kva_positions, (long long) n, (long long) kva_chunks,
@@ -4798,7 +4798,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             // it and reads only the new tokens, exactly, over the cells this read left; nothing is approximated twice.
             static std::atomic<bool> said{false};
             if (!said.exchange(true))
-                std::fprintf(stderr, "xestrata prefill: KVA: the late layers (%lld and up) hold approximated cells for "
+                std::fprintf(stderr, "icarus prefill: KVA: the late layers (%lld and up) hold approximated cells for "
                                      "the first %lld positions of this prompt; a follow-up turn that continues from "
                                      "this state reads its new tokens exactly on top of them (nothing is approximated "
                                      "twice); XESTRATA_KVA=0 reads every prompt exactly\n",
@@ -4808,11 +4808,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         // a run that was configured for KVA but read exactly says so and why, or an operator cannot tell it apart
         // from a run where the feature was never asked for (KVA runs only when STRATA_KVA=1 asked for it)
         if (kva_why_not == kKvaShapeReason)
-            std::fprintf(stderr, "xestrata prefill: KVA configured but NOT applied: this model's shape (%lld layers, %lld experts) "
+            std::fprintf(stderr, "icarus prefill: KVA configured but NOT applied: this model's shape (%lld layers, %lld experts) "
                                  "is not one KVA was measured on (XESTRATA_KVA_ANY_MODEL=1 allows it)\n",
                          (long long) g.n_layers, (long long) g.n_expert);
         else
-            std::fprintf(stderr, "xestrata prefill: KVA configured but NOT applied: %s (prompt %lld positions, "
+            std::fprintf(stderr, "icarus prefill: KVA configured but NOT applied: %s (prompt %lld positions, "
                                  "min_prompt %lld, suffix %lld, split %lld)\n",
                          kva_why_not != nullptr ? kva_why_not : "not applicable", (long long) n, (long long) kva.min_prompt,
                          (long long) kva_suffix, (long long) kva_split);
@@ -4829,7 +4829,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             std::snprintf(h, sizeof(h), "%04llx ", (unsigned long long) (x & 0xffff));
             line += h;
         }
-        std::fprintf(stderr, "xestrata prefill: GDN_HASH %s\n", line.c_str());
+        std::fprintf(stderr, "icarus prefill: GDN_HASH %s\n", line.c_str());
     }
     return true;
 }
@@ -6002,7 +6002,7 @@ bool Prefill::run_layer_major(const int64_t* tokens, int64_t n, int64_t pos0, st
         return false;
     }
     stats_.ms_total += ms_since(t_start);
-    std::fprintf(stderr, "xestrata prefill: layer-major (layers %lld..%lld): %lld tokens in %lld super-chunk(s) of up to %lld "
+    std::fprintf(stderr, "icarus prefill: layer-major (layers %lld..%lld): %lld tokens in %lld super-chunk(s) of up to %lld "
                          "(R in %s, %lld MiB VRAM free before), %lld expert blobs streamed (%.1f MB), %lld resident, %lld "
                          "expert groups (%lld on the FP16 path); %.0f ms (host: enqueueing the attention halves %.0f, the "
                          "experts %.0f: waiting for the attention halves %.0f, the routing tables %.0f)\n",
@@ -6021,7 +6021,7 @@ bool Prefill::run_layer_major(const int64_t* tokens, int64_t n, int64_t pos0, st
             std::snprintf(b, sizeof b, " %s %.0f (%.1f%%)", kPfNames[i], pt.ms[i], total > 0 ? 100.0 * pt.ms[i] / total : 0.0);
             line += b;
         }
-        std::fprintf(stderr, "xestrata prefill timing (layer-major): %lld tokens, GPU timeline %.0f ms:%s\n",
+        std::fprintf(stderr, "icarus prefill timing (layer-major): %lld tokens, GPU timeline %.0f ms:%s\n",
                      (long long) n, total, line.c_str());
     }
     return true;
@@ -6046,7 +6046,7 @@ bool Prefill::run(const int64_t* tokens, int64_t n, int64_t pos0, std::string& e
         static std::string said;
         if (why != said) {
             said = why;
-            std::fprintf(stderr, "xestrata prefill: layer-major off for this prompt: %s\n", why.c_str());
+            std::fprintf(stderr, "icarus prefill: layer-major off for this prompt: %s\n", why.c_str());
         }
     }
     return run_impl(tokens, n, pos0, err);

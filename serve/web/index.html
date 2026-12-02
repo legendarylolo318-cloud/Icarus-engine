@@ -8,7 +8,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>XeStrata</title>
+<title>Icarus</title>
 <link rel="icon" href="web/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
@@ -27,7 +27,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 </head>
 <body>
 <header class="st-header">
-  <span class="st-header__brand">XeStrata</span>
+  <span class="st-header__brand">Icarus</span>
   <!-- the model on the GPU, when the host swaps models (config model_switcher); hidden otherwise -->
   <label class="model-switch" id="model-switch" hidden title="Which model is loaded. Only one fits on the GPU at a time: switching unloads this one and loads the other (about 2 minutes)."
          data-i18n-title="switch.title">
@@ -817,7 +817,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
       <div class="terms-list" id="terms-list"></div>
     </div>
     <div class="about" id="about-licenses" role="tabpanel" hidden>
-      <p class="muted small" data-i18n="lic.note">XeStrata and the parts from other projects this build carries or is built with, each with its license's full text.</p>
+      <p class="muted small" data-i18n="lic.note">Icarus and the parts from other projects this build carries or is built with, each with its license's full text.</p>
       <div class="terms-list" id="lic-list"></div>
     </div>
     <div class="about" id="about-overview" role="tabpanel">
@@ -867,7 +867,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
       <div class="st-card cfg-card" id="cfg-card" hidden>
         <div class="req-head"><span class="card-title" data-i18n="about.cfgTitle">Model settings</span><span class="muted small" id="cfg-file"></span></div>
         <p class="muted small" data-i18n="about.cfgNote">Kept in the model's run config for every client. An empty field is the default. They
-          take effect the next time the model starts (close XeStrata's window and start it again).</p>
+          take effect the next time the model starts (close Icarus's window and start it again).</p>
         <form class="cfg-form" id="cfg-form"></form>
         <div class="cfg-actions"><button class="st-btn st-btn--primary" id="cfg-save" type="button" data-i18n="hist.save">Save</button>
           <span class="muted small" id="cfg-msg" role="status"></span></div>
@@ -957,7 +957,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
         data-i18n="skills.useNote">the model reads one when a request needs it (Agent Skills' SKILL.md)</span></span>
         <button class="st-toggle" id="s-skills" role="switch" aria-checked="true" aria-label="Use the skills added here" data-i18n-label="skills.use"></button></div>
       <div class="skills-list" id="skills-list"></div>
-      <details class="skills-own"><summary class="small skills-own__sum" id="skills-own-sum" data-i18n="skills.own">XeStrata's skills</summary>
+      <details class="skills-own"><summary class="small skills-own__sum" id="skills-own-sum" data-i18n="skills.own">Icarus's skills</summary>
         <div class="skills-list" id="skills-own-list"></div></details>
       <div class="skills-actions">
         <button type="button" class="st-btn st-btn--secondary" id="skills-add" data-i18n="skills.add">Add a skill</button>

@@ -139,7 +139,7 @@ void zero(Dev& d, int64_t bytes, void* s) {
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: xestrata-image-mf-train-probe <op> <dir>\n");
+        std::fprintf(stderr, "usage: icarus-image-mf-train-probe <op> <dir>\n");
         return 2;
     }
     const std::string op = argv[1], dir = argv[2];

@@ -6,9 +6,9 @@ SPDX-License-Identifier: LGPL-3.0-or-later
 
 English | [日本語](TRANSLATE.ja.md)
 
-XeStrata also translates, from the same server as the text model, with a translation model of its own.
-The translation model is optional: `xestrata --setup` asks for it, or `--translate` names it, and it is set up with the text model.
-The text model's engine (`xestrata-engine`) runs it on the translation model's file, on any Intel, AMD or NVIDIA GPU, and on the CPU on a PC without one.
+Icarus also translates, from the same server as the text model, with a translation model of its own.
+The translation model is optional: `icarus --setup` asks for it, or `--translate` names it, and it is set up with the text model.
+The text model's engine (`icarus-engine`) runs it on the translation model's file, on any Intel, AMD or NVIDIA GPU, and on the CPU on a PC without one.
 It is used through DeepL's API, LibreTranslate's API, the OpenAI-compatible API (Chat Completions and Completions) and the web page's Translate tab.
 The translation engine starts with the first translation and stops after a while without one. It does not touch the text model's engine or its queue.
 
@@ -31,7 +31,7 @@ A translation with no target (Chat Completions without `target_lang`) translates
 ## Setting it up
 
 ```sh
-xestrata --setup --translate auto     # from the source: ./setup.sh --setup --translate auto
+icarus --setup --translate auto     # from the source: ./setup.sh --setup --translate auto
 ```
 
 - Setup downloads the model's file into the data folder's `models/translate` and adds `"translate"` to the config.
@@ -142,5 +142,5 @@ Setup writes the model config's `"translate"`. These keys can be changed by hand
 - PLaMo 3 Translate's weights are under the PLaMo Community License, which is not a free software license.
   They are free for personal and non-commercial use; commercial use by a business with up to 1 billion yen of yearly revenue needs registering with Preferred Networks, and above that a contract of its own.
   Read the [PLaMo Community License](https://plamo.preferredai.jp/info/plamo-community-license-en) before using them.
-- XeStrata does not include the model: setup downloads the files Preferred Networks publishes.
-- py3langid, which detects the languages, is under the BSD-3-Clause license and comes with XeStrata (`third_party/main/py3langid`).
+- Icarus does not include the model: setup downloads the files Preferred Networks publishes.
+- py3langid, which detects the languages, is under the BSD-3-Clause license and comes with Icarus (`third_party/main/py3langid`).

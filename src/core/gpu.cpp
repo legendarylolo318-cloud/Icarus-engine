@@ -392,7 +392,7 @@ void* alloc_host(size_t bytes) {
             }
             if (hard != nullptr) {
                 free(hard);
-                std::fprintf(stderr, "xestrata: pinned memory: %zu bytes refused, the reserve given back for them\n", bytes);
+                std::fprintf(stderr, "icarus: pinned memory: %zu bytes refused, the reserve given back for them\n", bytes);
                 p = sycl::malloc_host(bytes, rt().context());
             }
         }
@@ -551,7 +551,7 @@ bool vmem_usable() {
             std::string why;
             ok = vmem_remaps(why);
             if (!ok)
-                std::fprintf(stderr, "xestrata: virtual memory is not used on %s: %s. --vram-elastic, --kv-grow and "
+                std::fprintf(stderr, "icarus: virtual memory is not used on %s: %s. --vram-elastic, --kv-grow and "
                                      "the draft head parked for a prompt do without it\n",
                              runtime.device().get_info<sycl::info::device::name>().c_str(), why.c_str());
         }

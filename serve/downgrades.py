@@ -18,7 +18,7 @@ def note(key: str, engine: str) -> None:
         if not key or key in _seen:
             return
         _seen[key] = engine
-    print(f"[xestrata] WARNING: the {engine} fell back to a slower path ({key}): its log says why", flush=True)
+    print(f"[icarus] WARNING: the {engine} fell back to a slower path ({key}): its log says why", flush=True)
 
 
 def from_info_line(line: str, engine: str) -> bool:

@@ -145,10 +145,10 @@ int main() {
     CHECK(gpu_pause_request_line(1000, 1015).empty());               // the usual 15 ms: no line
     CHECK(gpu_pause_request_line(1000, 1099).empty());
     CHECK(gpu_pause_request_line(1000, 1100) ==
-          "xestrata serve: the graphics driver paused the GPU for 100 ms during this request while Linux moved memory "
+          "icarus serve: the graphics driver paused the GPU for 100 ms during this request while Linux moved memory "
           "the GPU uses; the request was slower by up to that much");
     CHECK(gpu_pause_request_line(15, 969) ==
-          "xestrata serve: the graphics driver paused the GPU for 954 ms during this request while Linux moved memory "
+          "icarus serve: the graphics driver paused the GPU for 954 ms during this request while Linux moved memory "
           "the GPU uses; the request was slower by up to that much");
 
     if (failed) { std::fprintf(stderr, "gpu_pause_time_test: %d failed\n", failed); return 1; }

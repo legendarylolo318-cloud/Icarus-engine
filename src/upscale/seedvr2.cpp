@@ -514,7 +514,7 @@ void Seedvr2::video_begin(int64_t w, int64_t h, int64_t frames, uint64_t seed, i
         const auto mib = [](uint64_t b) { return (unsigned long long) (b >> 20); };
         const uint64_t vae = vae_video_need(*m.vae, th, tw, HW, m.vae_tt, m.vae_host, m.vae_lat, m.vae_slice);
         const uint64_t kept = vae_video_kept(*m.vae, th, tw, HW, m.vae_tt, m.vae_host, m.vae_lat);
-        std::fprintf(stderr, "xestrata-image: SeedVR2 video %lldx%lld: room %llu MiB = VAE %llu + DiT %llu + blocks "
+        std::fprintf(stderr, "icarus-image: SeedVR2 video %lldx%lld: room %llu MiB = VAE %llu + DiT %llu + blocks "
                      "%llu (%d resident) + latents %llu (chunk %lld latents) + frames %llu + made %llu + the larger "
                      "of the DiT's turn %llu (activations %llu, the VAE's kept %llu) and the VAE's %llu (tiles %lld, "
                      "host %d, %lld latents a call, slice %lld) + margin %llu; the process holds %llu MiB\n",
@@ -628,7 +628,7 @@ Seedvr2::~Seedvr2() {
         // (Runtime::finish drains them all); its belongings (the attention's workspace and scratch) go with it
         core::Runtime::get().destroy_stream(static_cast<sycl::queue*>(s));
     } catch (const std::exception& e) {   // a lost device: the queue goes with it
-        std::fprintf(stderr, "xestrata-image: SeedVR2's queue at its end: %s\n", e.what());
+        std::fprintf(stderr, "icarus-image: SeedVR2's queue at its end: %s\n", e.what());
     }
 }
 

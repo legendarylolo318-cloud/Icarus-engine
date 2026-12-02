@@ -12,7 +12,7 @@ from unittest import mock
 
 from serve import server
 
-EXE = "/fake/xestrata-engine"
+EXE = "/fake/icarus-engine"
 A, B = "0000:05:00.0", "0000:19:00.0"
 SELECTOR = {A: "level_zero:0", B: "level_zero:1"}
 

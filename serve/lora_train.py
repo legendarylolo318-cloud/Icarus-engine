@@ -73,7 +73,7 @@ FAMILIES = ("qwen-image", "mage-flow", "moss-image", "anima")   # the families w
 # was measured at 8.9 s; the wait leaves room for the slowest known micro-step. The ledger still guards VRAM.
 IMAGE_YIELD_WAIT_S = 60.0
 OPEN_WAIT_S = 600.0               # the longest wait for open_mib of temporary room before a trainer starts
-DEVICES_CACHE_S = 5.0             # xestrata-device --list-devices is a subprocess; not one every tick
+DEVICES_CACHE_S = 5.0             # icarus-device --list-devices is a subprocess; not one every tick
 
 # The one place of the browser's training defaults. Caption dropout is off by default;
 # Qwen-Image's print-style comparison favored 0 over 0.2 for that dataset. Other models can set it explicitly.
@@ -117,13 +117,13 @@ SAMPLE_SIZE = (1024, 1024)
 # ckpt: how a version's file name carries its
 # step ("_N" = <prefix>_<step>.safetensors, ".N" = <prefix>.<step>.safetensors and <prefix>.final.safetensors).
 TRAINERS: dict[str, dict] = {
-    "qwen-image": {"exe": "xestrata-image-qi-train", "save_flag": "--save-every", "ckpt": "_N", "cache": "qi",
+    "qwen-image": {"exe": "icarus-image-qi-train", "save_flag": "--save-every", "ckpt": "_N", "cache": "qi",
                    "elastic": True},
-    "mage-flow": {"exe": "xestrata-image-mf-train", "save_flag": "--checkpoint", "ckpt": ".N", "cache": "mf",
+    "mage-flow": {"exe": "icarus-image-mf-train", "save_flag": "--checkpoint", "ckpt": ".N", "cache": "mf",
                   "elastic": True},
-    "moss-image": {"exe": "xestrata-image-moss-train", "save_flag": "--save-every", "ckpt": "_N", "cache": "ms",
+    "moss-image": {"exe": "icarus-image-moss-train", "save_flag": "--save-every", "ckpt": "_N", "cache": "ms",
                    "elastic": True},
-    "anima": {"exe": "xestrata-image-anima-train", "save_flag": "--save-every", "ckpt": "_N", "cache": "an",
+    "anima": {"exe": "icarus-image-anima-train", "save_flag": "--save-every", "ckpt": "_N", "cache": "an",
               "elastic": True},
 }
 
@@ -356,12 +356,12 @@ _DEV_CACHE: dict[str, tuple[float, list[dict]]] = {}
 
 
 def devices(svc, *, fresh: bool = False) -> list[dict]:
-    """The GPUs as xestrata-device --list-devices reports them (one JSON a device: ordinal, pci, total_bytes,
+    """The GPUs as icarus-device --list-devices reports them (one JSON a device: ordinal, pci, total_bytes,
     free_bytes, integrated, compute_units, arch).  [] when the program is not here.  Cached DEVICES_CACHE_S."""
     images = getattr(svc, "images", None)
     if images is None:
         return []
-    exe = str(Path(images.default.cfg["exe"]).parent / "xestrata-device")
+    exe = str(Path(images.default.cfg["exe"]).parent / "icarus-device")
     got = _DEV_CACHE.get(exe)
     if not fresh and got is not None and time.monotonic() - got[0] < DEVICES_CACHE_S:
         return got[1]
@@ -1026,7 +1026,7 @@ class TrainJobs:
         tag = cache_tag(gen)
         pre = [sys.executable, str(tool / "mf_pre.py"), "--cache", tag, "--dir", str(d / "images"),
                "--vae", str(gen.cfg["vae"]), "--text", str(gen.cfg["llm"]),
-               "--pre", str(Path(gen.cfg["exe"]).parent / "xestrata-image-mf-pre"),
+               "--pre", str(Path(gen.cfg["exe"]).parent / "icarus-image-mf-pre"),
                "--budget", ",".join(str(n) for n in (512, 768, 1024) if n <= rec["settings"]["max_size"])]
         if rec["family"] == "qwen-image":
             pre += ["--out", str(d / "cache"), "--trigger", rec["trigger"]]

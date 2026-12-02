@@ -12,7 +12,7 @@ The following instructions are for the agent.
 
 ## Goal and working procedure
 
-Find out why XeStrata does not work on this PC, and restore it if you can.
+Find out why Icarus does not work on this PC, and restore it if you can.
 At the end, whether resolved or unresolved, produce a [report](#report-format) with evidence a developer can check.
 The goal is to make the operation the user needs succeed.
 If it involves images or multiple GPUs, verify that operation too.
@@ -104,14 +104,14 @@ rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE} %{ARCH}\n' | rg '^xestrata'
 
 If `rg` is unavailable, use an available tool for the same filter.
 Also check package file lists and ownership to detect a command from another installation.
-The `PACKAGED` record in the XeStrata folder referenced by the launch command identifies the bundled engine's location.
+The `PACKAGED` record in the Icarus folder referenced by the launch command identifies the bundled engine's location.
 Check its `BUILD.json` and binary's `--version`; record the package version, build mode, compiler and GPU targets.
 [BUILD](BUILD.md#what-the-packages-hold) explains the correspondence between package versions and tags.
 
 Packages bundle the SYCL runtime and use separately installed GPU drivers and some math libraries.
 They use the distribution's Python packages.
 Investigate the versions of relevant packages and the libraries actually loaded.
-Do not rebuild XeStrata on the assumption that it is a source installation.
+Do not rebuild Icarus on the assumption that it is a source installation.
 If code investigation is needed, read the sources for the failing package's release tag in a separate investigation directory and preserve the installed files.
 Treat source locations whose match cannot be established as references.
 
@@ -144,7 +144,7 @@ For a systemd user service, examine `journalctl --user -u xestrata`, restricted 
 If launched through MCP, also examine that launch's records.
 MCP's `strata_logs` setup/server logs belong to processes MCP itself started; they do not replace logs from other launch methods.
 
-`xestrata --check` and a source installation's `setup.py --check` check GPUs, RAM and CPU, but setup first organizes the data folder and saves settings.
+`icarus --check` and a source installation's `setup.py --check` check GPUs, RAM and CPU, but setup first organizes the data folder and saves settings.
 `./setup.sh --check` may also install Python or create a virtual environment.
 Use these as part of recovery after preserving the original information.
 If a source installation already has its virtual environment, you can use `.venv/bin/python -B setup.py --check`.
@@ -183,7 +183,7 @@ Check APIs using the actual port and authentication method, with connection and 
 HTTP 200 from `GET /health` shows the server responds; it does not prove the model loaded.
 Correlate `loaded`, `GET /v1/status`'s `engine_failure` and engine version, and `GET /v1/models`; complete a short request through the API the original operation needs.
 With lazy loading, a request loads the model, so `loaded: false` while idle alone is not a failure.
-When it is slow, read `GET /v1/status`'s `downgrades` too: each slower path an engine fell back to, because it could not take a library the build and the GPU promise (oneMath, oneDNN's or aotriton's attention, cuDNN, comfy-kitchen's int8 product), as its key (`gemm.onemath`, `attn.aotriton`, ...) and the engine that reported it; the reason is in the engine's log, its `xestrata: downgrade <key>:` line (the idea is [arcint](https://github.com/marfrit/arcint)'s counting of its degraded paths, Apache-2.0).
+When it is slow, read `GET /v1/status`'s `downgrades` too: each slower path an engine fell back to, because it could not take a library the build and the GPU promise (oneMath, oneDNN's or aotriton's attention, cuDNN, comfy-kitchen's int8 product), as its key (`gemm.onemath`, `attn.aotriton`, ...) and the engine that reported it; the reason is in the engine's log, its `icarus: downgrade <key>:` line (the idea is [arcint](https://github.com/marfrit/arcint)'s counting of its degraded paths, Apache-2.0).
 Distinguish authentication, connectivity, queue waits, engine failures and request format problems.
 
 ## Recovery and verification of the cause
@@ -199,7 +199,7 @@ Even when checking a cause, avoid recreating OOM, GPU resets or data corruption;
 Record first-use JIT or filesystem caching when those affect results.
 
 Locate the error emission in the failing version's sources, then follow callers, input values and the conditions that cause failure.
-Include function names, relative source paths and line numbers; for library failures, identify the call boundary with XeStrata.
+Include function names, relative source paths and line numbers; for library failures, identify the call boundary with Icarus.
 Separate explanations inferred from sources alone from those checked through runtime logs or comparisons.
 If you fix code, record the changes, relevant existing tests and their results.
 Follow [AGENTS.md](../AGENTS.md#what-goes-in) for the build and validation conditions developers require to integrate a fix.
@@ -219,7 +219,7 @@ At the end of the report, include the authoring agent's own AI name (model name)
 If the model name or version cannot be confirmed, mark it as unknown rather than guessing.
 
 ```text
-# XeStrata recovery and diagnosis report
+# Icarus recovery and diagnosis report
 
 ## Outcome
 

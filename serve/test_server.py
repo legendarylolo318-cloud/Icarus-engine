@@ -129,14 +129,14 @@ class MaxTokens(unittest.TestCase):
         self.assertEqual(b["input_tokens"], n_in)
 
     def test_request_line_parses_the_engine_summary(self):
-        line = ("xestrata serve: prompt 1200 tokens = 1000 reused + 200 read in 50 ms (4000.0 tok/s), 30 generated in "
+        line = ("icarus serve: prompt 1200 tokens = 1000 reused + 200 read in 50 ms (4000.0 tok/s), 30 generated in "
                 "300 ms (100.0 tok/s), drafts accepted 20 of 28, 2 checkpoints")
         from serve.server import ENGINE_REQUEST
         m = ENGINE_REQUEST.search(line)
         self.assertIsNotNone(m)
         self.assertEqual((m["prompt"], m["reused"], m["gen"], m["tg"]), ("1200", "1000", "30", "100.0"))
         # #471: a request cancelled while its prompt was read says how far it got
-        m = ENGINE_REQUEST.search("xestrata serve: prompt 98179 tokens = 0 reused + 12288 of 98179 read in 17565 ms "
+        m = ENGINE_REQUEST.search("icarus serve: prompt 98179 tokens = 0 reused + 12288 of 98179 read in 17565 ms "
                                   "(699.6 tok/s), 0 generated in 0 ms (0.0 tok/s), drafts accepted 0 of 0, "
                                   "0 checkpoints (cancelled)")
         self.assertIsNotNone(m)
@@ -755,7 +755,7 @@ class VisionWorkDir(unittest.TestCase):
 
         pipe = Pipe()
         v = Vision.__new__(Vision)
-        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="xestrata-vision-test-")), threading.Lock(), {}
+        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="icarus-vision-test-")), threading.Lock(), {}
         v.proc = mock.Mock(stdin=pipe, stdout=mock.Mock(readline=lambda: "OK 7 1 1 1\n"))
         v.dead, v._line = None, lambda timeout: "OK 7 1 1 1\n"
         try:
@@ -799,7 +799,7 @@ class VisionWorkDir(unittest.TestCase):
             err.winerror = code
             with self.subTest(winerror=code), mock.patch.object(subprocess, "Popen", side_effect=err):
                 with self.assertRaises(OSError) as cm:
-                    popen("the image encoder", ["xestrata-vision.exe"])
+                    popen("the image encoder", ["icarus-vision.exe"])
                 self.assertIn("Smart App Control", str(cm.exception))
                 self.assertIn("--vision no", str(cm.exception))
         with mock.patch.object(subprocess, "Popen", side_effect=FileNotFoundError("gone")):
@@ -834,7 +834,7 @@ class ListenProblem(unittest.TestCase):
         self.assertIn("excludedportrange", win)
         for port in (80, 8080):
             other = listen_problem("127.0.0.1", port, OSError(errno.EACCES, "denied"), windows=False)
-            self.assertIn(f"does not let XeStrata use port {port}", other)
+            self.assertIn(f"does not let Icarus use port {port}", other)
             self.assertIn("ports below 1024 need administrator rights", other)
             self.assertIn("different --port, for example 8801", other)
             self.assertNotIn("Hyper-V", other)
@@ -1766,7 +1766,7 @@ class ClientShapes(unittest.TestCase):
                 pass
 
         v = Vision.__new__(Vision)
-        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="xestrata-vision-test-")), threading.Lock(), {}
+        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="icarus-vision-test-")), threading.Lock(), {}
         v.proc, v.dead = mock.Mock(stdin=Gone()), None
         with mock.patch.object(Vision, "load", return_value=b""), \
                 mock.patch.object(Vision, "normalize", return_value=b"png"):
@@ -2681,7 +2681,7 @@ class DraftCosts(unittest.TestCase):
 
     def test_on_names_a_file_per_model_and_arguments(self):
         d = Path(tempfile.mkdtemp())
-        exe = d / "xestrata-engine"
+        exe = d / "icarus-engine"
         exe.write_bytes(b"\0 --draft-costs FILE \0")
         with mock.patch.dict(os.environ, {"XESTRATA_DRAFT_COSTS_DIR": str(d / "dc")}):
             got = self.run_args(draft_costs=True, exe=str(exe))
@@ -2880,24 +2880,24 @@ class DraftHeadHint(unittest.TestCase):
         return str(p), len(before.encode())
 
     def test_the_engines_hint_is_relayed(self):
-        p, off = self.log("xestrata mtp: the draft head over 106299 tokens needs 348 MiB of VRAM and 120 MiB is free.\n"
-                          "xestrata mtp: hint: a smaller draft vocabulary needs less VRAM: --draft-vocab en (...)\n"
-                          "xestrata serve: mtp: the draft head does not fit\n")
+        p, off = self.log("icarus mtp: the draft head over 106299 tokens needs 348 MiB of VRAM and 120 MiB is free.\n"
+                          "icarus mtp: hint: a smaller draft vocabulary needs less VRAM: --draft-vocab en (...)\n"
+                          "icarus serve: mtp: the draft head does not fit\n")
         h = start_failure_hint(p, off)
         self.assertIn("the draft head does not fit", h)
         self.assertIn("348 MiB", h)
         self.assertIn("--draft-vocab en", h)
 
     def test_an_older_engine_gets_the_advice_in_words(self):
-        p, off = self.log("xestrata serve: mtp: the draft head does not fit\n")
+        p, off = self.log("icarus serve: mtp: the draft head does not fit\n")
         self.assertIn("--draft-vocab en", start_failure_hint(p, off))
 
     def test_other_failures_and_earlier_starts_add_nothing(self):
-        p, off = self.log("xestrata serve: cannot open the pack\n")
+        p, off = self.log("icarus serve: cannot open the pack\n")
         self.assertEqual(start_failure_hint(p, off), "")
         # an earlier start's failure (before this start's offset) is not this one's
-        p, off = self.log("xestrata serve: cannot open the pack\n",
-                          before="xestrata serve: mtp: the draft head does not fit\n")
+        p, off = self.log("icarus serve: cannot open the pack\n",
+                          before="icarus serve: mtp: the draft head does not fit\n")
         self.assertEqual(start_failure_hint(p, off), "")
         self.assertEqual(start_failure_hint(None, 0), "")
         self.assertEqual(start_failure_hint(str(Path(tempfile.mkdtemp()) / "missing.log"), 0), "")
@@ -2910,9 +2910,9 @@ class StartFailureLog(unittest.TestCase):
         from serve.server import start_log_tail
         d = tempfile.mkdtemp()
         p = Path(d) / "engine.log"
-        before = "xestrata serve: an earlier start's line\n"
-        p.write_text(before + "".join(f"xestrata serve: line {i}\n" for i in range(30)) + "\n"
-                     "xestrata serve: cannot open the pack\n", encoding="utf-8")
+        before = "icarus serve: an earlier start's line\n"
+        p.write_text(before + "".join(f"icarus serve: line {i}\n" for i in range(30)) + "\n"
+                     "icarus serve: cannot open the pack\n", encoding="utf-8")
         tail = start_log_tail(str(p), len(before.encode()))
         self.assertIn("the engine log's last lines:", tail)
         self.assertIn("cannot open the pack", tail)
@@ -2928,7 +2928,7 @@ class StartFailureLog(unittest.TestCase):
 
     def test_the_start_error_has_them(self):
         import serve.server as server
-        fake = "import sys\nsys.stderr.write('xestrata serve: cannot open the pack packs/x\\n')\nsys.exit(2)\n"
+        fake = "import sys\nsys.stderr.write('icarus serve: cannot open the pack packs/x\\n')\nsys.exit(2)\n"
         with tempfile.TemporaryDirectory() as d:
             script, log = Path(d) / "fake_strata.py", Path(d) / "strata.log"
             script.write_text(fake, encoding="utf-8")
@@ -2976,14 +2976,14 @@ class StartNarrator(unittest.TestCase):
         return out.getvalue()
 
     def test_a_mapped_start(self):
-        said = self.narrate(["--mmap-experts"], ["xestrata generate: experts via mmap (--mmap-experts; the GGUF shards "
+        said = self.narrate(["--mmap-experts"], ["icarus generate: experts via mmap (--mmap-experts; the GGUF shards "
                                                  "in place, no experts.bin)"])
         self.assertIn("mapping the experts from the model files", said)
         self.assertNotIn("loading the experts into RAM", said)
 
     def test_an_arena_start(self):
-        said = self.narrate([], ["xestrata generate: expert arena: resident, 31.64 GiB",
-                                 "xestrata generate: loaded 31.64 GiB at 3.17 GiB/s"])
+        said = self.narrate([], ["icarus generate: expert arena: resident, 31.64 GiB",
+                                 "icarus generate: loaded 31.64 GiB at 3.17 GiB/s"])
         self.assertIn("loading the experts into RAM (tens of GB)", said)
         self.assertIn("experts loaded: 31.64 GiB at 3.17 GiB/s", said)
 
@@ -3274,7 +3274,7 @@ class KeptReplies(unittest.TestCase):
         c.close()
 
     def test_the_earlier_names(self):
-        """The names before XeStrata's own (strata_reply, /v1/strata/..., strata_images, X-Strata-Upload, STRATA_*)
+        """The names before Icarus's own (strata_reply, /v1/strata/..., strata_images, X-Strata-Upload, STRATA_*)
         reach what the new ones do."""
         from serve import envvars
         c, r = self.request("POST", "/v1/chat/completions", {"model": "m", "stream": True,
@@ -3832,7 +3832,7 @@ class WebApp(unittest.TestCase):
         try:
             props = json.loads(self.get("/props")[2])
             self.assertEqual(props["model_path"], engine.model_path)
-            self.assertEqual(props["build_info"], "XeStrata 0.1.21")
+            self.assertEqual(props["build_info"], "Icarus 0.1.21")
             for busy in (True, False):
                 with self.svc.status_lock:
                     self.svc.status["busy"] = busy
@@ -5404,8 +5404,8 @@ class SilentEngine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             engine.log_path = os.path.join(d, "e.log")
             with open(engine.log_path, "w", encoding="utf-8") as f:
-                f.write("xestrata serve: no progress for 60 s during a request (issue #29)\n")
-                f.write("xestrata verify trace: dump\n" * 1500)
+                f.write("icarus serve: no progress for 60 s during a request (issue #29)\n")
+                f.write("icarus verify trace: dump\n" * 1500)
             engine.proc.poll.return_value = -6
             self.assertIn("a hang it caught", engine.death_note())
 
@@ -6032,7 +6032,7 @@ class VisionArgs(unittest.TestCase):
             return Proc()
 
         with mock.patch.object(server.subprocess, "Popen", popen):
-            server.Vision({"exe": "xestrata-vision", "mmproj": "m.gguf", "model": "t.gguf", **cfg})
+            server.Vision({"exe": "icarus-vision", "mmproj": "m.gguf", "model": "t.gguf", **cfg})
         return seen[0]
 
     def test_min_tokens_is_passed_only_when_set(self):
@@ -6152,7 +6152,7 @@ class LazyVision(unittest.TestCase):
             return p
 
         with mock.patch.object(server, "popen", popen):
-            v = server.Vision({"exe": "xestrata-vision", "mmproj": "m.gguf", "model": "t.gguf"}, lazy=True)
+            v = server.Vision({"exe": "icarus-vision", "mmproj": "m.gguf", "model": "t.gguf"}, lazy=True)
             self.addCleanup(lambda: shutil.rmtree(v.dir, ignore_errors=True))
             return v, started, popen
 
@@ -6204,7 +6204,7 @@ class VisionShutdown(unittest.TestCase):
     def test_shutdown_removes_the_work_dir_but_close_keeps_it(self):
         import serve.server as server
         with tempfile.TemporaryDirectory() as t:
-            d = Path(t) / "xestrata-vision-x"
+            d = Path(t) / "icarus-vision-x"
             d.mkdir()
             (d / "k.sve").write_bytes(b"x")
             v = server.Vision.__new__(server.Vision)
@@ -6383,7 +6383,7 @@ class UntimedReads(unittest.TestCase):
 
     def silent_vision(self, server, silent):
         v = server.Vision.__new__(server.Vision)
-        v.dir, v.lock, v.cache, v.dead = Path(tempfile.mkdtemp(prefix="xestrata-vision-test-")), threading.Lock(), {}, \
+        v.dir, v.lock, v.cache, v.dead = Path(tempfile.mkdtemp(prefix="icarus-vision-test-")), threading.Lock(), {}, \
             None
         v.stopped = False
         v.proc = SimpleNamespace(stdin=io.StringIO(), stdout=silent, kill=silent.kill, terminate=silent.kill,
@@ -6417,8 +6417,8 @@ class UntimedReads(unittest.TestCase):
         proc = SimpleNamespace(stdin=io.StringIO(), stdout=silent, kill=silent.kill, terminate=silent.kill,
                                wait=silent.wait, poll=lambda: None)
         v = server.Vision.__new__(server.Vision)
-        v.spawn = (["xestrata-vision"], None, None)
-        v.dir = Path(tempfile.mkdtemp(prefix="xestrata-vision-test-"))
+        v.spawn = (["icarus-vision"], None, None)
+        v.dir = Path(tempfile.mkdtemp(prefix="icarus-vision-test-"))
         try:
             with mock.patch.object(server, "popen", lambda *a, **k: proc), \
                     mock.patch.object(server, "VISION_READY_S", 0.3):

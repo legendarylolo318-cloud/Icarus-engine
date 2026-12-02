@@ -4,7 +4,7 @@
 
 An image model that reads its own prompt (HunyuanImage 3.0) ships a `tokenizer.json` and no GGUF, so the pack's
 `from_dir` and a GGUF's `from_gguf` do not reach it.  `from_hf` reads the file's `model.vocab`, `model.merges`
-and `added_tokens`, and classifies its `pre_tokenizer` regex against the shapes XeStrata knows BY WHAT THEY SPLIT
+and `added_tokens`, and classifies its `pre_tokenizer` regex against the shapes Icarus knows BY WHAT THEY SPLIT
 (`(?i:'s|'t|...)` and the spelled-out alternatives are one machine written twice).
 
     python -m unittest tools.test_tokenizer_hf_json -v

@@ -678,7 +678,7 @@ class Requests(Tree):
 
 def cfg(**kw) -> dict:
     """A run config's "images" section of Qwen-Image-2.1 Turbo."""
-    out = {"exe": "xestrata-image", "diffusion_model": "dit.gguf", "vae": "vae.safetensors", "llm": "text.gguf",
+    out = {"exe": "icarus-image", "diffusion_model": "dit.gguf", "vae": "vae.safetensors", "llm": "text.gguf",
            "schedule": "turbo"}
     out.update(kw)
     return out
@@ -757,7 +757,7 @@ class Added(Tree):
         from serve.test_server import CTX, ROOT, ByteTokenizer
         for name in ("dit.safetensors", "vae.safetensors", "text.gguf"):
             (self.d.parent / name).write_bytes(b"x")
-        cfg = {"model_name": "mage-test", "family": "mage-flow", "exe": "xestrata-image", "steps": 4,
+        cfg = {"model_name": "mage-test", "family": "mage-flow", "exe": "icarus-image", "steps": 4,
                "schedule": "mage",
                "diffusion_model": str(self.d.parent / "dit.safetensors"), "vae": str(self.d.parent / "vae.safetensors"),
                "llm": str(self.d.parent / "text.gguf"), "lora_dir": str(self.d)}
@@ -889,7 +889,7 @@ class Job(Tree):
             images.parse_request({"prompt": "a cat", "lora": [{"name": "style/gouache"}]}, mage)
         self.assertIn("is not one of this image model's weights", str(e.exception),
                       "Mage-Flow takes adapters now: Qwen-Image-2.1's file is another model's")
-        hunyuan = {"exe": "xestrata-image", "family": "hunyuan-image-3", "diffusion_model": "d", "vae": "v",
+        hunyuan = {"exe": "icarus-image", "family": "hunyuan-image-3", "diffusion_model": "d", "vae": "v",
                    "tokenizer": "t", "system_prompt": "s", "schedule": "hunyuanimage3"}
         with self.assertRaises(images.ImageRequestError) as e:
             images.parse_request({"prompt": "a cat <lora:style/gouache:1>"}, hunyuan)

@@ -514,7 +514,7 @@ void PlainModel::prompt_dense_calibrate() {
         const double d0 = n[0] - q[0], d1 = ((n[1] - q[1]) - d0) / (double) (hi - lo);
         if (d0 <= 0) dense_native_rows_ = 0;
         else if (d1 < 0) dense_native_rows_ = std::max<int64_t>(64, (lo + (int64_t) std::ceil(d0 / -d1) + 32) / 64 * 64);
-        std::fprintf(stderr, "xestrata plain: dense products in FP16 (the products' library, %s sums) from %s rows, in "
+        std::fprintf(stderr, "icarus plain: dense products in FP16 (the products' library, %s sums) from %s rows, in "
                              "int8 below (%.2f / %.2f ms at %lld rows, %.2f / %.2f at %lld)\n",
                      dense_half_sums_ ? "FP16" : "FP32",
                      dense_native_rows_ == INT64_MAX ? "no" : std::to_string(dense_native_rows_).c_str(), 1e3 * n[0],
@@ -522,7 +522,7 @@ void PlainModel::prompt_dense_calibrate() {
         std::lock_guard<std::mutex> lock(chosen.mu);
         chosen.of[key] = {dense_native_rows_, dense_half_sums_};
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata plain: timing the dense products: %s (int8 kept)\n", e.what());
+        std::fprintf(stderr, "icarus plain: timing the dense products: %s (int8 kept)\n", e.what());
         dense_native_rows_ = INT64_MAX;
         dense_half_sums_ = false;
     }
@@ -1016,7 +1016,7 @@ bool PlainModel::prompt_split(const int32_t* tokens, int64_t n, int64_t pos, int
             give_back(i);
             if (c[i]->borrow_short_) {   // as prompt_one: the windows read the prompt
                 static bool said = false;
-                if (!said) std::fprintf(stderr, "xestrata plain: %s: prompts are read through the decode windows\n", err.c_str());
+                if (!said) std::fprintf(stderr, "icarus plain: %s: prompts are read through the decode windows\n", err.c_str());
                 said = true;
                 err.clear();
             }
@@ -1104,7 +1104,7 @@ bool PlainModel::prompt_one(const int32_t* tokens, int64_t n, int64_t pos, int32
         // failed; the windows read the prompt instead (slower, but it answers), said once
         if (borrow_short_) {
             static bool said = false;
-            if (!said) std::fprintf(stderr, "xestrata plain: %s: prompts are read through the decode windows\n", err.c_str());
+            if (!said) std::fprintf(stderr, "icarus plain: %s: prompts are read through the decode windows\n", err.c_str());
             said = true;
             err.clear();
         }
@@ -1112,7 +1112,7 @@ bool PlainModel::prompt_one(const int32_t* tokens, int64_t n, int64_t pos, int32
     }
     static const bool profile = strata::env_get("PROMPT_PROFILE") != nullptr;
     if (profile)
-        std::fprintf(stderr, "xestrata plain: borrowing the tier's slots %.1f ms\n",
+        std::fprintf(stderr, "icarus plain: borrowing the tier's slots %.1f ms\n",
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tb).count());
     auto since = [](std::chrono::steady_clock::time_point t) {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
@@ -1124,11 +1124,11 @@ bool PlainModel::prompt_one(const int32_t* tokens, int64_t n, int64_t pos, int32
     std::string err2;
     if (!prompt_return(err2) && ok) { err = err2; return false; }
     if (profile)
-        std::fprintf(stderr, "xestrata plain: the chunks %.1f ms, giving the tier its slots back %.1f ms\n", chunks_ms, since(tc));
+        std::fprintf(stderr, "icarus plain: the chunks %.1f ms, giving the tier its slots back %.1f ms\n", chunks_ms, since(tc));
     const auto t0 = std::chrono::steady_clock::now();
     if (ok && !prompt_settle(err)) return false;
     if (profile)
-        std::fprintf(stderr, "xestrata plain: the tier after the prompt: %.1f ms\n",
+        std::fprintf(stderr, "icarus plain: the tier after the prompt: %.1f ms\n",
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return ok;
 }
@@ -1667,15 +1667,15 @@ bool PlainModel::prompt_chunks(const int32_t* tokens, int64_t n, int64_t pos, in
     windows_ += (n + opt_.max_t - 1) / opt_.max_t;
     mtp_h_set_ = has_mtp_ && pos + n < opt_.max_cells;   // the trunk's last row is in mtp_h_ for spec_start
     if (profile)
-        std::fprintf(stderr, "xestrata plain: prompt of %lld tokens: GDN %.1f ms, attention %.1f, router and grouping %.1f, "
+        std::fprintf(stderr, "icarus plain: prompt of %lld tokens: GDN %.1f ms, attention %.1f, router and grouping %.1f, "
                              "experts %.1f, shared and combine %.1f\n", (long long) n, stage_ms[0], stage_ms[4], stage_ms[1],
                      stage_ms[2], stage_ms[3]);
     if (profile && stage_ms[0] > 0.0)
-        std::fprintf(stderr, "xestrata plain: the GDN layers: in-projections %.1f ms, alpha and beta %.1f, gates and conv %.1f, "
+        std::fprintf(stderr, "icarus plain: the GDN layers: in-projections %.1f ms, alpha and beta %.1f, gates and conv %.1f, "
                              "recurrence %.1f, out-projection %.1f\n", stage_ms[5], stage_ms[6], stage_ms[7], stage_ms[8],
                      stage_ms[9]);
     if (profile)
-        std::fprintf(stderr, "xestrata plain: prompt experts not in VRAM %lld, of them on the CPU %lld (%lld rows)\n",
+        std::fprintf(stderr, "icarus plain: prompt experts not in VRAM %lld, of them on the CPU %lld (%lld rows)\n",
                      (long long) miss_n, (long long) cpu_n, (long long) cpu_rows);
     if (!last() && cpu_tail_ == nullptr) return true;
     *out = ((volatile int32_t*) h_out_)[0];

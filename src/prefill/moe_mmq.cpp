@@ -323,7 +323,7 @@ static int64_t time_int8_rows_below(const kernels::cpu::NativeFmt& f, size_t blo
     auto* wtab = static_cast<const uint8_t**>(dev((size_t) GE * sizeof(void*)));
     auto* gtab = static_cast<const uint8_t**>(dev((size_t) std::max(GG, 1) * sizeof(void*)));
     auto give_up = [&](const char* why) {
-        std::fprintf(stderr, "xestrata: timing the experts' prompt products: %s (%s); %s\n", why, strata::gpu::last_error(),
+        std::fprintf(stderr, "icarus: timing the experts' prompt products: %s (%s); %s\n", why, strata::gpu::last_error(),
                      fallback == 0 ? "the FP16 path" : "the int8 products");
         return fallback;
     };
@@ -471,18 +471,18 @@ static int64_t time_int8_rows_below(const kernels::cpu::NativeFmt& f, size_t blo
                     const double t = -std::log(won_ratio) / (std::log(ratio) - std::log(won_ratio));
                     below = octave_step(std::log2((double) won) + t * std::log2((double) r / (double) won));
                 }
-                std::fprintf(stderr, "xestrata: the experts' prompt products: int8 below %lld rows an expert, FP16 from "
+                std::fprintf(stderr, "icarus: the experts' prompt products: int8 below %lld rows an expert, FP16 from "
                                      "there (us an expert int8/FP16 at rows %s)\n", (long long) below, said.c_str());
                 return below;
             }
             won = r;
             won_ratio = ratio;
         }
-        std::fprintf(stderr, "xestrata: the experts' prompt products: int8 at every size (us an expert int8/FP16 at rows %s)\n",
+        std::fprintf(stderr, "icarus: the experts' prompt products: int8 at every size (us an expert int8/FP16 at rows %s)\n",
                      said.c_str());
         return INT64_MAX;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata: timing the experts' prompt products: %s; %s\n", e.what(),
+        std::fprintf(stderr, "icarus: timing the experts' prompt products: %s; %s\n", e.what(),
                      fallback == 0 ? "the FP16 path" : "the int8 products");
         return fallback;
     }

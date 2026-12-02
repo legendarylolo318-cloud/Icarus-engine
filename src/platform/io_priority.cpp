@@ -37,13 +37,13 @@ int restore_normal_io_priority(std::FILE* log) {
     ULONG want = 2;
     if (set(GetCurrentProcess(), kProcessIoPriority, &want, sizeof want) != 0) {
         if (log != nullptr)
-            std::fprintf(log, "xestrata: this program runs at a low disk priority (inherited from the program that "
+            std::fprintf(log, "icarus: this program runs at a low disk priority (inherited from the program that "
                               "started it) and Windows did not let it go back to normal; reading the model can be "
                               "several times slower (upstream #4733)\n");
         return (int) now;
     }
     if (log != nullptr)
-        std::fprintf(log, "xestrata: the program that started the engine runs at a low disk priority, which the "
+        std::fprintf(log, "icarus: the program that started the engine runs at a low disk priority, which the "
                           "engine inherits and which makes model reads several times slower; the engine's disk "
                           "priority is back to normal (upstream #4733)\n");
     return (int) now;

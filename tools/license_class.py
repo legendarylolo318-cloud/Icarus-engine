@@ -135,7 +135,7 @@ class Upstream:
         return res
 
     def moved(self, path: str) -> str:
-        """XeStrata's path as the tag has it: through the longest matching prefix of the layout move."""
+        """Icarus's path as the tag has it: through the longest matching prefix of the layout move."""
         best = max((m for m in self.moves if path == m[0] or path.startswith(m[0] + "/")), key=lambda m: len(m[0]),
                    default=None)
         return best[1] + path[len(best[0]):] if best else path
@@ -170,7 +170,7 @@ def shares_lines(data: bytes, base: bytes) -> bool:
 
 def expected(path: str, data: bytes, hs: list[str], up: Upstream) -> tuple[str, list[str], str]:
     """(class, holders, identifier) the file should carry, given the holders it names (its header or REUSE.toml).
-    An own file keeps the holders it names, XeStrata's among them: what it transcribed is not checked here."""
+    An own file keeps the holders it names, Icarus's among them: what it transcribed is not checked here."""
     base = up.base(path, data)
     if base is not None and not shares_lines(data, base):
         base = None  # written anew at upstream's path (AGENTS.md)

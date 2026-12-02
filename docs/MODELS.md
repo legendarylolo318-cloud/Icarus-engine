@@ -6,7 +6,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 # The models in full
 
 This document fills in [Choosing a model in the README](../README.md#choosing-a-model).
-`xestrata --setup` asks which of these fits your PC. **Not sure? Press Enter.**
+`icarus --setup` asks which of these fits your PC. **Not sure? Press Enter.**
 
 ## The first install and how setup asks
 
@@ -26,8 +26,8 @@ quality that fits; UD-IQ4_XS on a Ryzen AI Max with 80 GB or more.
 See [how setup asks and recommends](DETAILS.md#how-setup-asks-and-recommends) and
 [the low-RAM mode](DETAILS.md#less-ram-than-the-model-the-low-ram-mode).
 
-To add a model later, run `xestrata --setup` again. GGUF files you already have can be installed with
-`xestrata --setup --gguf <file> --name <name>` ([DETAILS](DETAILS.md#installing-from-your-own-gguf-files---gguf)).
+To add a model later, run `icarus --setup` again. GGUF files you already have can be installed with
+`icarus --setup --gguf <file> --name <name>` ([DETAILS](DETAILS.md#installing-from-your-own-gguf-files---gguf)).
 
 ## Qwen3.8-Flash-Next's versions and sizes
 
@@ -73,13 +73,13 @@ How far the same model is compressed. Sizes and RAM are in GB; Sync's are in GiB
   Where the RAM is short, the VRAM makes up for it (RAM and VRAM together, in brackets).
 - **[Unsloth](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF):** 2- to 8-bit versions of the original.
   Experts that do not fit the RAM are read from the SSD while it answers. Those larger than UD-Q4_K_XL are
-  experimental and have not been run in XeStrata.
+  experimental and have not been run in Icarus.
 - **[huihui-ai](https://huggingface.co/huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-GGUF)**,
   **[SC117](https://huggingface.co/SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF)** and
   [SC117's Swift 1.5](https://huggingface.co/SC117/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF) remove
   the refusal direction; their safety filtering is weaker too.
 - **[AtomicChat](https://huggingface.co/AtomicChat/Qwen3.8-Flash-Next-GGUF):** an n-gram table at 5 bits
-  (AD-4.27bpw) or 8 bits (AD-5.00bpw). AD-3.84bpw uses a format XeStrata's kernels do not read (MXFP4).
+  (AD-4.27bpw) or 8 bits (AD-5.00bpw). AD-3.84bpw uses a format Icarus's kernels do not read (MXFP4).
 
 All of the model's experts ([how it works](../README.md#how-it-works)) are kept in RAM.
 More detail on each version is in [DETAILS](DETAILS.md#which-model).
@@ -106,7 +106,7 @@ than without QSA. It can miss fine detail far back, so the version without QSA c
 exact facts have to be answered at once.
 
 **The speed measurement** (B70, greedy, the same 1,062-token input, drafting off, runs reversed): the adopted
-implementation reaches 170.56 tok/s prefill and 27.72 tok/s decode, against the old XeStrata implementation's
+implementation reaches 170.56 tok/s prefill and 27.72 tok/s decode, against the old Icarus implementation's
 4.35 and 1.72 tok/s, or about 39 and 16 times as fast. The GGUF has been run as well: at five tokens into a
 prose, the next token's argmax matches SQ-15's, with KL 0.0081 (the quantization floor, the same as the
 difference between SQ-20 and SQ-15); in 512 generated tokens only one token, the 17th, differs from SQ-15.
@@ -124,7 +124,7 @@ Its license is Apache-2.0.
 
 ## Other text models
 
-All can be chosen with `xestrata --setup`. Whether they read images is also listed in
+All can be chosen with `icarus --setup`. Whether they read images is also listed in
 [DETAILS](DETAILS.md#or-models-other-than-qwen38-flash-next-ornith-15-llm-jp-41-qwen36-35b-a3b-qwen35-9b-glm-53-flash).
 
 | Model | Parameters | RAM (about) | Good for |
@@ -143,7 +143,7 @@ on a GPU). With a GPU, image generation can be added too ([image generation](../
 
 Edge0's latent-MoE distillations come in 145B and 120B, with Q3_K or NVFP4 experts. There is no picture reader.
 They take about 86-105 GB on disk. Edge0 is **not** in the first install or in setup's default choices; to install
-it, name the family: `xestrata --setup --family edge0`.
+it, name the family: `icarus --setup --family edge0`.
 
 Its prefill and decode have been measured on a B70, an RTX 4070 and an RX 9060 XT. The figures for the models
 that stay in VRAM and for small cards (with the VRAM limit set) are in

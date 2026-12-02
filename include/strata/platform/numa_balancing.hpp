@@ -96,13 +96,13 @@ inline std::string keep_scanner_off() {
     if (syscall(SYS_get_mempolicy, &mode, nullptr, 0ul, nullptr, 0ul) != 0) mode = -1;
     if (!want_local(balancing, mode, keep)) return "";
     if (syscall(SYS_set_mempolicy, kMpolLocal, nullptr, 0ul) != 0)
-        return std::string("xestrata: numa: kernel.numa_balancing is on and MPOL_LOCAL could not be set (") +
+        return std::string("icarus: numa: kernel.numa_balancing is on and MPOL_LOCAL could not be set (") +
                std::strerror(errno) + "): GPU queues can stall while the kernel scans host memory";
-    std::string line = "xestrata: numa: kernel.numa_balancing is on: this process uses MPOL_LOCAL (the same placement, but "
+    std::string line = "icarus: numa: kernel.numa_balancing is on: this process uses MPOL_LOCAL (the same placement, but "
                        "the kernel no longer scans the memory the GPU reads, which stalled the GPU queues; "
                        "XESTRATA_NUMA_BALANCING=keep: off)";
     if (const int n = thread_count(); n > 1)
-        line += "\nxestrata: numa: WARNING: " + std::to_string(n - 1) +
+        line += "\nicarus: numa: WARNING: " + std::to_string(n - 1) +
                 " thread(s) already ran before the policy was set and keep the default one: the kernel can still scan "
                 "through them (start the engine's threads after this call)";
     return line;

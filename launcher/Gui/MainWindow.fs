@@ -73,7 +73,7 @@ type private LogView() =
 
 /// `setup`: how the window reaches setup (Setup.real; the launcher's tests give canned runs instead).
 type MainWindow(setup: Setup.Access) as this =
-    inherit Window(Title = "XeStrata", Width = 980.0, Height = 720.0, MinWidth = 720.0, MinHeight = 520.0)
+    inherit Window(Title = "Icarus", Width = 980.0, Height = 720.0, MinWidth = 720.0, MinHeight = 520.0)
 
     let host = ContentControl(Margin = Thickness(24.0, 16.0))
     let version = muted ""
@@ -133,7 +133,7 @@ type MainWindow(setup: Setup.Access) as this =
                     ui (fun () ->
                         updateBar.Child <-
                             stack 6.0 [
-                                subheading (trf "update.out" "XeStrata {latest} is out (this is {current})" [ "latest", box u.Latest; "current", box u.Current ])
+                                subheading (trf "update.out" "Icarus {latest} is out (this is {current})" [ "latest", box u.Latest; "current", box u.Current ])
                                 text (trf "update.how" "To update: {how}." [ "how", box u.How ])
                                 actions [ button (tr "update.releasePage" "Release page") (fun () -> openUrl u.Url) ]
                             ]
@@ -463,7 +463,7 @@ type MainWindow(setup: Setup.Access) as this =
                         messages
                         |> List.choose (function Fail(t, h) -> Some(t + " " + h) | Text t | Log t -> Some t | _ -> None)
                         |> String.concat "\n"
-                    failure (tr "home.checkFailed" "XeStrata could not check this PC") (trf "home.setupExited" "setup.py exited with {code}." [ "code", box code ] + "\n" + why) home)
+                    failure (tr "home.checkFailed" "Icarus could not check this PC") (trf "home.setupExited" "setup.py exited with {code}." [ "code", box code ] + "\n" + why) home)
         }
         |> ignore
 
@@ -479,7 +479,7 @@ type MainWindow(setup: Setup.Access) as this =
                 yield subheading (tr "home.thisPc" "This PC")
                 match gpu with
                 | Some g -> yield text (trf "home.gpu" "GPU: {name}, {vram} VRAM" [ "name", box g.Name; "vram", box (gb g.VramGb) ])
-                | None -> yield coloured failBrush (tr "home.noGpuHereCan" "No GPU here can run XeStrata.")
+                | None -> yield coloured failBrush (tr "home.noGpuHereCan" "No GPU here can run Icarus.")
                 for g in d.Gpus do
                     if not (isNull g.Problem) then
                         yield coloured warnBrush (sprintf "%s: %s" g.Name g.Problem)
@@ -526,7 +526,7 @@ type MainWindow(setup: Setup.Access) as this =
                 yield
                     actions [
                         button (tr "home.inspectAModelFile" "Inspect a model file ...") (fun () -> inspectPage d)
-                        button (tr "home.removeXestrataSData" "Remove XeStrata's data ...") removeData
+                        button (tr "home.removeXestrataSData" "Remove Icarus's data ...") removeData
                         button (tr "home.helper" "Helper PC ...") (fun () -> helperPage d)
                         button (tr "home.installFromFilesOn" "Install from files on this PC ...") (fun () -> ownFilesPage d)
                         (if installed.IsEmpty then accentButton else button) (tr "home.install" "Install a model ...") (fun () -> choosePage d None)
@@ -566,7 +566,7 @@ type MainWindow(setup: Setup.Access) as this =
         show (
             stack 14.0 [
                 heading (tr "own.installFromFilesOn" "Install from files on this PC")
-                muted (tr "own.aModelInGguf" "A model in GGUF files you already have, nothing downloaded: Qwen3.8-Flash-Next, or a model of the architectures XeStrata's other models have (Qwen3.5 and Qwen3.6 MoE, Qwen3.5 dense, Qwen3 MoE, GLM-5.3). Setup reads the file's headers, and the engine checks that it runs its types before anything is installed.")
+                muted (tr "own.aModelInGguf" "A model in GGUF files you already have, nothing downloaded: Qwen3.8-Flash-Next, or a model of the architectures Icarus's other models have (Qwen3.5 and Qwen3.6 MoE, Qwen3.5 dense, Qwen3 MoE, GLM-5.3). Setup reads the file's headers, and the engine checks that it runs its types before anything is installed.")
                 field (tr "own.theModelFile" "The model file") (row 8.0 [ file; button (tr "common.browse" "Browse ...") (fun () -> pickFile (tr "own.theModelSGguf2" "The model's GGUF file") file) ])
                 field (tr "own.nameItIsInstalled" "Name (it is installed as custom-NAME)") name
                 problem
@@ -880,7 +880,7 @@ type MainWindow(setup: Setup.Access) as this =
         show (
             stack 14.0 [
                 heading (trf "bench.title" "Measure {model}" [ "model", box m.ModelName ])
-                muted (tr "bench.measuresThisModelS" "Measures this model's speed on this PC (about 40 minutes; a running XeStrata is stopped first) and writes a record to the data folder's records/. Nothing is sent anywhere.")
+                muted (tr "bench.measuresThisModelS" "Measures this model's speed on this PC (about 40 minutes; a running Icarus is stopped first) and writes a record to the data folder's records/. Nothing is sent anywhere.")
                 compat
                 own
                 upstream
@@ -918,7 +918,7 @@ type MainWindow(setup: Setup.Access) as this =
         show (
             stack 14.0 [
                 heading (tr "inspect.inspectAModelFile" "Inspect a model file")
-                muted (tr "inspect.whatAGgufIs" "What a GGUF is and whether XeStrata runs it, read from its headers only (nothing is downloaded or installed).")
+                muted (tr "inspect.whatAGgufIs" "What a GGUF is and whether Icarus runs it, read from its headers only (nothing is downloaded or installed).")
                 field (tr "inspect.theModelFile" "The model file") (row 8.0 [ source; button (tr "common.browse" "Browse ...") (fun () -> pickFolder (tr "inspect.aFolderWithThe" "A folder with the model files") source) ])
                 field (tr "inspect.variant" "Variant") variant
                 output.Control
@@ -984,7 +984,7 @@ type MainWindow(setup: Setup.Access) as this =
 
     /// setup --remove-data: the folders listed with their sizes, deleted after a yes pressed at setup's question.
     and removeData () =
-        runPage (tr "remove.title" "Remove XeStrata's data") [ "--remove-data" ] (fun _ -> None) ignore (fun _ -> home ()) |> ignore
+        runPage (tr "remove.title" "Remove Icarus's data") [ "--remove-data" ] (fun _ -> None) ignore (fun _ -> home ()) |> ignore
 
     and startModel (index: int) (m: Installed) (extra: string list) (openBrowser: bool) =
         let stopButton = button (tr "running.stop" "Stop") ignore
@@ -1026,7 +1026,7 @@ type MainWindow(setup: Setup.Access) as this =
     do
         let header =
             let g = Grid(ColumnDefinitions = ColumnDefinitions "*,Auto")
-            let title = heading "XeStrata"
+            let title = heading "Icarus"
             version.VerticalAlignment <- VerticalAlignment.Center
             Grid.SetColumn(version, 1)
             g.Children.Add title

@@ -3,11 +3,11 @@ SPDX-FileCopyrightText: 2026 Niko1221 and the Strata contributors
 SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 -->
-# XeStrata - the details
+# Icarus - the details
 
 English | [日本語](DETAILS.ja.md)
 
-The technical side of XeStrata: the measured speeds, which model to choose, setup's settings, the API, images and how the engine works.
+The technical side of Icarus: the measured speeds, which model to choose, setup's settings, the API, images and how the engine works.
 New here? Start with the [README](../README.md): it has everything you need to install and use it.
 How the engine runs on Intel GPUs, and how that was checked, is in [XE.md](XE.md).
 The environment variables here are `XESTRATA_*`; upstream's names, `STRATA_*`, are read too (`XESTRATA_*` wins when both are set).
@@ -25,7 +25,7 @@ The Japanese version ([DETAILS.ja.md](DETAILS.ja.md)) is the original; this is i
 Every number here was measured on an Arc Pro B70 (32 GB).
 The machine: an i7-14700 (AVX2, no AVX-512), DDR4-3200 in two channels (about 35.5 GB/s read), the B70 at PCIe Gen5 x16,
 and the model files on a CPU-attached Gen4 x4 NVMe.
-The RTX numbers in Strata's (CUDA) README do not apply to XeStrata.
+The RTX numbers in Strata's (CUDA) README do not apply to Icarus.
 
 The tables below are commit `58dbbe5` with the settings setup writes (images off), one code-agent prompt per length and 256 generated tokens.
 MTP speculative decoding is on.
@@ -314,7 +314,7 @@ It comes in one size, named IQ1_M for its 1.89 bits per *original* parameter.
 The kept experts are stored like IQ3_S (IQ2_S–IQ4_XS gate/up, IQ4_NL and Q2_0 down).
 Shard 1 is 29.6 GB (experts: 23 GB of RAM), so it runs on **32 GB of RAM**.
 Its shard 2 and its image encoder are the original's files: with the original installed, setup downloads only shard 1.
-XeStrata ships its expert profile (`data/expert-profile-coder.bin`):
+Icarus ships its expert profile (`data/expert-profile-coder.bin`):
 the shipped ranking mapped onto the kept experts through the release's `rco-allocation.txt`.
 Images work.
 The experimental speed projection loaded and ran on it upstream (it was made for the full model).
@@ -402,7 +402,7 @@ The answers were the same tokens in every run.
 
 Unsloth's 5-, 6- and 8-bit files can be chosen too (six shards each, upstream 0.1.44).
 Their experts' gate and up are Q5_K, Q6_K and Q8_0, their downs Q8_0, which the engine's expert kernels read as they are.
-XeStrata has not run these files, so setup marks them experimental.
+Icarus has not run these files, so setup marks them experimental.
 The RAM is handled as for UD-Q4_K_XL: with less RAM than below, a RAM budget of the experts is kept in RAM and the rest read from the SSD.
 
 | Size | Download | Experts | RAM, about |
@@ -450,7 +450,7 @@ Each layer keeps 256 of its 512 experts, the ones code needs (a token still uses
 Gyro-Coder-L's experts are TQP5, TQP6 and TQP7, which set two weights a step (about 3.2 bits a weight); Gyro-Coder's are TQ2_T (about 2.1 bits).
 In RAM alone, Gyro-Coder-L needs 35 GB and Gyro-Coder 26 GB. As for Gyro, with less RAM it runs in the [low-RAM mode](#less-ram-than-the-model-the-low-ram-mode), and 37 GB and 28 GB of RAM and VRAM together are enough.
 The files hold the n-gram table too (read from the SSD), so the downloads are 84 GB and 76 GB.
-The two keep the same experts, so XeStrata ships one expert profile for them (`data/expert-profile-gyro-coder.bin`), made from the routing of answers to coding requests.
+The two keep the same experts, so Icarus ships one expert profile for them (`data/expert-profile-gyro-coder.bin`), made from the routing of answers to coding requests.
 It is weaker outside code. Images work too (with the original model's image encoder). The model's license is the Qwen Community License 1.0.
 
 ```sh
@@ -767,18 +767,18 @@ With the packages, the first start writes these, and nothing in the program's fo
 - `~/.config/xestrata`: the settings (`settings.json`) and the model configs (`xestrata-<model>.json`)
 - `~/.local/state/xestrata`: the logs
 
-`xestrata --remove-data` lists them with their sizes and deletes them when you type yes.
+`icarus --remove-data` lists them with their sizes and deletes them when you type yes.
 Removing the packages leaves them.
 
 Installed from the source, the first start installs:
 
-- in this XeStrata folder: `.venv/` (the Python environment), `engine/` (the built engine), `third_party/main/llama.cpp`,
+- in this Icarus folder: `.venv/` (the Python environment), `engine/` (the built engine), `third_party/main/llama.cpp`,
   and with `--intel-llvm-build` `.tools/intel-llvm/`
 - in **`XeStrata-data` next to this folder**: the model files (`models/`, `packs/`, `mtp/`, 70–120 GB)
-- in `~/.config/xestrata` and `~/.local/state/xestrata`: as with the packages, the settings, the model configs and the logs. Every copy of XeStrata of the same user uses these settings.
-  Model configs an earlier setup wrote into the XeStrata folder are moved to `~/.config/xestrata` by the next setup (when a config of the same name is already there, that one is used and setup says it did not move it).
+- in `~/.config/xestrata` and `~/.local/state/xestrata`: as with the packages, the settings, the model configs and the logs. Every copy of Icarus of the same user uses these settings.
+  Model configs an earlier setup wrote into the Icarus folder are moved to `~/.config/xestrata` by the next setup (when a config of the same name is already there, that one is used and setup says it did not move it).
 
-The model files go next to the folder so that a new copy of XeStrata, unpacked elsewhere, finds them and sets itself up the same way.
+The model files go next to the folder so that a new copy of Icarus, unpacked elsewhere, finds them and sets itself up the same way.
 The place is remembered per user (`~/.config/xestrata/settings.json`); `--data-dir` chooses another.
 To move the files later, move the folder yourself and run `./setup.sh --setup --data-dir <new place>` once:
 setup finds the files there and writes the configs again.
@@ -861,12 +861,12 @@ For a git checkout it runs `git pull`, then updates the engine, the Python packa
 It compiles the engine again when its source changed; if that compile fails, it says so and keeps the engine you had.
 
 **New releases**: the server asks GitHub for MistVVK/XeStrata's latest release at the start and every six hours after; when it is newer than this copy, it prints a line in its window and shows it on the chat page's About tab.
-About's "Check now" and `./setup.sh --check-update` (`xestrata --check-update` with a package) check at once, at any time.
+About's "Check now" and `./setup.sh --check-update` (`icarus --check-update` with a package) check at once, at any time.
 `XESTRATA_UPDATE_CHECK=0` in the environment turns the automatic checks off ("Check now" and `--check-update` still work).
 
 ### Leaving VRAM for other programs
 
-XeStrata fills the GPU's free VRAM with experts (the expert cache) and leaves `--vram-reserve-mib` MiB free: by default a 32nd of the device's memory, between 700 MiB and 768 MiB (700 on a 16 GiB card, 768 past 24 GiB). The image engine and SeedVR2 size their own room by the same rule (`core::vram_room`).
+Icarus fills the GPU's free VRAM with experts (the expert cache) and leaves `--vram-reserve-mib` MiB free: by default a 32nd of the device's memory, between 700 MiB and 768 MiB (700 on a 16 GiB card, 768 past 24 GiB). The image engine and SeedVR2 size their own room by the same rule (`core::vram_room`).
 For a game, a 3D program or another model beside it, leave more (upstream #493).
 
 - `./setup.sh --vram-reserve-mib 2048` writes it into the model's `xestrata-<model>.json` and starts it.
@@ -883,12 +883,12 @@ The experts of the pieces given back are computed on the CPU: the same answers, 
 `GET /v1/status` shows the current size under `"vram"`.
 A reserve that cannot be met (the cache at its smallest size, or no VRAM from the driver for the next segment) still answers `200`: compare the answer's `vram_free_mib` with your `reserve_mib` (upstream #1034).
 While a request runs or waits, it waits up to 300 s, then answers `409`.
-Where the GPU's runtime has no virtual memory it is off and the cache stays as it started (Intel's Level Zero and NVIDIA's CUDA have it; AMD's HIP has it with XeStrata's intel/llvm patch `hip-virtual-mem`).
-At start the engine gives its last piece back and checks that the GPU's free memory grows. A runtime where it does not (one that keeps an unmapped piece's VRAM in the process: ROCm 7.1 and 7.2's HIP did, give it back with XeStrata's intel/llvm patch `hip-virtual-mem-release`, and ROCm 10.1 gave it back from the start) refuses to free VRAM, and `GET /v1/status`'s `"vram"` and INFO's `vram_elastic` say 0. The server then never picks `shrink` for an image job, and starts a GPU encoder before the model.
+Where the GPU's runtime has no virtual memory it is off and the cache stays as it started (Intel's Level Zero and NVIDIA's CUDA have it; AMD's HIP has it with Icarus's intel/llvm patch `hip-virtual-mem`).
+At start the engine gives its last piece back and checks that the GPU's free memory grows. A runtime where it does not (one that keeps an unmapped piece's VRAM in the process: ROCm 7.1 and 7.2's HIP did, give it back with Icarus's intel/llvm patch `hip-virtual-mem-release`, and ROCm 10.1 gave it back from the start) refuses to free VRAM, and `GET /v1/status`'s `"vram"` and INFO's `vram_elastic` say 0. The server then never picks `shrink` for an image job, and starts a GPU encoder before the model.
 
 ### Leaving RAM for other programs
 
-With `--ram-reserve-gib N` at setup, XeStrata runs leaving N GiB of RAM free for other programs.
+With `--ram-reserve-gib N` at setup, Icarus runs leaving N GiB of RAM free for other programs.
 Without it, nothing changes.
 
 - Setup chooses how the model runs (all its experts in RAM, or the low-RAM mode), how many of its experts stay in RAM, the recommended size and context, and the image models' sizes as if the RAM were N GiB smaller.
@@ -896,14 +896,14 @@ Without it, nothing changes.
 - The text engine (`--ram-reserve-mib`) and the image engine keep at least N GiB beside the experts and layers they copy into RAM and the conversations they keep there (otherwise 8 GiB, and 2.5 GiB for the conversations).
 - When leaving N would not leave the least RAM the model runs in, setup says so and installs it with that least (less than N is then left free).
 - It is kept in the model's config. To change it, set up again with `--setup --ram-reserve-gib` (set up again without it, nothing is left free any more).
-- XeStrata keeps it by itself; it is not a limit the OS enforces. The OS's cache of the model files read from the SSD does not count: the OS gives it back when another program needs the RAM.
+- Icarus keeps it by itself; it is not a limit the OS enforces. The OS's cache of the model files read from the SSD does not count: the OS gives it back when another program needs the RAM.
 
 ### Model files downloaded by hand, or from a mirror
 
 setup's step 5 prints the folder it expects them in (`XeStrata-data/models/<SIZE>/`; upstream #495).
 Put them there with their original names, or point setup at them with `--gguf-dir`.
 To see what a file really holds before using or downloading it, `./setup.sh --inspect <file>` (upstream #911) reads only its headers (a few MB, also over the network).
-It shows every weight group's real bits per weight and storage types, and whether the file is one setup installs (under any name), stored like one of them, or not one XeStrata runs (another architecture, or experts in a format no kernel reads).
+It shows every weight group's real bits per weight and storage types, and whether the file is one setup installs (under any name), stored like one of them, or not one Icarus runs (another architecture, or experts in a format no kernel reads).
 It takes a file, a folder, a URL, `ms:owner/repo` (ModelScope) or `hf:owner/repo`, optionally followed by a variant name.
 A name says little: Unsloth's `UD-IQ3_XXS` (Dynamic v3.1) stores its routed experts at 3.33 bits per weight, `UD-Q4_K_XL` at 5.10, the original `Q2_0` at 2.25 and `IQ3_S` at 3.33.
 To download from a Hugging Face mirror, set `HF_ENDPOINT` (e.g. `HF_ENDPOINT=https://hf-mirror.com ./setup.sh`):
@@ -918,13 +918,13 @@ Hugging Face's own `hf` command with its Xet backend gave 16 to 24 MB/s anonymou
 Hugging Face limits anonymous requests per IP address and says a login (a token of your own account) raises the limits, so if the download is slow you can fetch the file with the `hf` command, optionally after `hf auth login`, and give the folder to setup:
 
 ```bash
-uvx hf auth login            # optional: your own Hugging Face account; XeStrata does not read or send this token
+uvx hf auth login            # optional: your own Hugging Face account; Icarus does not read or send this token
 uvx hf download agentionai/Qwen3.8-Flash-Next-Gyro-GGUF Qwen3.8-Flash-Next-Gyro-S-TQ1_0.gguf \
     --revision 1ada08422e404aca51ab9df665f089f34c419c6b --local-dir /data/gyro-s
-./setup.sh --gguf-dir /data/gyro-s       # Windows: xestrata-cli --gguf-dir D:\gyro-s
+./setup.sh --gguf-dir /data/gyro-s       # Windows: icarus-cli --gguf-dir D:\gyro-s
 ```
 
-Use the file names and the revision setup shows for your model (the revision above is the one this version pins for Gyro-S: another version of XeStrata may pin another).
+Use the file names and the revision setup shows for your model (the revision above is the one this version pins for Gyro-S: another version of Icarus may pin another).
 Keep the file's original name. Setup finds the files in `--gguf-dir`, checks their SHA-256 and does not download them again; a file that does not match the published one is reported and, for files in your own folder, never deleted.
 Without `uvx`, `pip install -U huggingface_hub` gives the same `hf` command.
 
@@ -944,13 +944,13 @@ Such a model goes in with `--gguf`, below.
 A model setup does not list can be installed from GGUF files you have; nothing is downloaded.
 
 ```sh
-xestrata --setup --gguf ~/models/My-Model-Q4_K_M-00001-of-00003.gguf --name my-model
+icarus --setup --gguf ~/models/My-Model-Q4_K_M-00001-of-00003.gguf --name my-model
 ```
 
 - **What goes in**: Qwen3.8-Flash-Next (`qwen4exp`), and models of the other models' architectures (`qwen35moe`: Ornith-1.5, Qwen3.6-35B-A3B; `qwen35`: Qwen3.5-9B, 2B and 0.8B; `qwen3moe`: llm-jp-4.1; `glm5-next`: GLM-5.3-Flash).
 - **What to give**: a `.gguf` file (any one of a split model's, all of them in the same folder), or a folder with one model only. Without `--name`, the file's name is used.
-- **What is checked**: setup reads the headers and asks the engine whether it runs them (`xestrata-engine --check-model <file>`, which opens no GPU).
-  The shape the engine is compiled for is one line from `xestrata-engine --geometry` (`flash_next` by default; no GPU is opened).
+- **What is checked**: setup reads the headers and asks the engine whether it runs them (`icarus-engine --check-model <file>`, which opens no GPU).
+  The shape the engine is compiled for is one line from `icarus-engine --geometry` (`flash_next` by default; no GPU is opened).
   When the headers cannot be read (a file cut short too), the architecture is another, or the experts or the PLE table are stored in a type the engine's kernels do not take, setup stops with the reason for each layer and makes nothing.
 - **What is made**: the config (`xestrata-custom-<name>.json`) and the pack, under the name `custom-<name>`: apart from setup's sizes, so it never writes over an official one.
   A start, `--bench` and `--calibrate` take `--model custom-<name>`.
@@ -1033,7 +1033,7 @@ wait before a 32K follow-up, but the 32K prefill read 3.2% slower, so the defaul
 
 ### The window (the launcher)
 
-The window (Windows' `xestrata.exe`, Linux's `xestrata gui` and `./setup.sh gui`) is an entry to setup: setup.py does
+The window (Windows' `icarus.exe`, Linux's `icarus gui` and `./setup.sh gui`) is an entry to setup: setup.py does
 all the work.
 Its fields (the KV cache's precision, web search, the start's settings and the rest) are drawn from the options setup's
 `--describe` returns (setup.py's `OPTIONS`), so an option added to setup is in the window too.
@@ -1042,10 +1042,10 @@ A field's text is in the window's language where its catalogs have it, else in s
 - **Language**: Windows' display language; on Linux the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set.
   `--lang ja` chooses one.
 - **Linux's screen**: it runs on X11, through XWayland under Wayland. Its scale is `Xft.dpi` or
-  `AVALONIA_GLOBAL_SCALE_FACTOR` (for example `AVALONIA_GLOBAL_SCALE_FACTOR=1.5 xestrata gui`).
+  `AVALONIA_GLOBAL_SCALE_FACTOR` (for example `AVALONIA_GLOBAL_SCALE_FACTOR=1.5 icarus gui`).
   Japanese and the other languages typed through an input method take IBus or Fcitx. Characters the theme's font lacks
   are drawn with Noto Sans CJK (which the package recommends).
-  Where there is no screen (ssh alone, a server) it does not open, and names the terminal's `xestrata --setup` and the
+  Where there is no screen (ssh alone, a server) it does not open, and names the terminal's `icarus --setup` and the
   browser instead.
 - **Drawing**: a window that closes without a trace draws without the GPU with `--software-render`.
 - **Log**: the errors that stop the window go to `launcher.log` (Windows: `%LOCALAPPDATA%\xestrata\state`, Linux:
@@ -1057,7 +1057,7 @@ A field's text is in the window's language where its catalogs have it, else in s
 
 ## Sharing the GPU with other programs
 
-By default the model stays loaded until you close XeStrata.
+By default the model stays loaded until you close Icarus.
 On a PC that also games, renders or runs another model server, three server options give the VRAM back.
 All are off by default, and each is also a key in `xestrata-<model>.json`.
 
@@ -1076,7 +1076,7 @@ All are off by default, and each is also a key in `xestrata-<model>.json`.
   So their VRAM and RAM go straight back.
   The model files stay in the OS file cache, so loading again takes seconds while that RAM is not needed elsewhere.
 
-`serve/server.py --engine xestrata-engine --config xestrata-<model>.json --lazy` (or `"lazy_load": true` in that config) starts the HTTP API without starting the engine.
+`serve/server.py --engine icarus-engine --config xestrata-<model>.json --lazy` (or `"lazy_load": true` in that config) starts the HTTP API without starting the engine.
 The first generation request loads it the same way, including `before_load` and `min_free_vram_mib`.
 This is text-only: a vision configuration with lazy startup is refused.
 `POST /v1/load` and `/v1/unload` are JSON forms of the same controls for integrations.
@@ -1094,7 +1094,7 @@ the experts in VRAM first, then the routing it counted since the start, then the
 It saves on a clean exit and every 10 minutes between requests (`"expert_profile_save_every": 5` for another interval, `0` for exit only).
 It writes a temporary file and renames it, so a crash never leaves half a file.
 The next start begins from it instead of the config's `--expert-profile` when it is a profile of the same model.
-A relative path is in the XeStrata folder; one file per model.
+A relative path is in the Icarus folder; one file per model.
 A profile per project works the same way: point the key at another file.
 The file is a fingerprint of what you used the model for: keep it on your PC.
 Without the key it is saved as `expert-profile-<model name>.bin` (in the engine's working folder) when the config has an `--expert-profile`; `"expert_profile_save": false` counts and writes nothing.
@@ -1235,7 +1235,7 @@ on easy questions all three think briefly, on hard ones `high` thinks longest an
   A client that cannot add a field to the body sends the header `X-XeStrata-Script-Guard: ja` instead (the body's `script_guard` wins).
   A request that names none gets, in this order, the web app's Chat settings shared with other apps ("Use for other apps too"), `XESTRATA_SCRIPT_GUARD=ja`, `"script_guard": "ja"` in `xestrata-<model>.json`, or `"script_guard"` in the settings every model shares (`settings.json`); the two files can also be changed in the web app's Settings. Without any of them it is off, and a request's `"script_guard": "off"` turns it off for that request.
   Setup asks whether to use it the first time it runs interactively and with `--setup`, and writes the answer to `settings.json` (`--script-guard ja|en|ko|zh-cn|zh-tw|off` decides without asking). The answer it offers is `off` (not used); to use it, choose the answers' language.
-  XeStrata's measurements (`xestrata --setup --bench`, the measuring tools in `tools/`, the release's and the upstream syncs' comparisons) send `"script_guard": "off"` with every request, so this setting does not touch them.
+  XeStrata's measurements (`icarus --setup --bench`, the measuring tools in `tools/`, the release's and the upstream syncs' comparisons) send `"script_guard": "off"` with every request, so this setting does not touch them.
   The web app's Chat settings start at "Japanese" when the page is in Japanese, "Korean" in Korean, "Chinese (Simplified)" in Chinese and "English etc. (non-CJKV)" in any other language; turn it off to have the model write a language whose characters it bans.
   An engine that takes no logit_bias (an older engine), and a `"parallel"` batch slot (this guard holds one request at a time), do not apply it, and the server's window says so in a line.
   `script_guard` in `GET /props` is the value a request that names none gets; `script_guard` in `/metrics` (Prometheus: `strata:script_guard_*_total`) counts the requests it applied to, the characters written again and the ones let through.
@@ -1283,7 +1283,7 @@ on easy questions all three think briefly, on hard ones `high` thinks longest an
   The reasoning between the two went out as the answer already, because a stream cannot take text back.
 - **A call that came back as text because its name was not declared.** The text stays exactly as the model wrote it and `finish_reason` stays `stop` (`end_turn` on `/v1/messages`).
   Next to it the reply carries a list, only when there is something in it: `"strata_rejected_tool_calls": [{"name": "bash", "reason": "undeclared"}]` (at the top level of a Chat Completions reply, in its last streamed chunk, and in the `message_delta` event and the message of `/v1/messages`; up to five names).
-  A client that wants to recover can answer the model with the tool names it does have and ask again; XeStrata never runs or forwards a call for a tool the request did not declare.
+  A client that wants to recover can answer the model with the tool names it does have and ask again; Icarus never runs or forwards a call for a tool the request did not declare.
   The server window prints the same names, and `/metrics/prometheus` counts the blocks in `strata:tool_calls_unread_total`.
   A block that is malformed (not an undeclared name) is counted there as well, but has no name to list.
 - **Anthropic's tool search on `/v1/messages`** (upstream #4663). A tool with `"defer_loading": true` is declared but not listed in the prompt; a `tool_reference` block in a `tool_result` (a tool search's result) puts that tool's definition into the prompt where it stands, in the form the tool list uses, so loading a tool leaves the prompt's start, and the prompt cache, unchanged.
@@ -1299,11 +1299,11 @@ on easy questions all three think briefly, on hard ones `high` thinks longest an
     "provider": {
       "xestrata": {
         "npm": "@ai-sdk/openai-compatible",
-        "name": "XeStrata (local)",
+        "name": "Icarus (local)",
         "options": { "baseURL": "http://127.0.0.1:8095/v1", "apiKey": "none" },  // or your api_key
         "models": {
           "xestrata": {
-            "name": "Qwen3.8-Flash-Next (XeStrata)",
+            "name": "Qwen3.8-Flash-Next (Icarus)",
             // context: what you chose in setup; output: what one reply may use (prompt + output must fit)
             "limit": { "context": 262144, "output": 32768 },
             "options": { "reasoningEffort": "high" },                  // sent as reasoning_effort
@@ -1348,7 +1348,7 @@ on easy questions all three think briefly, on hard ones `high` thinks longest an
   With it, Pi sends `reasoning_effort: "none"` and the thinking is off.
   `openai-responses` and `anthropic-messages` send the off without it.
 - **Claude Code**: set `ANTHROPIC_BASE_URL=http://127.0.0.1:8095` and `ANTHROPIC_MODEL` to a Claude model name it knows.
-  Claude Code refuses names it doesn't know; XeStrata ignores the name.
+  Claude Code refuses names it doesn't know; Icarus ignores the name.
   Add any `ANTHROPIC_AUTH_TOKEN` (or your `api_key`, if you set one).
 - **Codex CLI**: see [the Responses API](#the-responses-api-and-codex-cli) below.
 - **Mainplane**: see [Mainplane](#mainplane) below.
@@ -1366,12 +1366,12 @@ on easy questions all three think briefly, on hard ones `high` thinks longest an
   Any other name is still served.
 - **A model menu for a host that swaps models (upstream 717e7e8).** On a host that runs one model at a time on a GPU and swaps them, `"model_switcher"` in `xestrata-<model>.json` names the RPC that does the swap (a URL taking `{"mode": m}`); the web page's header then has a menu of the models served on this port.
   Choosing one makes the server ask the RPC for the swap, and the page waits for `/health` to name the new model, then reloads.
-  Only XeStrata's own page can ask for a swap (JSON, as for `/settings`).
+  Only Icarus's own page can ask for a swap (JSON, as for `/settings`).
 - **Model settings in the web page (upstream #564).** The About tab's Model settings card shows and changes a few keys of `xestrata-<model>.json`:
   the `sampling` defaults (temperature, top_p, top_k, min_p), `reasoning_budget_tokens`, `fit_max_tokens`, `anthropic_thinking`, `effort_position`, `aliases`, `idle_unload_s`, `lazy_load`, `engine_silence_s`, `api_monitor`, `debug_chat_log`, `debug_chat_log_mib`, `open_browser` and `--vram-reserve-mib`.
   An empty field removes the key (its default).
   Every other key of the file stays as it is, the earlier file is kept as `xestrata-<model>.json.bak`, and the model uses the change from its next start.
-  Only XeStrata's own page can save (JSON, with the API key when one is set, as for the Chat settings); the network, key, MCP and program keys are not editable there.
+  Only Icarus's own page can save (JSON, with the API key when one is set, as for the Chat settings); the network, key, MCP and program keys are not editable there.
 - **Settings for every model.** A few keys can be written, besides a model's `xestrata-<model>.json`, into the user's settings (`~/.config/xestrata/settings.json`, on Windows `%APPDATA%\xestrata\settings.json`), where they apply to every model.
   These are the web search's `search_engine`, `search_url`, `deepseek_api_key` and `tinyfish_api_key` ([Web search](#web-search)), and the debug chat log's `debug_chat_log` and `debug_chat_log_mib` ([Debug chat log](#debug-chat-log)); the two API keys are held in settings.json only.
   A model's config that has the key wins, and an empty value (`""`) turns the key off for that model alone.
@@ -1391,7 +1391,7 @@ on easy questions all three think briefly, on hard ones `high` thinks longest an
   An API key that is given but empty refuses to start the server (it would switch authentication off).
   To serve on the network without a key on purpose, write `"api_key": "none"` (or pass `--no-api-key`): the server starts and warns once that it has no key (and, with MCP tools, that the tools can read and change files on this PC).
   Streamed answers carry `X-Accel-Buffering: no`, so nginx-style proxies pass each token on at once.
-  The web app's settings and MCP tools only answer XeStrata's own page.
+  The web app's settings and MCP tools only answer Icarus's own page.
   When you open it through a proxy or tunnel whose address differs, add that address, e.g. `"trusted_origins": ["https://strata.example.com"]`.
   With the key set, any `Host` name reaches the server (see Host names below).
 - **From web apps in a browser (CORS).** Off by default.
@@ -1411,13 +1411,13 @@ on easy questions all three think briefly, on hard ones `high` thinks longest an
   The hosts of `trusted_origins` count as allowed.
   Requests without a `Host` header (HTTP/1.0 clients) pass.
 - **Web pages without an API key.** Without `api_key`, a `POST` to `/v1/*` that carries an `Origin` header (a browser page sent it) is answered only for:
-  XeStrata's own page, pages on `localhost` or an allowed host name (any port), the origins in `trusted_origins` or `cors_origins`,
+  Icarus's own page, pages on `localhost` or an allowed host name (any port), the origins in `trusted_origins` or `cors_origins`,
   and browser extensions and desktop apps (`chrome-extension://`, `moz-extension://`, `app://`: no web site can send those).
   The body must be JSON.
   Any other page, and `Origin: null`, gets **403**.
   Clients that send no `Origin` (curl, the OpenAI and Anthropic SDKs, other servers) are not affected.
   With an API key, the key decides.
-  `POST /unload`, `POST /load` and `POST /config` take `Content-Type: application/json` from XeStrata's own page (or no `Origin`), like `/settings`.
+  `POST /unload`, `POST /load` and `POST /config` take `Content-Type: application/json` from Icarus's own page (or no `Origin`), like `/settings`.
 - **One line per request.** `XESTRATA_REQUEST_LINES=1` in the server's environment prints each finished request's numbers from the engine's log
   (`request prompt P cached C output O prompt_read R ms total S ms prefill X tok/s decode Y tok/s`),
   for a supervisor that only sees the server's output.
@@ -1543,7 +1543,7 @@ Setup writes `"conversation_save": "<models folder>/conversations/<model name>"`
 The engine also writes its parked conversations to that folder, and puts one back from there when a request continues a conversation the RAM cache pushed out, or one from before a restart.
 `"conversation_save": false` in the config turns it off; running setup again keeps that value and the other `conversation_save_*` keys.
 Nothing is written while the previous section's conversation cache is off (when the RAM left is too little, for example).
-A relative path is from the XeStrata folder.
+A relative path is from the Icarus folder.
 
 - A conversation is written when the RAM cache pushes it out, and at a normal exit (the parked ones and the one the engine holds).
   With the models other than Qwen3.8-Flash-Next, a conversation too large for the RAM cache is written then as well.
@@ -1581,7 +1581,7 @@ Compressed, the same conversation takes 421 MiB, 0.30 s to read back and 0.23 s 
 The conversation the engine holds can be saved to a named file and restored later, also after a restart.
 A request that continues the restored conversation does not read its long prompt again.
 Started with `--slot-save-path DIR` (`"slot_save_path"` in the config), the server takes llama-server's slot API save and restore, for slot 0 only.
-The file format is XeStrata's (Strata's), not llama.cpp's. There is no erase action.
+The file format is Icarus's (Strata's), not llama.cpp's. There is no erase action.
 
 ```bash
 curl -X POST "http://127.0.0.1:8095/slots/0?action=save"    -H "Content-Type: application/json" -d '{"filename": "chat1.bin"}'
@@ -1601,7 +1601,7 @@ curl -X POST "http://127.0.0.1:8095/slots/0?action=restore" -H "Content-Type: ap
   A file that does not match, or a damaged one, is refused, and the engine's conversation stays as it was.
 - Only the checkpoint at the start of the last turn is saved: a continuation that edits an earlier turn reads again from there.
 - Not with parallel requests (`"parallel"`) or a layer split over several GPUs (`501`, and the engine refuses).
-- The request must be `Content-Type: application/json` (else `415`); from a browser page only XeStrata's own page and trusted origins.
+- The request must be `Content-Type: application/json` (else `415`); from a browser page only Icarus's own page and trusted origins.
 - Status codes: `501` without a save folder or with parallel requests; `400` for another slot, action or name, or a file the engine refused; `404` for a restore of a missing file;
   `503` while the model is not loaded or the RAM is short; `507` when the disk has no room; `500` for any other I/O failure and when the engine ended.
   An engine that ended is started again by the next request.
@@ -1671,7 +1671,7 @@ The same held on the small configuration (8 GB, no XMX) and with the icpx build.
 The schema must describe an object at its root.
 Local `#` references work; remote references are refused.
 `json_schema` is checked with the Python package `jsonschema` (setup installs it into `.venv`, the deb and rpm packages depend on the distribution's python3-jsonschema, and the Windows 7z carries it).
-Without it a `strict: true` request (`json_schema`'s `strict: true`, Messages' `output_config.format`, a `strict: true` tool) cannot be checked and is a 400, and another `json_schema` answer is only checked to be one JSON object; the server says so once, and `xestrata --setup` says how to install it.
+Without it a `strict: true` request (`json_schema`'s `strict: true`, Messages' `output_config.format`, a `strict: true` tool) cannot be checked and is a 400, and another `json_schema` answer is only checked to be one JSON object; the server says so once, and `icarus --setup` says how to install it.
 
 When the engine can constrain its decoding (not with `--batch-groups` 2 or more), **the answer is written under the schema's grammar** and checked after it as well. With tools, only the calls' arguments have a grammar, and the answer is checked after it is written.
 The thinking is not constrained: only the JSON answer after it.
@@ -1805,7 +1805,7 @@ A refusal while the engine starts (and the like) is a 503 on OpenAI's routes and
 A PDF goes in as its text page by page and, when the model reads pictures (a setup with vision), each page as a picture, in page order.
 A text file (`text/*`, JSON, XML, YAML, ...; UTF-8) goes in as its text.
 A file is read up to 32 MiB and a PDF up to 100 pages; another format, an encrypted or broken PDF, and a `file_id` (the Files API) are a 400.
-On Linux a PDF is read with poppler's `pdftotext` and `pdftoppm`, on Windows with pypdf and pypdfium2, which the 7z carries. On Linux without poppler a PDF is a 400; `xestrata --setup` says how to install it.
+On Linux a PDF is read with poppler's `pdftotext` and `pdftoppm`, on Windows with pypdf and pypdfium2, which the 7z carries. On Linux without poppler a PDF is a 400; `icarus --setup` says how to install it.
 
 **Chat Completions**:
 
@@ -1828,7 +1828,7 @@ On Linux a PDF is read with poppler's `pdftotext` and `pdftoppm`, on Windows wit
 - `output_config.format` (and `output_format`) `json_schema` checks the answer against the schema before it is returned, constrained and checked as the [JSON response formats](#json-response-formats) are; an answer that does not match is a 502 (an error event in a stream).
 - A `tool_result` with `is_error: true` reaches the model with `Error:` before it.
 - A text `document` (`source` `text` or `content`) and a `search_result` are read as text with their titles. `citations.enabled: true` is a 400.
-- Thinking blocks carry a `signature` (`signature_delta` in a stream): the thinking's text in base64; thinking sent back that differs from it is a 400. A `redacted_thinking` block XeStrata made is read, others are dropped.
+- Thinking blocks carry a `signature` (`signature_delta` in a stream): the thinking's text in base64; thinking sent back that differs from it is a 400. A `redacted_thinking` block Icarus made is read, others are dropped.
 - The stream's keep-alive is `event: ping`. `"thinking": {"type": "adaptive"}` leaves the level to the model.
 - The usage in both `message_start` and `message_delta` splits the prompt into `cache_read_input_tokens` (what the conversation cache held) and `cache_creation_input_tokens` (what was read). `cache_control` breakpoints do nothing: prefixes are cached on their own.
 - A reply stopped by the context limit has `stop_reason` `model_context_window_exceeded`; one stopped by `max_tokens`, `max_tokens`.
@@ -1844,7 +1844,7 @@ It is **stateless**: nothing is stored, so the client sends the whole conversati
 with `store: false`). `previous_response_id`, `conversation`, `background` and the retrieve/delete/cancel endpoints
 are refused with an error that says so.
 
-| Request | What XeStrata does |
+| Request | What Icarus does |
 | --- | --- |
 | `input` as a string, or as items | `message` items (`user`, `assistant`, `system`, `developer`; text and images), `reasoning`, `function_call`, `function_call_output`, `custom_tool_call(_output)`, `input_file` (the files [above](#chat-completions-and-messages-fields)), an earlier answer's `image_generation_call` (the image is kept, so a following `edit_image` can change it). Hosted tools' items (`web_search_call`, `mcp_call`, ...) go into the conversation as text |
 | `instructions` | The system message (with leading `developer` messages; later ones become user messages, as on the chat path) |
@@ -1883,14 +1883,14 @@ it started they arrive as an `error` event and `response.failed`.
 **Codex CLI.** In `~/.codex/config.toml`:
 
 ```toml
-model = "xestrata"                      # any name; XeStrata answers with its model
+model = "xestrata"                      # any name; Icarus answers with its model
 model_provider = "xestrata"
 model_context_window = 32768            # the context you chose in setup: Codex compacts before it gets there
 show_raw_agent_reasoning = true         # show the model's thinking (it writes no summaries)
 # model_reasoning_effort = "medium"     # none, low, medium or high; default: the model's (high)
 
 [model_providers.xestrata]
-name = "XeStrata (local)"
+name = "Icarus (local)"
 base_url = "http://127.0.0.1:8095/v1"
 wire_api = "responses"
 stream_idle_timeout_ms = 600000         # a first, long prompt can take minutes to read
@@ -1904,39 +1904,39 @@ name; that is expected.
 
 [Mainplane](https://github.com/mainplane-ai/mainplane) is an agent harness that never summarizes a conversation (no compaction).
 The context grows up to `context_limit`, and a session past it is carried on in a new session, which reads what it needs from the old one.
-XeStrata takes it through the `openai-chat` shape: add it to the `providers` of the harness's config (`/var/lib/mainplane-server/config.json` on Linux).
+Icarus takes it through the `openai-chat` shape: add it to the `providers` of the harness's config (`/var/lib/mainplane-server/config.json` on Linux).
 
 ```json
 "providers": {"xestrata": {"shape": "openai-chat", "url": "http://127.0.0.1:8095/v1", "key": "local"}}
 ```
 
-Mainplane wants a `key`, so write anything; XeStrata reads it only when the config has an `api_key` (then that value).
+Mainplane wants a `key`, so write anything; Icarus reads it only when the config has an `api_key` (then that value).
 Make a session like this:
 
 ```sh
 echo '{"model":"xestrata/xestrata","tools":"patch","context_limit":245000,"workers":[{"name":"admin"}],"params":{"max_tokens":16384}}' | mainplane new
 ```
 
-- Anything goes after the `/` of `model`: XeStrata answers with its own model.
+- Anything goes after the `/` of `model`: Icarus answers with its own model.
 - Keep `context_limit` at or under the context chosen in setup less the answer (`max_tokens`).
   A prompt and `max_tokens` past the context get `max_tokens` cut down, but a prompt past the context alone is refused with a 400 (never truncated), and Mainplane fails that session.
-- Mainplane sends the thinking back (`reasoning_content`). XeStrata keeps the earlier turns' thinking in the prompt (it gives Qwen3.6-35B-A3B's template `preserve_thinking` by default, and adds the same switch to Qwen3.5-9B's template, which has none, as it loads it), so each step reads only what it added.
+- Mainplane sends the thinking back (`reasoning_content`). Icarus keeps the earlier turns' thinking in the prompt (it gives Qwen3.6-35B-A3B's template `preserve_thinking` by default, and adds the same switch to Qwen3.5-9B's template, which has none, as it loads it), so each step reads only what it added.
   `"preserve_thinking": false` in a request's `chat_template_kwargs` drops the earlier turns' thinking as the template does.
   llm-jp-4.1's template (the Harmony format) never writes the earlier turns' thinking, so each step reads from where that thinking was on (the earlier call and the tool's result).
 - Mainplane sends each session's `prompt_cache_key`. With [parallel requests](BATCHING.md) (`"parallel"`), when no slot holds the prompt's start, the slot the same session used last is taken first, and the other sessions' conversations stay.
 - Going back and forth between many long sessions pushes conversations out of the RAM cache; they are [on the disk as well](#keeping-parked-conversations-on-the-disk), so they come back without being read again.
-- Mainplane gives up on a response after 300 s without headers or bytes. While a long prompt is read, XeStrata sends an SSE comment every 10 s.
+- Mainplane gives up on a response after 300 s without headers or bytes. While a long prompt is read, Icarus sends an SSE comment every 10 s.
 
 ## Web search
 
-XeStrata lets a request that asks for it search the web.
-The model calls the `web_search` (search) and `fetch_page` (read a page's text) tools, and XeStrata runs them and returns the results.
+Icarus lets a request that asks for it search the web.
+The model calls the `web_search` (search) and `fetch_page` (read a page's text) tools, and Icarus runs them and returns the results.
 `search_engine` chooses the search engine: `searxng` (the default) is a SearXNG-compatible search server, `deepseek` is DeepSeek's search API, `tinyfish` is TinyFish's search API.
 
 **The search server** (`searxng`): anything that answers `GET /search?q=...&format=json`.
 
 - [SearXNG](https://github.com/searxng/searxng): add `json` to `search.formats` in its `settings.yml` (without it, it answers 403).
-- A server that returns the pages' text too (`include_raw_content`): XeStrata uses that text, and reads a page itself when there is none.
+- A server that returns the pages' text too (`include_raw_content`): Icarus uses that text, and reads a page itself when there is none.
 
 **DeepSeek's search API** (`deepseek`): DeepSeek's [Search API](https://api-docs.deepseek.com/guides/search), with your own DeepSeek API key.
 DeepSeek bills USD 0.75 per 1,000 searches that find something (failures, empty results and timeouts are not billed). The search words go to DeepSeek.
@@ -1946,9 +1946,9 @@ The key is `deepseek_api_key` in settings.json (one for every model, in a file o
 The texts of the pages found come with the same key from TinyFish's [Fetch API](https://docs.tinyfish.ai/fetch-api), in one request for all of them (when that fails, the snippets answer alone).
 It is free up to a daily allowance (12,000 searches and 1,000 pages, reset at 00:00 UTC); a search takes as many pages of it as it found (3, 5 or 8 by `search_context_size`). The search words and the addresses of the pages found go to TinyFish.
 The key is `tinyfish_api_key` in settings.json, kept as DeepSeek's is.
-A query is at most 128 characters; anything longer is cut. The pages' text comes with the search results, and `fetch_page` is read by XeStrata itself.
+A query is at most 128 characters; anything longer is cut. The pages' text comes with the search results, and `fetch_page` is read by Icarus itself.
 
-**Setting it up with setup**: `xestrata --setup` asks once (and at each `--setup`) whether to use web search (`deepseek` for DeepSeek, `tinyfish` for TinyFish, `no`). The default is no, and without an answer nothing is done.
+**Setting it up with setup**: `icarus --setup` asks once (and at each `--setup`) whether to use web search (`deepseek` for DeepSeek, `tinyfish` for TinyFish, `no`). The default is no, and without an answer nothing is done.
 With `deepseek` and `tinyfish` it asks for the API key without showing it (`--web-search deepseek`, `--web-search tinyfish`; the launcher's window's Web search choice and key field).
 `--web-search no` takes it out. A `search_url` you wrote yourself is left as it is.
 
@@ -1993,13 +1993,13 @@ It has the same shape as Claude Desktop's `mcpServers` block, which you can also
 
 Or keep them in their own file and start the server with `--mcp-config path/to/claude_desktop_config.json` (a file with an `mcpServers` block);
 add it to the `serve/server.py` line of your run script.
-Restart XeStrata after a change.
+Restart Icarus after a change.
 
-- **A program** (`command`, `args`, optional `env` and `cwd`) is started by XeStrata and spoken to over its stdin/stdout.
+- **A program** (`command`, `args`, optional `env` and `cwd`) is started by Icarus and spoken to over its stdin/stdout.
   `npx`, `uvx`, `python` and friends are found on `PATH` as usual (Node.js is needed for `npx` servers).
   **An address** (`url`, optional `headers`) uses MCP's Streamable HTTP transport (the older SSE-only transport is not supported).
   `"disabled": true` leaves an entry out.
-- The servers start with XeStrata, in the background.
+- The servers start with Icarus, in the background.
   The server window says what each one offers (`MCP server 'files': 14 tools (...)`), or why it did not start.
   Its tools are then left out and the chat works without them.
   The Monitor tab lists them, and Chat settings has **Use tools from MCP servers** (on by default).
@@ -2022,7 +2022,7 @@ Restart XeStrata after a change.
 also because of what it reads (a web page or a file can contain instructions).
 Give a filesystem server only the folders it needs, prefer read-only tools, and don't add servers you don't trust.
 The tools can only be used from the chat page itself (a request with another site's Origin or without a JSON content type is refused).
-If XeStrata is reachable from other devices, set an API key.
+If Icarus is reachable from other devices, set an API key.
 
 ---
 
@@ -2034,21 +2034,21 @@ The model is given their names and descriptions alone, and reads a body with the
 - Chat settings' drawer, **Skills**: add one (written there, or a `SKILL.md`, or a zip that holds one, imported), edit, delete, switch on and off.
   **Use the skills added here** off gives the model none of them.
 - They are kept in the server's data folder, `skills/`: the same from every browser (setup writes `"skills_dir"` into the config). Which are on is kept in the same folder's `.state.json`.
-- XeStrata's own skills (the image tools', `serve/skills/`) are in the same list and read with the same `load_skill`. They can be switched off, not edited or deleted, and a skill of the same name cannot be added.
-- An added skill's body reaches the model marked as not XeStrata's.
+- Icarus's own skills (the image tools', `serve/skills/`) are in the same list and read with the same `load_skill`. They can be switched off, not edited or deleted, and a skill of the same name cannot be added.
+- An added skill's body reaches the model marked as not Icarus's.
 - Skills are added, edited, deleted and switched only from the chat page itself (a request from another site's origin, or not JSON, is refused), with the API key where one is set.
 - A `/v1/chat/completions` request opts in to the added skills with `"xestrata_skills": true` (the web page sends it while one is on).
 
 ---
 
-## Manage XeStrata from your AI assistant (MCP server)
+## Manage Icarus from your AI assistant (MCP server)
 
 `tools/strata_mcp.py` is an MCP server for Claude Code, Claude Desktop, Cursor, VS Code, Codex and other assistants.
-Once it is added, you can ask your assistant "install XeStrata for this PC", "start XeStrata" or "is XeStrata running?".
+Once it is added, you can ask your assistant "install Icarus for this PC", "start Icarus" or "is Icarus running?".
 In Claude Code, add it with:
 
 ```bash
-claude mcp add xestrata -- python3 /path/to/XeStrata/tools/strata_mcp.py
+claude mcp add icarus -- python3 /path/to/XeStrata/tools/strata_mcp.py
 ```
 
 Other clients take the same command (`python3` with the script's path) in their MCP settings, as a stdio server.
@@ -2060,8 +2060,8 @@ Install runs `setup.py` with `--yes --no-start` in the background.
 Before it downloads anything, it shows the plan and waits for your OK.
 Start and stop work like the run scripts and the server's own unload.
 No tool takes a shell command or a free path: every argument is checked against setup's own choices.
-The only path (install's `data_dir`) must be the data folder, a folder inside the XeStrata folder,
-or a new folder named `XeStrata...` outside the system folders.
+The only path (install's `data_dir`) must be the data folder, a folder inside the Icarus folder,
+or a new folder named `Icarus...` outside the system folders.
 The MCP server only ends processes it started itself (it keeps their process id and start time in `.strata-mcp/`).
 It uses only Python's standard library, so it works before `.venv` exists.
 
@@ -2080,7 +2080,7 @@ and set as this section describes.
 It is **optional**, and setup's "Images?" defaults to yes for a model that reads pictures (upstream 91baead75).
 To leave it out, say no or pass `--vision no`; to add it later, run setup again with `--vision gpu` (or `--vision cpu`).
 Yes (`--vision yes`) means the GPU encoder on a card of 24 GB and more and the CPU encoder on a smaller one: the GPU encoder keeps about 1.4 GB of VRAM free, which cost 3-5% of text speed on 16 GB cards (upstream #2406's measurement). `--vision gpu` keeps the GPU encoder on a small card too.
-setup downloads the mmproj and adds the picture reader (`xestrata-vision`: XeStrata's own vision encoder, built with the engine, on the GPU, or on the CPU for a small card and when it cannot start on the GPU) to your start script.
+setup downloads the mmproj and adds the picture reader (`icarus-vision`: Icarus's own vision encoder, built with the engine, on the GPU, or on the CPU for a small card and when it cannot start on the GPU) to your start script.
 Nothing else changes.
 
 | Encoder on | Speed | Image tokens per picture |
@@ -2102,7 +2102,7 @@ A `POST /v1/vram` while the encoder runs stacks the reserve on top of the encode
 With `"vram_elastic": false` the server says so and starts the encoder with the model, as before.
 When the engine says it cannot give pieces back (`vram_elastic` 0, above), the first picture starts the encoder first and loads the model again, and from then on the encoder starts with the model.
 
-The GPU encoder's (XeStrata's own vision encoder) build, its precision, and the order in which the server falls back to the CPU are in [XE.md](XE.md#images).
+The GPU encoder's (Icarus's own vision encoder) build, its precision, and the order in which the server falls back to the CPU are in [XE.md](XE.md#images).
 On the GPU encoder a picture becomes about 1,024 tokens of the context; on the CPU encoder about 300.
 The same picture sent again, as chat apps do on every turn, is encoded only once.
 
@@ -2153,7 +2153,7 @@ An `http(s)://` URL that points to the server's own PC or its LAN (a loopback, l
 Chat apps with image upload work the same way.
 
 **How it works inside:** the encoder turns the picture into rows of the same width as the model's word embeddings.
-XeStrata puts them where the prompt has `<|image_pad|>` tokens and gives each one its 2-D position (row and column in the picture);
+Icarus puts them where the prompt has `<|image_pad|>` tokens and gives each one its 2-D position (row and column in the picture);
 the model uses interleaved M-RoPE.
 
 ## Image generation (optional)
@@ -2161,8 +2161,8 @@ the model uses interleaved M-RoPE.
 How to use it, its options and the API's fields are listed in [IMAGE](IMAGE.md); this section also explains how it works inside.
 
 `./setup.sh --images qwen-image-turbo` sets up image generation with Qwen-Image-2.1-Turbo beside the text model (upstream 0.1.44).
-Images are made by XeStrata's own image engine, `xestrata-image`, which setup builds with the text engine: the same SYCL kernels, on every maker's GPU.
-The image attention runs through oneDNN on Intel GPUs and aotriton on AMD GPUs (both in the packages), through cuDNN on NVIDIA GPUs where it is installed (contrib-llvm; `xestrata --setup` says how), and through XeStrata's own kernel elsewhere. Where the GPU's math library has int8 products (Intel and NVIDIA in the contrib-llvm mode, AMD), the image models' products take int8 weights and activations.
+Images are made by Icarus's own image engine, `icarus-image`, which setup builds with the text engine: the same SYCL kernels, on every maker's GPU.
+The image attention runs through oneDNN on Intel GPUs and aotriton on AMD GPUs (both in the packages), through cuDNN on NVIDIA GPUs where it is installed (contrib-llvm; `icarus --setup` says how), and through Icarus's own kernel elsewhere. Where the GPU's math library has int8 products (Intel and NVIDIA in the contrib-llvm mode, AMD), the image models' products take int8 weights and activations.
 Setup downloads the image model, its VAE, its text encoder (Qwen3-VL-8B) and, for the edits, its vision encoder (Qwen3-VL's mmproj), and adds an `"images"` section to the config.
 Add `--image-lora-training` to also fetch the non-distilled bases needed to train LoRAs for the selected image models. Files already present are not fetched again. Without it there are no extra training downloads. The interactive setup and launcher offer the same choice ([LORA_TRAIN](LORA_TRAIN.md#training-from-the-browser)).
 The image model is Q8_0 by default. The engine streams from RAM the layers that do not fit in VRAM, so the GPU's memory does not decide the size.
@@ -2182,13 +2182,13 @@ When the image model's blocks all fit in VRAM with the text encoder's layers, th
 With `-uncensored` the text encoder is huihui-ai's Qwen3-VL-4B with its refusal direction removed (noctrex's GGUF).
 The API takes `steps` (each model's count by default), the CFG scale as `true_cfg_scale` or `guidance_scale` (1: no CFG) and `negative_prompt` (one space by default). It has no transparent backgrounds (masks and strength as `/v1/images/edits` below).
 Edits (`POST /v1/images/edits`, the Images tab of the web page, the chat's `edit_image`) are made with the edit image model, which the engine switches to. An edit takes up to 3 reference images (as the edit models were trained), in 4 steps by default with Turbo and 30 with the other two. The image model not in use stays in RAM in 8 bits (`--image-dit-keep off` lets it go and reads it from the file again at each switch); a switch takes a few seconds.
-Mage-Flow's weights are under MIT, but Microsoft's README says the models are for research and not meant for products or services. XeStrata adds no content filter and no watermark for Mage-Flow.
+Mage-Flow's weights are under MIT, but Microsoft's README says the models are for research and not meant for products or services. Icarus adds no content filter and no watermark for Mage-Flow.
 
 `--images magetrail`'s MageTrail is Mage-Flow's DiT reshaped to 12 blocks and tuned, each block's modulation split into a projection all the blocks share (3072 to 256, once a step) and a small one of the block's own (bluvoll's mageflow-lowrank-modulation-v1). The engine reads this form as it is and keeps the modulation's weights FP32, as the format asks.
 Its VAE is Black Forest Labs' Flux2 VAE, which its author uses. Mage-Flow's latents are in the Flux2 VAE's latent space from the start (Mage-VAE was made to share it), so the DiT's output goes to it as it is. Setup takes the bf16 copy Black Forest Labs puts under Apache 2.0 with FLUX.2-klein-4B (the same VAE in MageTrail's repository is FLUX.2-dev's file, under its non-commercial license).
 The Flux2 VAE works in about 4.3 GB at 1024x1024. Where that does not fit in VRAM, the stages up to the deepest one that fits (the middle's attention among them) run on the whole image and the large ones after them in tiles of the latent overlapping by 4 tokens (64 pixels), blended linearly across the overlap; the tiled stages' group norms take each tile's statistics, so the colors may shift slightly.
 
-With `--images hunyuan-image-3-distil` the images are made by Tencent's HunyuanImage 3.0 Instruct-Distil (an MoE model, 80B, 8 steps, guidance 2.5). It has no text encoder: its DiT reads the prompt's ids itself, so the server builds them with the model's own `tokenizer.json` (a byte-level BPE): `<|startoftext|>`, the system prompt (`en_unified.txt`'s 5,674 characters, which setup reads out of `system_prompt.py`), `User:` and the prompt, `Assistant:` (a space after the colon in both), `<answer>`, `<boi>`, `<img_size_1024>`, `<img_ratio_i>`, `<timestep>`, `<guidance>`, `<timestep_r>`, `<img>` (one for each 16x16 pixels) for the image block, `<eoi>`. The engine reads those ids as they are, so running `xestrata-image` by hand takes the same shape of sequence in `--ids`.
+With `--images hunyuan-image-3-distil` the images are made by Tencent's HunyuanImage 3.0 Instruct-Distil (an MoE model, 80B, 8 steps, guidance 2.5). It has no text encoder: its DiT reads the prompt's ids itself, so the server builds them with the model's own `tokenizer.json` (a byte-level BPE): `<|startoftext|>`, the system prompt (`en_unified.txt`'s 5,674 characters, which setup reads out of `system_prompt.py`), `User:` and the prompt, `Assistant:` (a space after the colon in both), `<answer>`, `<boi>`, `<img_size_1024>`, `<img_ratio_i>`, `<timestep>`, `<guidance>`, `<timestep_r>`, `<img>` (one for each 16x16 pixels) for the image block, `<eoi>`. The engine reads those ids as they are, so running `icarus-image` by hand takes the same shape of sequence in `--ids`.
 The size snaps to the model's own 37 resolution buckets (built from 1024, walked 64 pixels a step, every side rounded to 16 pixels): the one whose shape is nearest the one asked for. The table has no square below 1024, so 512x512 becomes 1024x1024.
 With the size `auto`, or none, the model chooses it: the sequence up to the generated image's block's `<boi> <img_size_1024>` goes through the 32 layers as text, and its last row through the final norm and the output rows gives the logits of the 37 aspect-ratio tokens, of which the largest is taken (the reference implementation's `img_ratio`, greedy). Those weights are only in the bf16 shards, so setup takes them out by range requests (311 KB). Against Tencent's own modules run on the CPU in FP32, the engine chose the same bucket for three sequences.
 The guidance is one token given to the time embedding, not two passes as CFG is (the distillation folded CFG into the model); the steps' sigmas the engine builds from the step count (shift 3.0). The way Tencent runs it by default (`bot_task: think_recaption`: the model generates up to 2048 tokens of reasoning and a rewritten prompt before it draws) is not used: it draws from the prompt at once.
@@ -2196,7 +2196,7 @@ The weights are Tencent's two quantizations (w4a8, 46.9 GB, and int8_convrot, 81
 Edits (up to 3 reference images) are the model's own way: a reference is cut to the bucket whose shape is nearest (the same values as PIL's LANCZOS), made a latent by the VAE's encoder (a sample of the posterior with the seed, as the reference implementation draws), and made features by SigLIP2 (the model's own `vision_model`, read from its last bf16 shard; naflex, up to 1024 patches) and the aligner into 4096 dimensions, and stands before the prompt as the reference's block (`<boi> <img_size> <img_ratio> <timestep>`, the VAE grid's `<img>` tokens, `<joint_img_sep>`, 1024 `<img>` tokens, `<eoi>`). Inside the block the attention is full, and the VAE grid and the SigLIP2 grid each have 2D rope positions. These rows do not change between a request's steps, so they are computed once with the text rows. Masks and strength work as the other models', on the latent [32][th][tw] kept on the host (the image through the VAE's encoder at the reference's crop, the posterior's mean).
 The engine keeps the four dense matrices, the VAE and the entry and exit (about 6.7 GB) in VRAM as FP16; the 32 layers' expert banks (1.36 GB a layer in w4a8, 43.6 GB in all) stay quantized, the first layers the budget holds resident and the rest streamed from the RAM through two slots at every step, each expert turned back to FP16 on the device as it is multiplied. The router's softmax and top-k run on the device as well (in FP32, ranking as the reference does), and where the VAE's decode does not fit in the VRAM it is tiled as the reference tiles it.
 On the B70's w4a8 a step of the sampling takes 3.7 s at 256x256 (16x16 tokens) and 6.1 s at 1024x1024 (64x64 tokens). The entry and exit (patch_embed and final_layer) take 0.074 s of a step, moved onto the GPU from the host's FP32, which was 30 s a step at 16x16 tokens.
-Against Tencent's own modules run on the CPU in FP32, from the same initial latent and 8 steps, the B70's w4a8 comes to a PSNR of 35.67 dB (2.83/255 on average) and the RTX 4070's contrib-llvm build to 33.97 dB (3.29/255), XeStrata's bar for that comparison being 30 dB.
+Against Tencent's own modules run on the CPU in FP32, from the same initial latent and 8 steps, the B70's w4a8 comes to a PSNR of 35.67 dB (2.83/255 on average) and the RTX 4070's contrib-llvm build to 33.97 dB (3.29/255), Icarus's bar for that comparison being 30 dB.
 HunyuanImage 3.0's weights are under the Tencent Hunyuan Community License Agreement, which does not apply in the European Union, the United Kingdom or South Korea ([Tencent's license](https://github.com/Tencent-Hunyuan/HunyuanImage-3.0/blob/main/LICENSE)).
 
 The server makes images on `POST /v1/images/generations` (OpenAI's images API, plus `seed` and `steps`), and the web page gets an Images tab.
@@ -2204,7 +2204,7 @@ The image API is vLLM-Omni compatible (OpenAI compatible), vLLM-Omni's extra fie
 `output_format` is `png` (the default), `jpeg`, `webp` or `jxl`, with `output_compression` (0 to 100, default 100) the quality jpeg, webp and jxl are written at (jxl's 100 is lossless). `jxl` (JPEG XL) is there only with libjxl's cjxl (BSD-3-Clause), and `/health`'s `image_defaults` lists it in `formats`. The deb and rpm packages recommend it (Ubuntu's libjxl-tools, Fedora's libjxl-utils), and the Podman image and the Windows 7z carry it; run from the source, install that package. Lossless images are written at cjxl's effort 3, the others at its default 7. A JPEG XL input (a reference image, img2img's, a tool's, or a picture a chat's tool made before) is read as PNG by djxl, of the same packages; without djxl, that input alone is refused with the reason.
 `n` goes up to `max_n` (default 16); a number whose time, estimated from the speed the server measured (a step's seconds and the rest's, for each size; above the largest size measured a step's time grows as the pixels to the power 1.5), is over `budget_s` (default 600 seconds) is refused (400) with the estimate. Before the server has made an image, 4 at most. While several images are made, a request waiting for the GPU's turn gets it after each image (not under `unload`). `quality` sets Qwen-Image-2.1's steps (`low` 20, `medium` and `standard` 30, `high`, `hd`, `xhigh`, `max` and `auto` the default 40; `steps`, when given, wins); Turbo keeps its 8, and Mage-Flow does not use it. The answer's `usage` counts the image engine's tokens: the prompt's, and one for each 16x16 pixels of the reference images and of the images made.
 `background` `transparent` wraps the prompt in the form Qwen recommends for it and makes an image with a transparent background (a PNG, webp or jxl with alpha; not with jpeg); `opaque` flattens the alpha on white, and `auto` (the default) keeps what the model made. An edit's reference images reach the image model with their alpha.
-With `stream: true` the answer comes as SSE, as OpenAI's does. `partial_images` (0 to 3, default 0) makes the sampling's predicted result (x0 = x − σ v) into an image with the VAE and sends up to that many of them an image as `image_generation.partial_image` events (`image_edit.partial_image` for an edit; none after the last step, so fewer with few steps). Then each image comes as an `image_generation.completed` event (`b64_json` and `usage`, plus its `seed` and the `xestrata-engine` figures). An event's `size` is the image's, the model's choice for `size: auto` included. A multipart edit's numbers (`n`, `seed`, `steps`, `num_inference_steps`, `output_compression`, `partial_images`, `guidance_scale`, `true_cfg_scale`) and `stream` are read as numbers and a boolean, as a JSON request's are. The noise is drawn once at the start, so the partial images do not change the final one; they add the VAE's time. HunyuanImage 3.0 makes no partial images and sends the final image alone. A request without `stream` ignores `partial_images`. The web page sends `partial_images: 2` with "Show partial images" (off by default).
+With `stream: true` the answer comes as SSE, as OpenAI's does. `partial_images` (0 to 3, default 0) makes the sampling's predicted result (x0 = x − σ v) into an image with the VAE and sends up to that many of them an image as `image_generation.partial_image` events (`image_edit.partial_image` for an edit; none after the last step, so fewer with few steps). Then each image comes as an `image_generation.completed` event (`b64_json` and `usage`, plus its `seed` and the `icarus-engine` figures). An event's `size` is the image's, the model's choice for `size: auto` included. A multipart edit's numbers (`n`, `seed`, `steps`, `num_inference_steps`, `output_compression`, `partial_images`, `guidance_scale`, `true_cfg_scale`) and `stream` are read as numbers and a boolean, as a JSON request's are. The noise is drawn once at the start, so the partial images do not change the final one; they add the VAE's time. HunyuanImage 3.0 makes no partial images and sends the final image alone. A request without `stream` ignores `partial_images`. The web page sends `partial_images: 2` with "Show partial images" (off by default).
 `POST /v1/images/edits` (OpenAI's multipart form with `image` or `image[]`, or JSON with `images: [{"image_url": ...}]`) makes an image from reference images (up to 10; PNG, JPEG, GIF and BMP as they are, other formats such as WebP turned into PNG first); with a `mask` (as OpenAI's: a PNG with an alpha channel, the first image's size) only its transparent part is drawn again and the rest stays the first image's pixels (each step puts the latent outside the mask back to the image's, and the end blends in its pixels). Each reference image is read at about 1024x1024 pixels in its own shape, whatever the size made (as diffusers' Qwen-Image-2.1; Mage-Flow's picture reader reads them with the long side at 384 pixels or less, its VAE at the size made). More reference images take longer and more memory (on the B70 at 1024x1024, about 46 s with 3 and 4 minutes with 10): the K and V cache of their tokens (about 2 GB for one at 1024x1024) goes, as far as it does not fit in VRAM, to pinned RAM and is copied in at each step, and an image for which even that leaves the VRAM or the RAM short is refused (400) before it starts. An edit can change them, or take the people and things in them as its subject. `size` `auto` takes the first reference's shape at about 1024x1024 pixels. On the web page, an image attached in the Images tab makes an edit.
 Every model takes a mask and a `strength` (above 0 and at most 1; `src/image/img_start.hpp`). As diffusers' img2img, a strength skips the first floor(n (1 − strength)) of an n-step schedule and starts at the next sigma s from the image's latent z0 and the seed's noise, (1 − s) z0 + s noise (strength 1 is the generation or the edit as before); the server's Python and the engine's C++ count the skipped steps in doubles, so they agree. The image is the first reference image with a model that edits, and the request's one image with a model that does not (MageTrail, Mage-Flow without its edit model: img2img, its strength by default 0.87 (no more than 1 − 1/steps), and 1 with a mask alone), made the posterior's mean latent by the VAE's encoder (the Flux2 VAE's for MageTrail).
 A conversation can make images too: `/v1/chat/completions` with `"xestrata_images": true` (the web page sends it) gives the model the tools `generate_image` and `edit_image`, and when it calls one the server makes the image and shows it there; `edit_image` changes the conversation's last image (one attached or one made in it). With a model that edits, the pictures attached to the user's last message go with it as reference images after the image edited (image 1: they are image 2, 3 and on), so an edit can take from them ("the face from image 2"). With several image models, the tools take a `model` (the installed models' names, with what each is good for), and the model chooses the one the user's words ask for (none: the default; `edit_image` those that edit first, img2img with one that does not, and a `strength` too). `"xestrata_images": {"model": "<name>"}` makes the tools use that model alone; with `"force": true` as well (the web page, while its "Image" switch left of the send button is on), the reply opens a call of one of the image tools (after its thinking, if it thinks; the name kept to the image tools by a grammar where the engine takes one; the request's own `tools` stay available; not together with a `tool_choice`); the web page sets it with "Images" under the message box. With `"edit": {"image": <a data: URL or a /v1/images/files/ link>, "mask": {"image_url": <a data: URL>}}`, `edit_image` changes that image where the mask is transparent and nowhere else (the mask is fitted to the image's size); with `"layout": {"size": "<width>x<height>", "items": [{"label", "caption", "text", "box": [x0, y0, x1, y1]}]}` (`box` in shares of the sides), the boxes become MOSS-Image's layout prompt (its JSON form): with them alone, the tool is `generate_image` alone, which makes a new image by them at that size (the picture they were drawn on is the canvas' background only and does not go into the image); with a mask too, `edit_image` redraws the painted part by them. The image model is a MOSS-Image one whether the choice was auto or another model, and without a MOSS-Image model the request gets a 400. On the web page they are drawn in the preview that a click on an attached picture or an image made in the chat opens ("Mask" and "Boxes"), and "Use in the next message" puts them on the next message. On `/v1/responses`, OpenAI's hosted `image_generation` tool does the same, and the image comes back as an `image_generation_call` item (its `result` the image in base64, with its `size`, `quality`, `background`, `output_format` and `revised_prompt`). The tool's `size`, `quality`, `output_format`, `output_compression` and `background` are used for the images it makes (`size` `auto`: the size the model asks for). Its `model`, when it names one of the installed image models, makes the tool use that one alone (OpenAI's `gpt-image-1` and the like: the default model, or the one the words choose). Its `input_image_mask` (`image_url` a data: or http(s) URL; no `file_id`) is the mask of its edits (the shape of `/v1/images/edits`' `mask`). In a `stream` request, the tool's `partial_images` (1 to 3) sends partial images as `response.image_generation_call.partial_image` events (`partial_image_b64` and `partial_image_index`). `moderation` and `input_fidelity` are accepted and ignored.
@@ -2214,7 +2214,7 @@ When the `"images"` section's `"gpu_pci"` (setup's `--image-gpu`) names a GPU th
 Image jobs run one at a time on the GPU. Before a job the engine says what the image needs in VRAM (the least, and the DiT whole with the VAE in one piece), and what the text model does meanwhile is `--image-gpu-policy`: `keep` (stays as it is), `shrink` (gives VRAM back through `--vram-elastic`), `unload` (its conversation saved, unloaded, restored at the next start), or `auto` (the default: `keep` when everything fits, else `shrink` when the engine can, else `keep` with the layers streamed when the least fits, else `unload`).
 Under `unload`, a single engine whose images run on its own GPU gets a shared arena from the server when there is an image model (`--shared-expert-arena`; on Linux a memfd, on Windows a page-file-backed `section:<name>`), and its experts stay there while it is off. When the RAM the image needs (`host_mib`, the image model's files, 2 GiB, `--ram-reserve-mib`) is short even with what the unload frees, the server sends the engine `ARENA DROP <MiB> <file>`, and the engine marks that much of its experts dropped in the arena's header, from the end of the `--expert-profile` ranking. Once the engine has ended the server gives their pages back (a punched hole on Linux, `MEM_RESET` on Windows), and the next start reads those alone. Any other unload gives the whole arena back. It is not given with `--mmap-experts`, the RAM tier or `"keep_arena": false`.
 After a job the image engine keeps its layers only under `keep` or `separate` with VRAM to spare; otherwise it lets go of what it holds (idle, the process alone, about 200 MiB).
-`xestrata images --config <config>` (on Windows `xestrata-cli images`, from the source `tools/image/install.py`) adds it to an existing install.
+`icarus images --config <config>` (on Windows `icarus-cli images`, from the source `tools/image/install.py`) adds it to an existing install.
 
 With several image models installed (`--images qwen-image-turbo,magetrail`), the config's `"images"` is the default model and `"image_models"` the others, chosen by a request's `model` (on the web page, by its choice of model); no name, or an unknown one, is the default model. The chat's image tools use the default model.
 On one GPU, image jobs run one at a time, whichever server they come to: a job holds the GPU's lock file in the temp folder (the GPU the engine's environment names) until it ends, and another server's job waits for it. The job that has the turn reads the list of the GPU's image engines (in the same folder) and ends every one but its own model's first (waiting until it has given its VRAM back); a server whose engine was ended starts it again with its next job. Servers of the same model share one engine. Only the image engines are counted: another server's text engine's VRAM is not.
@@ -2240,7 +2240,7 @@ The image engine not only reads the LoRAs that are distributed but applies them 
 - **Quantization and the host's copies:** in a W8A8 layer the weight's product stays int8, and `defer` is cut for the products an adapter takes (an int32 sum takes no float). A MOSS-Image block an adapter takes makes its input as 16-bit rows (`rows16`), which the delta's input needs, not by the shortcut that makes the int8 rows alone. Q8_0's weights are as before, and the host's carried weights (`take_host`/`reuse`) are used as they are.
 - **Budget:** A/B, a DoRA's coefficients, a LoHa's delta, an OFT's rotation and a GLoRA's band buffers count in the VRAM's fixed part (`lora_bytes()`, `lora_gpu_bytes()`). `use_loras` binds before `plan()`, and `need()` counts `lora_gpu_bytes(loras, T_act)` since it runs before the bind. An image whose budget they do not fit is refused with the VRAM it needs.
 - **Caches:** a new set makes Qwen-Image-2.1 drop and rebuild the prefix's cache (the text's rows and K and V), and MOSS-Image drop its context (the rows the text embeddings went through); the same set keeps them. Mage-Flow makes its context with each request, so it has none to drop.
-- **The engine's protocol:** the server gives `LORA:<strength>:<path>` on its IMG and NEED lines, repeated (a path with spaces and the like is `%XX`; `xestrata-image` used directly is the same). An adapter's file is read once in the process (`Loras`) and kept through `RELEASE ALL` (only the VRAM is given back, and the next request binds it again from the host's copy). With the same set, `set_loras` does nothing.
+- **The engine's protocol:** the server gives `LORA:<strength>:<path>` on its IMG and NEED lines, repeated (a path with spaces and the like is `%XX`; `icarus-image` used directly is the same). An adapter's file is read once in the process (`Loras`) and kept through `RELEASE ALL` (only the VRAM is given back, and the next request binds it again from the host's copy). With the same set, `set_loras` does nothing.
 - **serve:** the listing (`serve/loras.py`) writes the DiT's target tables a second time (`TARGETS`, `_BIASED`), lists only the files and forms the model applies, and puts the others in `skipped` with their reasons. `TARGETS` against the C++ `build_lora_targets` is checked name for name on the real Qwen (264 to 264). A request's `lora` field and a prompt's tags resolve their names here; a tag's unknown name is taken out and warned of. A file the engine refuses when binding (rsLoRA, MageTrail's low-rank modulation, a text encoder's weight and the like) fails before an image is made, with the key and the reason. The listing's entries carry `steps` too (the metadata's `ss_steps`, the steps up to the save). Training from the browser (`serve/lora_train.py`, the chat's `train_lora`) is in [LORA_TRAIN](LORA_TRAIN.md#training-from-the-browser).
 - **How it was checked:** on a small synthetic model, one step with a LoRA applied against one step of the same model with ΔW baked in gives a cosine of 0.9999 or more (Qwen-Image-2.1 0.9999999, MOSS-Image 0.9999709, Mage-Flow 0.9999955; in 8 bits 0.9999076 or more; the small configuration without XMX comes lower from the delta's FP16 rounding, and is checked by the bytes and the budget). Each form's formula matches the form's weight, built in torch from the file's tensors and applied to the base weight, within rel 2.3e-6 at a strength of 1 (OFT and `set_weight` interpolate once, so between 0 and 1 they differ from scaling the built weight's change). On the real Mage-Flow's two DiTs, each form's random adapter changes the image at a strength of 1, lies between at 0.5, and gives the bytes of no adapter at 0. There are also the bytes of an image with no adapter, the engine's end to end, the API and the web page's tests.
 - **Limits:** text encoder LoRAs are not applied. An OFT on Qwen-Image-2.1's `modulation.1` is refused (the DiT writes that weight `C` rows at a time, and a turn turns a part's rows whole).
@@ -2259,10 +2259,10 @@ Choosing a model, where it runs and the APIs' fields: [TRANSLATE.md](TRANSLATE.m
 ## Experimental speed projection (EXPERIMENTAL, off by default)
 
 **This is an experiment, not a finished feature.**
-It ships with XeStrata but stays off unless you turn it on.
+It ships with Icarus but stays off unless you turn it on.
 
 A 480 KB control vector for Qwen3.8-Flash-Next (`third_party/nonfree/experimental-speed-projection/`, see its README).
-It is under the Qwen Community License, so it is kept apart from the rest, and XeStrata runs without it.
+It is under the Qwen Community License, so it is kept apart from the rest, and Icarus runs without it.
 After each of layers 4–44 the engine removes one direction from every hyper-connection stream of the residual:
 `h -= (h . v) v`, one unit vector `v` per layer, exactly as llama.cpp does with the package's `--cvec-mode project` patches.
 
@@ -2282,7 +2282,7 @@ Only for the original Qwen3.8-Flash-Next (the Coder and Unsloth's files included
 It writes these engine flags (llama.cpp's) into `xestrata-<model>.json`:
 
 ```text
---control-vector-scaled <XeStrata>/third_party/nonfree/experimental-speed-projection/Qwen3.8-Flash-Next-experimental-speed-projection.gguf:1.0
+--control-vector-scaled <Icarus>/third_party/nonfree/experimental-speed-projection/Qwen3.8-Flash-Next-experimental-speed-projection.gguf:1.0
 --control-vector-layer-range 4 44 --cvec-mode project --cvec-dir per-layer
 ```
 
@@ -2318,7 +2318,7 @@ On the B70, `cvec_parity` checks the control-vector kernel ([XE.md](XE.md#valida
 | `... rocBLAS ... has no code for gfx...`, `... has no code for gfx...` | The distribution's rocBLAS (in a package, its engine) has no code for that GPU. On Ubuntu 26.04, it may run on Fedora 44 or 45 ([README](../README.md#amd-gpus)). |
 | `building for the AMD GPU needs ROCm's ...` | ROCm's packages that build the AMD GPU's code are missing. Install the ones named and run setup again (see also `./setup.sh --packages`). |
 | `... has no HIP target (AMD GPUs)` | intel/llvm was built before ROCm was installed. Let setup build it again when it asks, or run `python3 tools/intel_llvm_build.py --rebuild`. |
-| `no progress for 60 s ... reading the prompt` on Linux, and the stall report says `threads in uninterruptible sleep (state D): 16 ...` (in `blk_io_schedule` and the like: waits for the drive) | The engine waits for the drive, not a deadlock: the n-gram table is read at random (`--ple-io direct`), which a rotational disk cannot keep up with (upstream #605). The engine warns at start when the table is on one; `--ple-io ram` (it needs RAM for the table; `./setup.sh --ple-io ram`, in the packages `xestrata --ple-io ram`, remembers it) or the model on an SSD fixes it. Setup adds `--ple-io ram` itself on a rotational disk when the RAM holds the table (on Linux on an SSD too, when the RAM holds the model, the table and 16 GB more). |
+| `no progress for 60 s ... reading the prompt` on Linux, and the stall report says `threads in uninterruptible sleep (state D): 16 ...` (in `blk_io_schedule` and the like: waits for the drive) | The engine waits for the drive, not a deadlock: the n-gram table is read at random (`--ple-io direct`), which a rotational disk cannot keep up with (upstream #605). The engine warns at start when the table is on one; `--ple-io ram` (it needs RAM for the table; `./setup.sh --ple-io ram`, in the packages `icarus --ple-io ram`, remembers it) or the model on an SSD fixes it. Setup adds `--ple-io ram` itself on a rotational disk when the RAM holds the table (on Linux on an SSD too, when the RAM holds the model, the table and 16 GB more). |
 | `the SYCL runtime of ... lists no GPU` | The GPU's Level Zero driver (`libze-intel-gpu1`, Intel's compute-runtime) is missing or too old for it; install a newer one ([BUILD.md](BUILD.md#packages)). |
 | `... gives this GPU no XMX` | The compiler gives the GPU no XMX; choose from setup's options. It runs without XMX, with prefill taking about 1.6 times as long ([BUILD.md](BUILD.md#the-sycl-compiler)). |
 | `no SYCL compiler for the engine` | There is no SYCL compiler: install the distribution's DPC++, or pass `--intel-llvm-build`. |
@@ -2329,7 +2329,7 @@ On the B70, `cvec_parity` checks the control-vector kernel ([XE.md](XE.md#valida
 | setup says `the IOMMU translates the GPU's memory accesses` | The IOMMU translates the GPU's memory accesses. Each start shows tens of GB of RAM to the GPU, and the kernel then allocates an I/O address for every page: a start soon after the engine stopped can copy to the GPU tens of times slower (`pre-filled ... MB/s` in the start log). Starting Linux with `iommu=pt` avoids it (the PC's own devices reach memory directly; devices passed to a virtual machine keep the IOMMU). Run the commands setup shows and restart the PC. |
 | setup says `memory compaction may move the expert arena under the Intel GPU` | Memory compaction can move pages of the expert arena registered with the Intel GPU, and each time the GPU's driver maps the whole arena again. With the IOMMU translating, the GPU's copies can stall or fail with a copy-engine error (`Engine memory CAT error`, #42). The engine locks the arena in RAM, so with `vm.compact_unevictable_allowed` at 0 compaction leaves it alone. Run the commands setup shows (no restart needed). The memlock limit has to allow the arena too. |
 | Python or the build tools could not be installed | Install what it names, then run it again. Everything already done is kept and skipped. |
-| `port 8095 is already in use` | XeStrata is already running (look for its window), or another program uses the port: `./setup.sh --port 8081`. |
+| `port 8095 is already in use` | Icarus is already running (look for its window), or another program uses the port: `./setup.sh --port 8081`. |
 | The first start takes minutes | It is reading 23–50 GB into RAM; the second start is faster while the files are in the OS cache. |
 | The PC freezes for a few minutes at the start | Normal, most of all the first time (the server window says when it happens): the engine loads the experts into RAM, registers part of it for the GPU and sizes the expert cache. Wait; don't close the window. Still frozen after 10 minutes: restart the PC, close other programs, try again, or pick a smaller size. |
 | The start takes many minutes while the kernel is busy compacting memory (`kcompactd`) | With transparent huge pages on `madvise`, the engine asks for `MADV_HUGEPAGE` on its arena, and on fragmented RAM every fault can then compact memory (upstream #771). `XESTRATA_NO_ARENA_THP=1` stops the request (with THP on `always` the engine does not make it at all). |
@@ -2348,7 +2348,7 @@ On the B70, `cvec_parity` checks the control-vector kernel ([XE.md](XE.md#valida
 | The engine stopped in the middle of a request (a toast in the web app, "Engine stopped" in the Monitor's state) | An exception such as a kernel launch the GPU runtime refused (device memory or resources short) or a GPU that stopped answering. The engine writes one line with what it was doing (the stage and the prompt chunk), the SYCL and Unified Runtime error codes, the VRAM free and whether the GPU still answers (Level Zero's `zeDeviceGetStatus`), ends, and the next request starts it again (issue #10). On Level Zero `level_zero backend failed with error: 40` stands for device memory and for resources alike. If the GPU is "lost", please open an issue with the xe lines and the PCIe AER lines of `sudo dmesg`. |
 | `the engine said nothing for ... s during the request` | The engine and the server lost step (the engine waits for its next command, the server for the request's end; GPU at 0%, nothing in the log; upstream #481). The server ends the engine after 300 s without a line from it during a request, the request ends with an error and the next request starts the engine again. `"engine_silence_s": 600` in `xestrata-<model>.json` sets the time (0 = wait forever, as before). |
 | `the engine said nothing for ... s and used no CPU or disk in that time (frozen ...)` | A quicker version of the check above (upstream #1317): an engine that prints nothing and uses no CPU or disk for 90 s is taken as stuck, ended, and started again by the next request. One whose GPU is busy (10% or more) or that is silent but working is not ended, only reported once. `XESTRATA_ENGINE_STALL_S` sets the time (0 = off). While a prompt layer reads the file tier again (low RAM), the engine's own watchdog also waits up to 10 times as long (`XESTRATA_WATCHDOG_IO_S`, upstream #1407). |
-| Anything else | Follow the `log` field in the model configuration actually in use. Usually it is in `~/.local/state/xestrata` (for a source installation set up by an earlier setup, possibly in the XeStrata folder). |
+| Anything else | Follow the `log` field in the model configuration actually in use. Usually it is in `~/.local/state/xestrata` (for a source installation set up by an earlier setup, possibly in the Icarus folder). |
 
 The [recovery and diagnosis instructions](DIAGNOSE.md) are for LLM agents that can use your terminal.
 They distinguish source and deb/rpm installations and ask for the cause and evidence whether the agent fixes the problem or gets stuck.
@@ -2390,7 +2390,7 @@ XeStrata's own code is under the [LGPL-3.0-or-later](../COPYING.LESSER), and XeS
 The code from Strata, from ggml / llama.cpp and from Project Maya (all MIT) stays under MIT within it; their copyright and permission notices are in [NOTICE](../NOTICE).
 The exceptions stay under their own licenses: the patches to intel/llvm and oneDNN, the changes to oneMath, the copies in `third_party/main/` (`ggml-common.h`, `ggml-common-tq.h`, `quantscope.py`, `stb_image.h`, Outfit, KaTeX) and the patch to AOTriton, and `third_party/nonfree/` (below and [third_party/main/README.md](../third_party/main/README.md)).
 The model files are not part of it; their licenses apply to them (below).
-The web app's About > Model terms shows the full terms of the models it runs now (setup fetches them with the models), and About > Licenses those of XeStrata and of the parts its build carries or is built with (the API: `GET /v1/licenses/models` and `GET /v1/licenses/software`).
+The web app's About > Model terms shows the full terms of the models it runs now (setup fetches them with the models), and About > Licenses those of Icarus and of the parts its build carries or is built with (the API: `GET /v1/licenses/models` and `GET /v1/licenses/software`).
 
 - **The original software**: [Strata](https://github.com/Niko1221/Strata) by Niko1221 and the Strata contributors.
 - **Models**: [Qwen/Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) by the Qwen team;
@@ -2411,10 +2411,10 @@ The web app's About > Model terms shows the full terms of the models it runs now
   the CPU backend linked for the i-quant experts,
   and `gguf-py` used by the tools. See `third_party/main/ggml/LICENSE`.
 - **[oneMath](https://github.com/uxlfoundation/oneMath)** (Apache-2.0): the layer that hands the dense matrix products to oneMKL (Intel) and cuBLAS (NVIDIA) in the contrib-llvm mode, and to rocBLAS and hipBLASLt (AMD) in the free and contrib-llvm modes.
-  It is not in the repository: CMake fetches XeStrata's fork ([MistVVK/oneMath](https://github.com/MistVVK/oneMath), oneMath with XeStrata's changes: cuBLAS's BF16 product, hipBLASLt in the rocBLAS backend), under oneMath's license. See `third_party/main/oneMath/LICENSE`.
+  It is not in the repository: CMake fetches Icarus's fork ([MistVVK/oneMath](https://github.com/MistVVK/oneMath), oneMath with Icarus's changes: cuBLAS's BF16 product, hipBLASLt in the rocBLAS backend), under oneMath's license. See `third_party/main/oneMath/LICENSE`.
 - **[intel/llvm](https://github.com/intel/llvm)**'s DPC++ (Apache-2.0 WITH LLVM-exception): the free and contrib-llvm modes' compiler and SYCL runtime.
   It is not in the repository: `tools/intel_llvm_build.py` fetches the release and builds it,
-  with XeStrata's fixes from `third_party/main/intel-llvm/patches/`, under intel/llvm's license. See `third_party/main/intel-llvm/LICENSE.TXT`.
+  with Icarus's fixes from `third_party/main/intel-llvm/patches/`, under intel/llvm's license. See `third_party/main/intel-llvm/LICENSE.TXT`.
 - **The image engine's parts**: for the attention, [oneDNN](https://github.com/uxlfoundation/oneDNN) (Apache-2.0, Intel GPUs), [AOTriton](https://github.com/ROCm/aotriton) (MIT, AMD GPUs; its kernels can carry parts of aiter (MIT), FlyDSL (Apache-2.0) and Triton (MIT)) and [cuDNN Frontend](https://github.com/NVIDIA/cudnn-frontend) (Apache-2.0, parts MIT, NVIDIA GPUs in the contrib-llvm mode); for the int8 products on NVIDIA GPUs in the contrib-llvm mode, [CUTLASS](https://github.com/NVIDIA/cutlass) (BSD-3-Clause), on AMD GPUs [comfy-kitchen](https://github.com/Comfy-Org/comfy-kitchen) (Apache-2.0); for reading reference images, [stb_image](https://github.com/nothings/stb) (MIT or the Unlicense). On Windows AOTriton links [XZ Utils](https://tukaani.org/xz/)' liblzma (0BSD).
 - **[quantscope](https://github.com/1872183316/quantscope)** (MIT or Apache-2.0): what `setup.py --inspect` reads a GGUF's contents with.
 - **[Project Maya](https://github.com/mw00/project-maya)** (MIT, by Peasant Smith and the Project Maya contributors): the server's loop guard (`serve/loop_guard.py`) is transcribed from it.
@@ -2499,5 +2499,5 @@ The web app's About > Model terms shows the full terms of the models it runs now
   without it the app uses the system font). The chat draws math with [KaTeX](https://katex.org/) 0.19.1 (MIT, see
   `third_party/main/katex/LICENSE`). Its Monitor tab started from @code-martin's dashboard idea (PR #22).
   The chat page's wide-window layout, svg/html preview, math, Load/Unload, saved chats, edit and rewind came from upstream's PRs #3176 (@mnott), #1628 (@thoives), #2972 and #2974 (@CC-David-CC), #3550 (@sakuumomo), #1787 (@Scotty-Hudson) and #2615 (@uppet), and the rewind choice and sending while answering from issues #3823 and #4004 (@xvcezrqpbxtpzblrt).
-- **`third_party/nonfree/`**: Qwen Community License 1.0, not free; XeStrata runs without it.
+- **`third_party/nonfree/`**: Qwen Community License 1.0, not free; Icarus runs without it.
   It holds the experimental speed projection's vector, made from the model's activations, and the original model's chat template (see its README).

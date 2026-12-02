@@ -70,8 +70,8 @@ class Answer(unittest.TestCase):
         self.assertEqual(M.answer_md5(b"output  : 40 3172 1151 539"), want)   # the last line, unterminated
 
     def test_no_answer(self):
-        self.assertEqual(M.answer_lines(b"xestrata: no GPU\n"), [])
-        self.assertIsNone(M.answer_md5(b"xestrata: no GPU\n"))
+        self.assertEqual(M.answer_lines(b"icarus: no GPU\n"), [])
+        self.assertIsNone(M.answer_md5(b"icarus: no GPU\n"))
         self.assertIsNone(M.answer_tokens(b""))
 
     def test_the_prompt_line_is_not_the_answer(self):

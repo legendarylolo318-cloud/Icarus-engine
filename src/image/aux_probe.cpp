@@ -317,7 +317,7 @@ int main(int argc, char** argv) {
                              "<x,y,...>...\n", argv[0]);
         return 2;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata-image-aux-probe: %s\n", e.what());
+        std::fprintf(stderr, "icarus-image-aux-probe: %s\n", e.what());
         return 1;
     }
 }

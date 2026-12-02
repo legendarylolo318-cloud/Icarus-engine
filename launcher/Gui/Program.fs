@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-/// The window (xestrata.exe on Windows, xestrata-gui on Linux), after the check that the program's files are there and,
+/// The window (icarus.exe on Windows, icarus-gui on Linux), after the check that the program's files are there and,
 /// on Windows, the VC++ runtime is installed: said in a message box of Windows' own (the window's library may need what
 /// is missing), on Linux on the terminal, where there is also no window without a screen.
 module Xestrata.Launcher.Program
@@ -17,13 +17,13 @@ extern int MessageBoxW(nativeint hWnd, string text, string caption, uint32 kind)
 
 /// A message that stops the launcher: Windows' message box, or the terminal on Linux.
 let private tell (text: string) =
-    if Platform.isWindows then MessageBoxW(0n, text, "XeStrata", 0x10u) |> ignore   // MB_ICONERROR
+    if Platform.isWindows then MessageBoxW(0n, text, "Icarus", 0x10u) |> ignore   // MB_ICONERROR
     else eprintfn "%s" text
 
 /// Linux: an error of the window's own thread in a small window of Avalonia's, the launcher ended when it is closed
 /// (Windows has its message box for that).
 let private errorWindow (text: string) =
-    let w = Avalonia.Controls.Window(Title = "XeStrata", Width = 560.0, SizeToContent = Avalonia.Controls.SizeToContent.Height)
+    let w = Avalonia.Controls.Window(Title = "Icarus", Width = 560.0, SizeToContent = Avalonia.Controls.SizeToContent.Height)
     let ok = Views.accentButton "OK" (fun () -> w.Close())
     w.Content <- Views.stack 14.0 [ Views.coloured Views.failBrush text; Views.actions [ ok ] ]
     (w.Content :?> Avalonia.Controls.Control).Margin <- Thickness 16.0
@@ -48,7 +48,7 @@ let private logError (where: string) (e: obj) (stops: bool) : string =
             told <- e
             let what = match e with :? exn as x -> sprintf "%s: %s" (x.GetType().Name) x.Message | o -> string o
             let text =
-                I18n.trf "error.stopped" "XeStrata's window stopped on an error:\n{what}" [ "what", box what ] + "\n\n"
+                I18n.trf "error.stopped" "Icarus's window stopped on an error:\n{what}" [ "what", box what ] + "\n\n"
                 + (if written then I18n.trf "error.log" "The details are in {path}" [ "path", box path ]
                    else I18n.trf "error.noLog" "The details could not be written to {path}" [ "path", box path ])
             tell text
@@ -95,7 +95,7 @@ let main argv =
     | None when Platform.noScreen Platform.isWindows Environment.GetEnvironmentVariable ->
         // checked before Avalonia starts, which would fail on it
         tell (
-            I18n.tr "screen.none" "There is no screen to open XeStrata's window on (no X or Wayland display: an ssh session, a server).\nOpen it at a desk with a screen, or use the terminal's xestrata --setup and the browser's http://<this PC>:<port>/ - they do everything the window does."
+            I18n.tr "screen.none" "There is no screen to open Icarus's window on (no X or Wayland display: an ssh session, a server).\nOpen it at a desk with a screen, or use the terminal's icarus --setup and the browser's http://<this PC>:<port>/ - they do everything the window does."
         )
         1
     | None ->

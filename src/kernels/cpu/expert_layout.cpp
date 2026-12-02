@@ -328,7 +328,7 @@ void cpu_require_expert_support() {
     const CpuFeatures f = cpu_features();
     if (f.usable()) return;
     std::fprintf(stderr,
-                 "xestrata: this CPU cannot run the expert kernel: %s.\n"
+                 "icarus: this CPU cannot run the expert kernel: %s.\n"
                  "        The pack in --pack is the AVX-512 Q2_0 pack (its folder has no native_experts.txt): its CPU kernel needs\n"
                  "        AVX512-VNNI and AVX512-VBMI (Intel Ice Lake / AMD Zen 4 or newer).\n"
                  "        An i-quant (IQ3_XXS, IQ3_S, ...) or Unsloth pack has native_experts.txt in its folder and runs on an\n"

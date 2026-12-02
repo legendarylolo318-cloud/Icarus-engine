@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Niko1221 and the Strata contributors
 // SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 // SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
-// src/inkling2/ink_main.cpp - Inkling-2-Mini's engine entry inside xestrata-engine (upstream's strata-inkling front
+// src/inkling2/ink_main.cpp - Inkling-2-Mini's engine entry inside icarus-engine (upstream's strata-inkling front
 // end, v0.2.19, without its own binary): a .strata v1.1 model given with --native runs here, on the GPU XeStrata
 // selected.  The options are the engine's own names (--native, --serve, --max-context, --slots, --tokens, --max-new,
 // --temperature, --seed, --dump-logits, --draft, --vision, --vram-reserve-mib); the ones only Inkling has follow.
@@ -30,7 +30,7 @@ namespace {
 
 using namespace ink2;
 
-const char* kWho = "xestrata (inkling2_loop)";
+const char* kWho = "icarus (inkling2_loop)";
 
 bool is_strata_file(const std::string& path) {
     std::FILE* f = std::fopen(path.c_str(), "rb");

@@ -166,11 +166,11 @@ Backend backend(const sycl::device& dev) {
     if (b.ready.valid()) {
         b.ready = {};
         if (!t.why.empty()) {
-            platform::downgrade("gemm.onemath", "oneMath: " + t.why + "; the prompt's matrix products take XeStrata's own "
+            platform::downgrade("gemm.onemath", "oneMath: " + t.why + "; the prompt's matrix products take Icarus's own "
                                                 "kernels");
             b.blas = false;
         } else if (!t.bf16 && b.bf16) {
-            platform::downgrade("gemm.onemath_bf16", "oneMath has no BF16 product on this GPU: those take XeStrata's "
+            platform::downgrade("gemm.onemath_bf16", "oneMath has no BF16 product on this GPU: those take Icarus's "
                                                      "own kernels");
             b.bf16 = false;
         }
@@ -200,7 +200,7 @@ bool blas(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, 
         return true;
     } catch (const oneapi::math::exception& e) {
         platform::downgrade("gemm.onemath", std::string("oneMath: ") + e.what() + "; the prompt's matrix products take "
-                                            "XeStrata's own kernels");
+                                            "Icarus's own kernels");
         std::lock_guard<std::mutex> lock(g_mutex);
         g_backends[q.get_device()].blas = false;
         return false;
@@ -255,7 +255,7 @@ bool own_first(void* stream, Own k, int64_t T, int64_t N, int64_t K, bool measur
         own_s = measured.seconds[0];
         lib_s = measured.seconds[1];
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata: measuring a dense product: %s\n", e.what());
+        std::fprintf(stderr, "icarus: measuring a dense product: %s\n", e.what());
         own_s = lib_s = 0;
     }
     // the own kernels only where they are 5% faster or more: a near tie stays with the library, so that the noise of a
@@ -269,7 +269,7 @@ bool own_first(void* stream, Own k, int64_t T, int64_t N, int64_t K, bool measur
                                                                   : "oneMKL";
         const double flop = 2.0 * (double) T * (double) N * (double) K;
         static const char* const kName[3] = {"FP16", "BF16", "FP16 (W as it is)"};
-        std::fprintf(stderr, "xestrata: dense %s products, measured a shape at a time (%lld x %lld x %lld: XeStrata's "
+        std::fprintf(stderr, "icarus: dense %s products, measured a shape at a time (%lld x %lld x %lld: Icarus's "
                      "own kernels %.1f TFLOPS, %s %.1f)\n", kName[(int) k], (long long) T, (long long) N,
                      (long long) K, flop / own_s / 1e12, name, flop / lib_s / 1e12);
     }
@@ -392,7 +392,7 @@ bool dense_f32(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_
                                      Y, ldy);
         return true;
     } catch (const oneapi::math::exception& e) {
-        std::fprintf(stderr, "xestrata: oneMath (XESTRATA_DENSE_F32): %s; the FP16 products instead\n", e.what());
+        std::fprintf(stderr, "icarus: oneMath (XESTRATA_DENSE_F32): %s; the FP16 products instead\n", e.what());
         return false;
     }
 }
@@ -465,7 +465,7 @@ const char* Gemm::path() {
     // for the device's SYCL backend uses, or XeStrata's own kernels in the form they take; the own kernels also run
     // the products oneMath does not (the experts' grouped ones), so that form is said beside oneMath
     static thread_local std::string text;
-    const std::string own = std::string("XeStrata's own kernels (") + strata::kernels::gemm_path(XmxType::f16) + ")";
+    const std::string own = std::string("Icarus's own kernels (") + strata::kernels::gemm_path(XmxType::f16) + ")";
     text = own;
 #if STRATA_ONEMATH
     const sycl::device dev = core::Runtime::get().device();
@@ -689,7 +689,7 @@ bool Gemm::f16_batch_ex(bool x_t, bool w_nk, const uint16_t* X, const uint16_t* 
             training_gemm(kind, "oneMath", T, N, K, batch);
             return true;
         } catch (const oneapi::math::exception& e) {
-            std::fprintf(stderr, "xestrata: oneMath (a batch of transposed FP16 products): %s\n", e.what());
+            std::fprintf(stderr, "icarus: oneMath (a batch of transposed FP16 products): %s\n", e.what());
         }
     }
 #else
@@ -848,12 +848,12 @@ bool w8_fused(void* stream) {
         kept.of = measured.pick == 0 ? 1 : 0;
     } catch (const std::exception& e) {
         // as before: the fused kernel (a product it does not take goes to the library at the call)
-        std::fprintf(stderr, "xestrata: timing the int8 products: %s\n", e.what());
+        std::fprintf(stderr, "icarus: timing the int8 products: %s\n", e.what());
         kept.of = 1;
     }
     strata::gpu::stream_sync(stream);
     for (void* p : held) strata::gpu::free(p);
-    std::fprintf(stderr, "xestrata: int8 products through %s (an image DiT's three at 4096 rows: the fused kernel %.2f ms, "
+    std::fprintf(stderr, "icarus: int8 products through %s (an image DiT's three at 4096 rows: the fused kernel %.2f ms, "
                          "the library %.2f)\n", kept.of == 1 ? "the fused kernel" : "the library",
                  fused > 0 ? 1e3 * fused : -1.0, lib > 0 ? 1e3 * lib : -1.0);
     return kept.of == 1;
@@ -964,7 +964,7 @@ bool Gemm::llm_w8a8(void* stream, bool dense) {
         int64_t rows = T;
         while (rows >= kMinRows && probe * (double) rows / (double) kProbe > kPass) rows /= 2;
         if (rows < kMinRows) {
-            std::fprintf(stderr, "xestrata: the LLMs' dense prompt products not timed: a pass of %lld rows would take "
+            std::fprintf(stderr, "icarus: the LLMs' dense prompt products not timed: a pass of %lld rows would take "
                                  "%.0f ms here (%.1f ms at %lld)\n", (long long) kMinRows,
                          1e3 * probe * (double) kMinRows / (double) kProbe, 1e3 * probe, (long long) kProbe);
             kept.of = 0;
@@ -979,12 +979,12 @@ bool Gemm::llm_w8a8(void* stream, bool dense) {
         }
     } catch (const std::exception& e) {
         // native: the form the products took before (a GPU whose memory the timing's buffers do not fit)
-        std::fprintf(stderr, "xestrata: timing the LLMs' dense products: %s\n", e.what());
+        std::fprintf(stderr, "icarus: timing the LLMs' dense products: %s\n", e.what());
         kept.of = 0;
     }
     strata::gpu::stream_sync(stream);
     for (void* p : held) strata::gpu::free(p);
-    std::fprintf(stderr, "xestrata: the LLMs' dense prompt products through %s (three shapes at %lld rows: native "
+    std::fprintf(stderr, "icarus: the LLMs' dense prompt products through %s (three shapes at %lld rows: native "
                          "%.2f ms, W8A8 %.2f)\n", kept.of == 1 ? "W8A8" : "native", (long long) timed_rows,
                  nat > 0 ? 1e3 * nat : -1.0, w8 > 0 ? 1e3 * w8 : -1.0);
     return kept.of == 1;

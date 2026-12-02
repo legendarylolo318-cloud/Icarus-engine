@@ -103,7 +103,7 @@ struct SharedOptionFields {
     std::string* pool_cores = nullptr;
     std::string* shared_expert_arena = nullptr;
     std::string* expert_cache_remote_placement = nullptr;
-    std::string* net_experts = nullptr;   ///< --net-experts HOST:PORT: a worker (xestrata-net-worker) on another machine
+    std::string* net_experts = nullptr;   ///< --net-experts HOST:PORT: a worker (icarus-net-worker) on another machine
     bool* net_experts_insecure = nullptr;   ///< --net-experts-insecure: the link without encryption and pairing (default: on)
     bool* net_experts_fp32 = nullptr;     ///< --net-experts-fp32: the rows on the wire as FP32 (default FP16)
     int* expert_cache = nullptr;         ///< auto -> -1
@@ -204,7 +204,7 @@ int parse_shared_option(const std::string& a, Next&& next, const SharedOptionFie
         const double v = std::strtod(next(a.c_str()), nullptr);
         *f.adapt_decay = std::isfinite(v) && v >= 0.0 && v <= 1.0 ? (float) v : 0.7f;
         if (*f.adapt_decay != (float) v)
-            std::fprintf(stderr, "xestrata: --adapt-decay %g is not between 0 and 1; using 0.7 (counts above 1 grow without "
+            std::fprintf(stderr, "icarus: --adapt-decay %g is not between 0 and 1; using 0.7 (counts above 1 grow without "
                                  "end and the swap gains turn NaN)\n", v);
         return 1;
     }

@@ -5,7 +5,7 @@ names the skill and says when to read it (`name`, `description`), its body the s
 
 Two kinds, read the same way:
 
-- XeStrata's own (serve/skills/): the image tools' rules that always go with them (`image-tools`), the prompt styles,
+- Icarus's own (serve/skills/): the image tools' rules that always go with them (`image-tools`), the prompt styles,
   the image models' and the tools' skills.  Their `metadata` says what each is for (`kind`: always, style, model, tool;
   `for`: the family or model, or the tool, it goes with).  They can be switched off, not changed or deleted.
 - The user's (the data folder's skills/, or the config's "skills_dir"): added, changed, deleted and switched on or off
@@ -17,7 +17,7 @@ part of the description (their rules, what this setup can do, which skills go wi
 tools' (serve/images.py ImageTools.skill_part); load_skill joins it to the user's skills, so there is one list and one
 way to read a skill.
 
-A user's skill comes from outside XeStrata: its body reaches the model marked as the user's, as a tool's result does.
+A user's skill comes from outside Icarus: its body reaches the model marked as the user's, as a tool's result does.
 """
 from __future__ import annotations
 
@@ -145,7 +145,7 @@ def default_dir() -> Path:
 
 
 class Skills:
-    """XeStrata's skills and the user's: read from their folders when they change (each SKILL.md's time), the user's
+    """Icarus's skills and the user's: read from their folders when they change (each SKILL.md's time), the user's
     added, changed, deleted and switched on or off here."""
 
     def __init__(self, user_dir: Path | str | None, builtin_dir: Path = BUILTIN):
@@ -178,7 +178,7 @@ class Skills:
         return out
 
     def all(self) -> list[Skill]:
-        """Every skill that reads, XeStrata's first; a user's with a built-in skill's name is left out."""
+        """Every skill that reads, Icarus's first; a user's with a built-in skill's name is left out."""
         with self.lock:
             own = [s for s, _, _ in self._scan(self.builtin_dir, True) if s is not None]
             names = {s.name for s in own}
@@ -235,7 +235,7 @@ class Skills:
         return s.body if s is not None and s.builtin and self.on(name) else ""
 
     def listing(self) -> dict:
-        """GET /skills: every skill, whether it is on and whether it is XeStrata's, and the user's that do not read."""
+        """GET /skills: every skill, whether it is on and whether it is Icarus's, and the user's that do not read."""
         off = self.off()
         return {"dir": str(self.user_dir) if self.user_dir else None,
                 "skills": [{"name": s.name, "description": s.description, "builtin": s.builtin,
@@ -266,7 +266,7 @@ class Skills:
         with self.lock:
             builtin = {s.name for s, _, _ in self._scan(self.builtin_dir, True) if s is not None}
             if name in builtin:
-                raise SkillError(f"{name}: one of XeStrata's skills has that name; give yours another")
+                raise SkillError(f"{name}: one of Icarus's skills has that name; give yours another")
             if old is not None and old != name and not (root / old / "SKILL.md").is_file():
                 raise SkillError(f"{old}: not one of the skills added here")
             if (old is None or old != name) and (root / name).exists():
@@ -287,7 +287,7 @@ class Skills:
     def delete(self, name: str) -> None:
         s = self.get(name)
         if s is None or s.builtin or self.user_dir is None:
-            raise SkillError(f"{name}: not one of the skills added here (XeStrata's can be switched off only)")
+            raise SkillError(f"{name}: not one of the skills added here (Icarus's can be switched off only)")
         d = self.user_dir / name
         with self.lock:
             for f in sorted(d.rglob("*"), reverse=True):
@@ -332,8 +332,8 @@ class Skills:
 
 
 def wrap_user(s: Skill) -> str:
-    """A user's skill as load_skill returns it: marked as the user's, not XeStrata's."""
-    return (f"<skill name=\"{s.name}\" source=\"added by this server's user, not XeStrata\">\n{s.body}\n</skill>")
+    """A user's skill as load_skill returns it: marked as the user's, not Icarus's."""
+    return (f"<skill name=\"{s.name}\" source=\"added by this server's user, not Icarus\">\n{s.body}\n</skill>")
 
 
 # ---------------------------------------------------------------------------------- skills for an external caller

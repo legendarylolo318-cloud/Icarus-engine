@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """tools/lint/upstream_name.py [FILE...] - finds upstream's name where a user reads XeStrata's.
 
-XeStrata's messages, logs, environment variables, programs, API fields and documents say xestrata (XESTRATA_*);
+Icarus's messages, logs, environment variables, programs, API fields and documents say xestrata (XESTRATA_*);
 strata alone is upstream's name, and an upstream sync brings it back.  This lint reads the string literals of the
 C++, Python and F# files, the shell scripts' code (not their comments), the documents (Markdown) and the web app
 (JavaScript, HTML, the locales), and reports a `strata` that is not part of `xestrata`, outside the uses ALLOWED

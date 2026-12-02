@@ -51,12 +51,12 @@ namespace gpu = strata::gpu;
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: xestrata-image-qi-train train --dit <gguf> --data <items> --out <prefix> [--rank N] "
+                 "usage: icarus-image-qi-train train --dit <gguf> --data <items> --out <prefix> [--rank N] "
                  "[--steps N] [--lr F] [--seed N] [--draw balanced|content|style] [--save-every N] "
                  "[--caption-dropout F] [--base bf16|int8] [--train-blocks LIST] [--only-if-contains PARTS] "
                  "[--ignore-if-contains PARTS] [--kind character|style|other] [--trigger PHRASE] [--vram-budget MIB] "
                  "[--vram-control FILE] [--state FILE] [--resume FILE]\n"
-                 "       xestrata-image-qi-train check --dit <gguf> --dir <dir> [--blocks N] [--base bf16|int8]\n");
+                 "       icarus-image-qi-train check --dit <gguf> --dir <dir> [--blocks N] [--base bf16|int8]\n");
 }
 
 std::map<std::string, std::string> flags(int argc, char** argv, int from) {
@@ -298,7 +298,7 @@ int main(int argc, char** argv) {
         usage();
         return 2;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata-image-qi-train: %s\n", e.what());
+        std::fprintf(stderr, "icarus-image-qi-train: %s\n", e.what());
         return 1;
     }
 }

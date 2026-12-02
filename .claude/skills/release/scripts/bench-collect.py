@@ -3,7 +3,7 @@
 """Reads bench.sh's OUT/runs/*.txt and writes OUT/matrix.json (every run) and, per GPU, the prompt and output tables
 (the median of the rounds; a cell no run finished is "-", one bench.sh stopped as too slow "too slow") as Markdown to
 stdout.  An upstream run bench.sh stopped as too slow has "stopped" (prompt or output); one stopped in its output
-takes its prompt rate from the last PP line.  XeStrata's runs' downgrades (the engine's "xestrata: downgrade KEY:"
+takes its prompt rate from the last PP line.  XeStrata's runs' downgrades (the engine's "icarus: downgrade KEY:"
 lines, src/platform/downgrade.cpp: a library the build and the GPU promise that it could not take) are listed per
 GPU after the tables: a release does not go out with one it did not expect.
 

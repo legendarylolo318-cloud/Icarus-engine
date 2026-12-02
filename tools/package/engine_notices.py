@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""tools/package/engine_notices.py - the parts from other projects a build of XeStrata carries or is compiled with,
+"""tools/package/engine_notices.py - the parts from other projects a build of Icarus carries or is compiled with,
 their licenses and texts: one list (ROWS) for the deb and rpm packages, the Windows 7z (windows_bundle.py takes its
 rows from here) and a build from source (the server reads it for About > Licenses).
 
@@ -29,7 +29,7 @@ ROWS: list[dict[str, Any]] = [
     {"name": "ggml and gguf-py (llama.cpp: ggml compiled into the engine, the image engine and the picture reader; "
              "the tools' GGUF reader)", "version": "llama.cpp", "license": "MIT",
      "source": "https://github.com/ggml-org/llama.cpp", "texts": ["llama:LICENSE"]},
-    {"name": "oneMath (XeStrata's fork)", "version": "onemath", "license": "Apache-2.0",
+    {"name": "oneMath (Icarus's fork)", "version": "onemath", "license": "Apache-2.0",
      "source": "https://github.com/MistVVK/oneMath", "texts": ["onemath:LICENSE"],
      "linux_texts": ["src:third_party/main/oneMath/LICENSE"], "part": "onemath",
      "win": ["app/engine/onemath.dll", "app/engine/onemath_blas_mklgpu.dll", "app/engine/onemath_blas_cublas.dll",

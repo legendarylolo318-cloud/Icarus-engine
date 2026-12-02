@@ -222,14 +222,14 @@ let ``a PC without a GPU is told so`` () =
     english ()
     let d = { described.Value with Gpu = Nullable(); Gpus = [||] }
     let w = open' (FakeSetup(d, none))
-    Assert.True(shows w "No GPU here can run XeStrata.")
+    Assert.True(shows w "No GPU here can run Icarus.")
 
 [<AvaloniaFact>]
 let ``a newer release shows the update bar`` () =
     english ()
     let update = { Current = "0.2.8-1"; Latest = "0.2.9-1"; Newer = true; Url = "https://example.org/r"; How = "unpack the new 7z" }
     let w = open' (FakeSetup(described.Value, function [ "--check-update" ] -> [ Updated update ] | _ -> []))
-    waitFor "the update bar" (fun () -> if shows w "XeStrata 0.2.9-1 is out (this is 0.2.8-1)" then Some() else None)
+    waitFor "the update bar" (fun () -> if shows w "Icarus 0.2.9-1 is out (this is 0.2.8-1)" then Some() else None)
     Assert.True(shows w "To update: unpack the new 7z.")
 
 [<AvaloniaFact>]
@@ -239,7 +239,7 @@ let ``setup that cannot describe the PC leaves a page that says why`` () =
     let access = { fake.Access with Collect = fun _ -> Task.FromResult(([ Fail("no Python", "unpack the 7z again") ], 1)) }
     let w = new MainWindow.MainWindow(access)
     w.Show()
-    waitFor "the failure" (fun () -> if shows w "XeStrata could not check this PC" then Some() else None)
+    waitFor "the failure" (fun () -> if shows w "Icarus could not check this PC" then Some() else None)
     Assert.True(shows w "no Python unpack the 7z again")
 
 // ------------------------------------------------------------------------------------------------ the install page
@@ -722,7 +722,7 @@ let ``removing the data runs setup's remove`` () =
     english ()
     let setup = FakeSetup(described.Value, none)
     let w = open' setup
-    click w "Remove XeStrata's data ..."
+    click w "Remove Icarus's data ..."
     Assert.Equal<string list>([ "--remove-data" ], setup.Last.Args)
 
 [<AvaloniaFact>]

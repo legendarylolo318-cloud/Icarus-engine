@@ -181,7 +181,7 @@ std::string thp_request_skipped(uint64_t bytes) {
             std::string why = "transparent huge pages NOT requested: only " + std::to_string(free_huge >> 30) +
                               " GiB of free 2 MiB blocks for a " + std::to_string(bytes >> 30) +
                               " GiB arena, compaction would stall the load (XESTRATA_ARENA_THP=1 requests them anyway)";
-            std::fprintf(stderr, "xestrata: expert arena: %s\n", why.c_str());   // now: the load that follows can be long
+            std::fprintf(stderr, "icarus: expert arena: %s\n", why.c_str());   // now: the load that follows can be long
             return why;
         }
     }

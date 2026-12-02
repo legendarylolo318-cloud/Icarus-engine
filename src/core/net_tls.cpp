@@ -145,7 +145,7 @@ long bio_ctrl(BIO*, int cmd, long, void*) { return cmd == BIO_CTRL_FLUSH ? 1 : 0
 int bio_create(BIO* b) { BIO_set_init(b, 1); return 1; }
 BIO_METHOD* bio_method() {
     static BIO_METHOD* const m = [] {
-        BIO_METHOD* x = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "xestrata socket");
+        BIO_METHOD* x = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "icarus socket");
         if (x != nullptr) {
             BIO_meth_set_write(x, bio_write);
             BIO_meth_set_read(x, bio_read);
@@ -393,8 +393,8 @@ bool Tls::connect(TcpSocket& s, int timeout_ms, std::string& err, bool& refused)
     refused = false;
     if (s.attach(std::make_unique<TlsLayer>(i_->host.get(), s.fd(), false), timeout_ms, err)) return true;
     refused = err != "timed out" && err != "connection closed";
-    if (refused) err = "this machine is not paired with it, or its link is not encrypted, or it runs an older version (pair them: xestrata-net-worker "
-                       "--pair there, xestrata-engine --net-pair HOST:PORT here; " + err + ")";
+    if (refused) err = "this machine is not paired with it, or its link is not encrypted, or it runs an older version (pair them: icarus-net-worker "
+                       "--pair there, icarus-engine --net-pair HOST:PORT here; " + err + ")";
     return false;
 }
 
@@ -504,9 +504,9 @@ bool split_address(const std::string& address, std::string& host, uint16_t& port
 int net_check_main(const std::string& address) {
     std::string host, err;
     uint16_t port = 0;
-    if (!split_address(address, host, port)) { std::fprintf(stderr, "usage: xestrata-engine --net-check HOST:PORT\n"); return 2; }
+    if (!split_address(address, host, port)) { std::fprintf(stderr, "usage: icarus-engine --net-check HOST:PORT\n"); return 2; }
     const auto tls = Tls::open(Tls::default_dir(), err);
-    if (tls == nullptr) { std::fprintf(stderr, "xestrata: %s\n", err.c_str()); return 1; }
+    if (tls == nullptr) { std::fprintf(stderr, "icarus: %s\n", err.c_str()); return 1; }
     platform::TcpSocket s;
     if (!platform::tcp_connect(host, port, s, err, 4000)) { std::printf("no answer: %s\n", err.c_str()); return 4; }
     bool refused = false;
@@ -526,17 +526,17 @@ int net_pair_main(const std::string& address) {
     std::string host;
     uint16_t port = 0;
     if (!split_address(address, host, port)) {
-        std::fprintf(stderr, "usage: xestrata-engine --net-pair HOST:PORT\n");
+        std::fprintf(stderr, "usage: icarus-engine --net-pair HOST:PORT\n");
         return 2;
     }
     std::string err, code, helper;
     const auto tls = Tls::open(Tls::default_dir(), err);
-    if (tls == nullptr) { std::fprintf(stderr, "xestrata: %s\n", err.c_str()); return 1; }
-    std::printf("The code that `xestrata-net-worker --pair` shows on the helper: ");
+    if (tls == nullptr) { std::fprintf(stderr, "icarus: %s\n", err.c_str()); return 1; }
+    std::printf("The code that `icarus-net-worker --pair` shows on the helper: ");
     std::fflush(stdout);
     if (!std::getline(std::cin, code)) return 1;
     if (!tls->pair(host, port, code, helper, err)) {
-        std::fprintf(stderr, "xestrata: not paired: %s\n", err.c_str());
+        std::fprintf(stderr, "icarus: not paired: %s\n", err.c_str());
         return 1;
     }
     std::printf("paired with %s\n", helper.c_str());

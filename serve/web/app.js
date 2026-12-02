@@ -606,7 +606,7 @@ function render(m) {
   // Intel's compiler 2.27 to 2.30: the engine works around a bug of it (INFO igc_workaround); said once a version
   if (eng.igc_workaround && eng.igc_workaround !== "none" && store.get("igc-told", "") !== eng.igc_workaround) {
     store.set("igc-told", eng.igc_workaround);
-    toast("warn", tr("igc.toast", "Intel's compiler slows the decode"), tr("igc.toastText", "IGC {version} has a bug XeStrata works around; the decode of short prompts is up to 10% slower. For full speed, use Fedora 44 or 45 (their IGC is 2.32 or later), or install with Podman (Fedora 45 inside).", {version: eng.igc_workaround}), 12000,
+    toast("warn", tr("igc.toast", "Intel's compiler slows the decode"), tr("igc.toastText", "IGC {version} has a bug Icarus works around; the decode of short prompts is up to 10% slower. For full speed, use Fedora 44 or 45 (their IGC is 2.32 or later), or install with Podman (Fedora 45 inside).", {version: eng.igc_workaround}), 12000,
           {label: tr("show", "Show"), run: () => showTab("about")});
   }
   // a kernel whose xe driver lacks the fix of CVE-2026-68264 (serve/kernel_check.py); said once a release
@@ -619,7 +619,7 @@ function render(m) {
   // said once a release
   if (eng.svm_workaround && eng.svm_workaround !== "none" && store.get("svm-told", "") !== eng.svm_workaround) {
     store.set("svm-told", eng.svm_workaround);
-    toast("warn", tr("svm.toast", "The xe driver's SVM is broken on this Linux kernel"), tr("svm.toastText", "Linux {version} has the xe driver's drm/pagemap bug (Ubuntu's 7.0.0 from ABI 40 on): a page its SVM moves can oops the kernel or leak memory silently. XeStrata works around nothing; use Fedora 44 or 45, or a kernel without the error (Ubuntu's 7.0.0-38 or earlier, or the build with the fix).", {version: eng.svm_workaround}), 15000,
+    toast("warn", tr("svm.toast", "The xe driver's SVM is broken on this Linux kernel"), tr("svm.toastText", "Linux {version} has the xe driver's drm/pagemap bug (Ubuntu's 7.0.0 from ABI 40 on): a page its SVM moves can oops the kernel or leak memory silently. Icarus works around nothing; use Fedora 44 or 45, or a kernel without the error (Ubuntu's 7.0.0-38 or earlier, or the build with the fix).", {version: eng.svm_workaround}), 15000,
           {label: tr("show", "Show"), run: () => showTab("about")});
   }
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept, fail);
@@ -1114,9 +1114,9 @@ function renderAbout(eng, hw, st, xeKernel) {
     [tr("about.vision", "Reading images"), visionText(eng)],
     ...imageModelRows(eng.image_models),
     [tr("about.projection", "Experimental speed projection"), projectionText(eng.cvec)],
-    [tr("igc.label", "Intel compiler"), eng.igc_workaround && eng.igc_workaround !== "none" ? tr("igc.about", "IGC {version} has a bug (2.27 to 2.30 miscompile some reads for Xe2 and later GPUs); XeStrata works around it, the decode of short prompts up to 10% slower. For full speed, use Fedora 44 or 45 (their IGC is 2.32 or later), or install with Podman (Fedora 45 inside).", {version: eng.igc_workaround}) : null],
+    [tr("igc.label", "Intel compiler"), eng.igc_workaround && eng.igc_workaround !== "none" ? tr("igc.about", "IGC {version} has a bug (2.27 to 2.30 miscompile some reads for Xe2 and later GPUs); Icarus works around it, the decode of short prompts up to 10% slower. For full speed, use Fedora 44 or 45 (their IGC is 2.32 or later), or install with Podman (Fedora 45 inside).", {version: eng.igc_workaround}) : null],
     [tr("xekernel.label", "Linux kernel"), xeKernel ? tr("xekernel.about", "Linux {version} lacks the fix of the xe driver's CVE-2026-68264 (a GPU memory bind that is retried can crash the driver). Update the kernel; a container (Podman, incus) runs on the host's kernel.", {version: xeKernel}) : null],
-    [tr("svm.label", "xe driver's SVM"), eng.svm_workaround && eng.svm_workaround !== "none" ? tr("svm.about", "Linux {version} has the xe driver's drm/pagemap bug (Ubuntu's 7.0.0 from ABI 40 on): a page its SVM moves can oops the kernel or leak memory silently. XeStrata works around nothing here; use Fedora 44 or 45, or a kernel without the error (Ubuntu's 7.0.0-38 or earlier, or the build with the fix).", {version: eng.svm_workaround}) : null],
+    [tr("svm.label", "xe driver's SVM"), eng.svm_workaround && eng.svm_workaround !== "none" ? tr("svm.about", "Linux {version} has the xe driver's drm/pagemap bug (Ubuntu's 7.0.0 from ABI 40 on): a page its SVM moves can oops the kernel or leak memory silently. Icarus works around nothing here; use Fedora 44 or 45, or a kernel without the error (Ubuntu's 7.0.0-38 or earlier, or the build with the fix).", {version: eng.svm_workaround}) : null],
   ]);
   facts($("facts-hw"), [
     ["GPU", st.gpu_name ? `${st.gpu_name}${hw.gpu_mem_total ? `, ${gb(hw.gpu_mem_total, 0)} GB` : ""}` : tr("about.gpuUnreadable", "not readable (xe driver)")],
@@ -1223,7 +1223,7 @@ async function loadUpdate(force = false) {
   renderUpdate(u);
   if (u.newer && store.get("update-told", "") !== u.tag) {   // once for each release
     store.set("update-told", u.tag);
-    toast("info", tr("update.out", "XeStrata {tag} is out", {tag: u.tag}), tr("update.outText", "About > Updates says how to update."), 8000,
+    toast("info", tr("update.out", "Icarus {tag} is out", {tag: u.tag}), tr("update.outText", "About > Updates says how to update."), 8000,
           {label: tr("show", "Show"), run: () => showTab("about")});
   }
   return true;
@@ -1354,7 +1354,7 @@ function renderSkills() {
     list.appendChild(e);
   }
   $("skills-own-list").replaceChildren(...own.map(skillRow));
-  $("skills-own-sum").textContent = tr("skills.ownN", "XeStrata's skills ({n}; they can be switched off)", {n: own.length});
+  $("skills-own-sum").textContent = tr("skills.ownN", "Icarus's skills ({n}; they can be switched off)", {n: own.length});
   $("skills-dir").textContent = skillsInfo.dir ? tr("skills.dir", "Kept in {dir}", {dir: skillsInfo.dir}) : "";
 }
 const SKILL_TEMPLATE = "---\nname: my-skill\ndescription: What it does, and when the model should read it.\n---\n" +
@@ -1374,7 +1374,7 @@ async function openSkill(name, builtin) {
   d.innerHTML = `<div class="attach-preview__head"><span class="attach-preview__name"></span></div>` +
     `<div class="attach-preview__body"><textarea spellcheck="false"></textarea><p class="msg-error small" hidden></p></div>` +
     `<div class="attach-preview__foot"><button type="button" class="st-btn st-btn--primary" data-save></button> <button type="button" class="st-btn" data-close></button></div>`;
-  d.querySelector(".attach-preview__name").textContent = name ? name + (builtin ? " · " + tr("skills.readOnly", "XeStrata's, read only") : "") : tr("skills.add", "Add a skill");
+  d.querySelector(".attach-preview__name").textContent = name ? name + (builtin ? " · " + tr("skills.readOnly", "Icarus's, read only") : "") : tr("skills.add", "Add a skill");
   const ta = d.querySelector("textarea");
   ta.value = text;
   ta.readOnly = !!builtin;
@@ -3614,7 +3614,7 @@ function gpuMoved(fig) {
   if (!g || !g.busy) return;
   const vars = {busy: g.busy_name, left: g.left_s, name: g.name, free: fmt(g.free_mib || 0), need: fmt(g.need_mib || 0)};
   toast("info", tr("img.gpuMovedTitle", "Made on {name}", {name: g.name}),
-        g.busy === "server" ? tr("img.gpuMovedServer", "Another XeStrata server's image job had {busy}, so this was made on {name}, the chat model's GPU; the chat waited meanwhile.", vars)
+        g.busy === "server" ? tr("img.gpuMovedServer", "Another Icarus server's image job had {busy}, so this was made on {name}, the chat model's GPU; the chat waited meanwhile.", vars)
         : g.busy === "vram" ? tr("img.gpuMovedVram", "{busy} had {free} MiB free for this and it needed {need} MiB, so it was made on {name}, the chat model's GPU; the chat waited meanwhile.", vars)
         : tr("img.gpuMoved", "A video job had {busy} (about {left} s more), so this was made on {name}, the chat model's GPU; the chat waited meanwhile.", vars), 10000);
 }
@@ -5166,7 +5166,7 @@ function videoSetup() {
   vidKindSet(vidKind);
   const off = health.video && !health.video.available;
   $("vid-go").disabled = !!off;
-  if (off) $("vid-hint").textContent = tr("vid.noFfmpeg", "The video tools need ffmpeg on the server: xestrata --setup says how to install it.");
+  if (off) $("vid-hint").textContent = tr("vid.noFfmpeg", "The video tools need ffmpeg on the server: icarus --setup says how to install it.");
 }
 // a duration as m:ss (or h:mm:ss)
 function vidClock(s) {

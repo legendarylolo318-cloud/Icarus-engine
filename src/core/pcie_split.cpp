@@ -375,7 +375,7 @@ bool pcie_min1_worth(ExpertDispatch& d, int64_t n_layers, std::string& why) {
     t.p0 = p0; t.p = p; t.pb0 = p0; t.pb = p;
     t.q0 = q0; t.q = q;
     const bool on = pcie_split_m(t, false, 2, 0) >= 1;
-    std::fprintf(stderr, "xestrata: the PCIe lane with two misses a layer: one expert %.3f ms on the CPU, %.3f ms over "
+    std::fprintf(stderr, "icarus: the PCIe lane with two misses a layer: one expert %.3f ms on the CPU, %.3f ms over "
                          "PCIe and %.3f ms on the GPU: %s (XESTRATA_PCIE_MIN1=0/1 picks one)\n",
                  c, p, q, on ? "one goes over PCIe" : "the CPU takes both");
     return on;
@@ -392,7 +392,7 @@ bool setup_pcie_split(ExpertDispatch& d, int64_t n_layers, PcieSplitTimes& t, bo
             why.clear();
             const bool on = pcie_min1_worth(d, n_layers, why);
             if (!on && !why.empty())
-                std::fprintf(stderr, "xestrata: PCIE_MIN1: the timing did not run (%s): the CPU takes the misses\n",
+                std::fprintf(stderr, "icarus: PCIE_MIN1: the timing did not run (%s): the CPU takes the misses\n",
                              why.c_str());
             g_pcie_min1.store(on ? 1 : 0, std::memory_order_relaxed);
         }

@@ -29,7 +29,7 @@ class BlockedConsole(unittest.TestCase):
         def spam():
             try:
                 for i in range(20000):
-                    w.write(f"[xestrata] progress line {i} " + "x" * 40 + "\n")
+                    w.write(f"[icarus] progress line {i} " + "x" * 40 + "\n")
                     w.flush()
             except OSError:                                  # the test ended and closed the pipe under it
                 return
@@ -44,7 +44,7 @@ class BlockedConsole(unittest.TestCase):
 
         def spam():
             for i in range(20000):
-                print(f"[xestrata] progress line {i} " + "x" * 40, file=out, flush=True)
+                print(f"[icarus] progress line {i} " + "x" * 40, file=out, flush=True)
             done.set()
         threading.Thread(target=spam, daemon=True).start()
         self.assertTrue(done.wait(5.0), "printing into a console nobody reads must not block")
@@ -57,7 +57,7 @@ class BlockedConsole(unittest.TestCase):
             data += os.read(r, 65536)
         text = data.decode()
         self.assertIn("progress line 19999 ", text)
-        seen = [int(line.split()[3]) for line in text.splitlines() if line.startswith("[xestrata] progress line")]
+        seen = [int(line.split()[3]) for line in text.splitlines() if line.startswith("[icarus] progress line")]
         self.assertEqual(seen, sorted(seen), "order is kept")
         out.close(1.0)
 

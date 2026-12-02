@@ -7,19 +7,21 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 
 English | [日本語](README.ja.md)
 
-**XeStrata aims to replace ChatGPT.** It brings chat, an API for coding agents, reading and making pictures,
+**Icarus aims to replace ChatGPT.** It brings chat, an API for coding agents, reading and making pictures,
 making videos larger and translation to one GPU in one ordinary PC.
 
 At its centre is **[Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)**, a 125-billion-parameter
 model that normally runs on a server; other text models and image models run here too.
 It uses one or more Intel Arc, AMD Radeon (RDNA2 or later) or NVIDIA GPUs, on Linux or Windows.
-One run of `xestrata --setup` gives you the models, the browser app and the API.
+One run of `icarus --setup` gives you the models, the browser app and the API.
 Ubuntu 26.04 and Fedora 44 and 45 have deb and rpm packages, Windows a 7z, and it runs in Podman as well.
 It is free software, and on an Intel or AMD GPU it also builds and runs with free software only.
 The changes of upstream [Strata](https://github.com/Niko1221/Strata) up to 0.2.20 are carried over
 (record commit `369a0151217a`).
 
-> **Contents:** [All in One](#all-in-one) · [About XeStrata](#about-xestrata) · [What you need](#what-you-need) ·
+**Icarus is a modified version of [XeStrata](https://github.com/MistVVK/XeStrata)** by MistVVK and the XeStrata contributors, which carries [Strata](https://github.com/Niko1221/Strata) by Niko1221 and the Strata contributors. Changed since 2026-11-30: a second PC can hold and compute a part of the model ([NET_EXPERTS](docs/NET_EXPERTS.md)), an installer without administrator rights, and the name. It is under the same licenses (see [License](#license)), and neither project is responsible for it.
+
+> **Contents:** [All in One](#all-in-one) · [About Icarus](#about-icarus) · [What you need](#what-you-need) ·
 > [Choosing a model](#choosing-a-model) · [The models in full](docs/MODELS.md) ·
 > [Install](#install) · [Using it](#using-it) · [When something goes wrong](#when-something-goes-wrong) ·
 > [How it works](#how-it-works) · [For developers](#for-developers) · [All the details](docs/DETAILS.md) ·
@@ -27,7 +29,7 @@ The changes of upstream [Strata](https://github.com/Niko1221/Strata) up to 0.2.2
 
 ## All in One
 
-- **Everything in one install:** `xestrata --setup` (the install screen in the window) asks for a text model that
+- **Everything in one install:** `icarus --setup` (the install screen in the window) asks for a text model that
   fits this PC, whether it should read pictures and which image models to install, then downloads them together.
   Pressing Enter picks Mage-Flow-Turbo, Qwen-Image-2.1-Turbo and MOSS-Image for the images. Everything installed
   is used at one address, `http://127.0.0.1:8095`.
@@ -45,9 +47,9 @@ The changes of upstream [Strata](https://github.com/Niko1221/Strata) up to 0.2.2
   MCP tools work too. Web search, LoRA training and finding objects in a video run on the same server
   ([API](docs/DETAILS.md#using-it), [skills from outside](docs/IMAGE.md#skills-for-an-external-caller-get-v1skills)).
 
-## About XeStrata
+## About Icarus
 
-Software written in CUDA runs only on NVIDIA's GPUs. XeStrata compiles one code base, written in the open standard
+Software written in CUDA runs only on NVIDIA's GPUs. Icarus compiles one code base, written in the open standard
 SYCL, for Intel, AMD and NVIDIA GPUs. It is a port of [Strata](https://github.com/Niko1221/Strata) to Intel GPUs,
 with the GPU code rewritten from CUDA to SYCL and Level Zero. The models, the install, the app and the API are
 much the same as Strata's.
@@ -79,7 +81,7 @@ attention, matrix products and expert placement are shared parts. Making one mod
 - **GPUs checked:** development and checks are done on an Arc Pro B70 (Xe2, 32 GB). On NVIDIA, an RTX 4070 and an
   RTX 3070 are checked; on AMD, an RX 9060 XT (RDNA4). On an Arc A380 only the arithmetic is checked. Windows is
   checked on an RTX 3050 Laptop (4 GB). Smaller cards are checked by limiting the memory and XMX the B70 may use.
-- **The GPU's name:** `xestrata --check` and Monitor show the card's product name from udev's PCI database (or the
+- **The GPU's name:** `icarus --check` and Monitor show the card's product name from udev's PCI database (or the
   PCI ID's name when it is not there); the die name alone is not shown.
 - **The processor's own graphics:** checked up to starting and prefill. Its memory is shared with the RAM,
   and most have no XMX, so it is slow.
@@ -87,7 +89,7 @@ attention, matrix products and expert placement are shared parts. Making one mod
 ### AMD GPUs
 
 On AMD GPUs, prefill's dense matrix products run in the distribution's ROCm rocBLAS and hipBLASLt.
-So XeStrata runs only on the GPUs the distribution's rocBLAS has code for.
+So Icarus runs only on the GPUs the distribution's rocBLAS has code for.
 When AMD's own ROCm is installed (the amdrocm packages, `/opt/rocm/core-<version>`) and holds the three libraries the
 engine links and the code of the GPUs in use, setup uses that one instead and does not ask for the distribution's (the
 engine's library path is pointed at it).
@@ -109,13 +111,13 @@ engine's library path is pointed at it).
 - **On an RX 6700 or an RX 7600, use Fedora 44 or 45.** Ubuntu 26.04's rocBLAS has no code for these GPUs.
 - The RX 6600 (gfx1032) and the RX 6500 / 6400 (gfx1034) do not run: neither distribution's rocBLAS has code for them.
 - gfx1152 and gfx1153 (some Ryzen AI integrated graphics) do not run: Fedora's rocBLAS (44 and 45) has code for them, but the
-  intel/llvm XeStrata builds with has no target for them.
-- `xestrata --check` shows your GPU's gfx after its name.
+  intel/llvm Icarus builds with has no target for them.
+- `icarus --check` shows your GPU's gfx after its name.
 - The table is that of Ubuntu 26.04's ROCm 7.1 and Fedora 44's 7.1 / 45's 7.2 rocBLAS. Only the RX 9060 XT (gfx1200) has been checked.
 
 ## Choosing a model
 
-**Not sure? Press Enter at `xestrata --setup`'s questions.** It takes the first family this PC runs in this order:
+**Not sure? Press Enter at `icarus --setup`'s questions.** It takes the first family this PC runs in this order:
 SC117 Swift, Signal-2, Sync, Inkling-2-Mini (QSA), SenseNova-Loop-9B (QSA), Qwen3.5 2B.
 A family whose Hugging Face repository answers 401 is passed over and the next one is offered.
 The size is chosen by quality (the GSQ-RCO versions at **IQ3_S** where it fits, else **IQ3_XXS**, else the best
@@ -134,13 +136,13 @@ Every version and size, and the other families including Edge0, are in [the mode
 
 Ornith-1.5, llm-jp-4.1, Qwen3.6-35B-A3B, Qwen3.5 9B and 0.8B and GLM-5.3-Flash can be chosen too
 ([the list](docs/MODELS.md#other-text-models)). GGUF files you already have can be installed with
-`xestrata --setup --gguf <file> --name <name>` ([DETAILS](docs/DETAILS.md#installing-from-your-own-gguf-files---gguf)).
+`icarus --setup --gguf <file> --name <name>` ([DETAILS](docs/DETAILS.md#installing-from-your-own-gguf-files---gguf)).
 The low-RAM mode is in [DETAILS](docs/DETAILS.md#less-ram-than-the-model-the-low-ram-mode).
 
 ### Image generation (optional)
 
 A model that makes images (Qwen-Image-2.1, Mage-Flow, MageTrail, HunyuanImage 3.0, MOSS-Image or Anima) can be
-installed with the text model: choose it in `xestrata --setup`, or name it, as in `--images qwen-image-turbo`.
+installed with the text model: choose it in `icarus --setup`, or name it, as in `--images qwen-image-turbo`.
 The image model needs 16-20 GB of RAM besides the text model's (HunyuanImage 3.0 about 50 GB).
 LoRA training works from the browser too ([LORA_TRAIN](docs/LORA_TRAIN.md#training-from-the-browser)).
 The default combinations are -uncensored versions.
@@ -156,14 +158,14 @@ the OpenAI-compatible API and the web page's Translate tab. The default is the 2
 
 ### Podman
 
-Only Podman and podman-compose go on the host. XeStrata goes into a Fedora 45 container, from the release's rpm (rootless).
+Only Podman and podman-compose go on the host. Icarus goes into a Fedora 45 container, from the release's rpm (rootless).
 
 ```bash
 git clone https://github.com/MistVVK/XeStrata && cd XeStrata/container
 mkdir -p ~/.config/xestrata ~/.local/state/xestrata ~/.local/share/xestrata
 export PODMAN_COMPOSE_PROVIDER=podman-compose
 podman compose build                         # the image, with the latest release and the GPU libraries
-podman compose run --rm xestrata --setup     # answer the questions; it downloads the model
+podman compose run --rm icarus --setup     # answer the questions; it downloads the model
 podman compose up -d                         # http://127.0.0.1:8095 (podman compose down stops it)
 ```
 
@@ -175,7 +177,7 @@ podman compose up -d                         # http://127.0.0.1:8095 (podman com
   The container has cuda13.4, so Pascal and Volta (P100, P40, the GTX 10 series, V100) are not used.
 - **What the host needs**: the GPU's driver, and your user in the render group (`sudo usermod -aG render $USER`).
 - **Where things go**: the settings, logs and model files are the host's own (the same places as the packages below), so the packages and the container can take each other's place and keep them.
-- **Other commands**: what follows `xestrata`, as in `podman compose run --rm xestrata --bench` or `chat`.
+- **Other commands**: what follows `xestrata`, as in `podman compose run --rm icarus --bench` or `chat`.
 - **Updating**: `podman compose build --pull --no-cache` installs the latest release again, and `podman compose up -d` restarts it.
 
 ### The deb and rpm packages
@@ -183,7 +185,7 @@ podman compose up -d                         # http://127.0.0.1:8095 (podman com
 1. Pick the package for your GPU from the table below and download it from [GitHub's Releases](https://github.com/MistVVK/XeStrata/releases) (with `SHA256SUMS`).
 1. Check it: `sha256sum -c SHA256SUMS --ignore-missing`.
 1. Install it: `sudo apt install ./xestrata-contrib-cuda13.1_*.deb` (Ubuntu) or `sudo dnf install ./xestrata-contrib-cuda13.*-*.rpm` (Fedora).
-1. Run `xestrata --setup` in a terminal. If a GPU library or the render group is missing, it prints the command that installs it and stops; run that command, then `xestrata --setup` again.
+1. Run `icarus --setup` in a terminal. If a GPU library or the render group is missing, it prints the command that installs it and stops; run that command, then `icarus --setup` again.
 
 > [!NOTE]
 > Without an NVIDIA GPU, either CUDA version works the same.
@@ -196,7 +198,7 @@ podman compose up -d                         # http://127.0.0.1:8095 (podman com
 - One package is installed at a time. The CUDA 13 packages have no code for Pascal and Volta, and NVIDIA's drivers for them end with the 580 series (CUDA 12.4 works with it).
 - The package with free software only (`xestrata-free`, Intel and AMD GPUs) is not on Releases. Make it as [docs/BUILD.md](docs/BUILD.md#the-deb-and-rpm-packages) describes (`tools/package/build.sh ubuntu26.04 free`, for example).
 
-`xestrata --setup` checks the GPU, the RAM and the CPU, then asks. Pressing Enter takes the recommended choice.
+`icarus --setup` checks the GPU, the RAM and the CPU, then asks. Pressing Enter takes the recommended choice.
 
 - **The model and its size:** see [Choosing a model](#choosing-a-model).
 - **The context:** how much text it can keep in mind at once. It suggests one for your GPU.
@@ -224,61 +226,61 @@ Then it downloads the model and starts it, and your browser opens `http://127.0.
 Starting that model again (`xestrata`, the window's Start) starts no second server: it connects to the one running.
 
 **The window (optional):** the window that installs, starts and sets up the models is a package of its own,
-`xestrata-gui` (Ubuntu 26.04 and Fedora 44 and 45; it goes with every variant).
-`sudo apt install ./xestrata-gui_*.deb` or `sudo dnf install ./xestrata-gui-*.rpm` installs it, with the distribution's
+`icarus-gui` (Ubuntu 26.04 and Fedora 44 and 45; it goes with every variant).
+`sudo apt install ./icarus-gui_*.deb` or `sudo dnf install ./icarus-gui-*.rpm` installs it, with the distribution's
 .NET 10 runtime.
-`xestrata gui` or XeStrata in the menu opens it.
+`icarus gui` or Icarus in the menu opens it.
 Without it everything is there through `xestrata` in a terminal and the browser; only the window needs .NET.
-A distribution without an official .NET 10 package (Debian, for example) has no window: `xestrata gui` says so and
+A distribution without an official .NET 10 package (Debian, for example) has no window: `icarus gui` says so and
 stops.
 
-**Updating:** when a new release is out, XeStrata says so in its window and on the chat page's About tab (it checks
-at the start and every six hours while it runs; `xestrata --check-update` checks now). Download the new package from
+**Updating:** when a new release is out, Icarus says so in its window and on the chat page's About tab (it checks
+at the start and every six hours while it runs; `icarus --check-update` checks now). Download the new package from
 [Releases](https://github.com/MistVVK/XeStrata/releases) and install it as before, with `sudo apt install ./<file>.deb`
 or `sudo dnf install ./<file>.rpm`. The model's settings are updated at the next start.
 
 **Fitting it to your PC:** the engine and setup fit the settings to this PC from what they measure, so usually
-nothing is needed. `xestrata --calibrate` measures some of the engine's settings on this PC again and keeps the
+nothing is needed. `icarus --calibrate` measures some of the engine's settings on this PC again and keeps the
 fastest (about 15-30 minutes, longer on a slow card; it asks first whether to measure anyway).
 
-**Measuring its speed:** `xestrata --bench` measures the speed on this PC and where the time goes, and writes a record to the data folder's `records/` (about 40 minutes; stop a running xestrata first).
+**Measuring its speed:** `icarus --bench` measures the speed on this PC and where the time goes, and writes a record to the data folder's `records/` (about 40 minutes; stop a running xestrata first).
 The record is not sent anywhere. What it measures and what the record holds: [docs/BENCH.md](docs/BENCH.md).
 
 **Changing the package:** on Ubuntu, `sudo apt install` the other one and it replaces the first.
 On Fedora, name the installed one and the new one, for example `sudo dnf swap xestrata-contrib-cuda13.4 ./xestrata-free-*.rpm`.
 
-**Removing it:** delete the model files, settings and logs with `xestrata --remove-data` (it shows their sizes and asks),
+**Removing it:** delete the model files, settings and logs with `icarus --remove-data` (it shows their sizes and asks),
 then remove the packages.
 
 ```bash
-xestrata --remove-data
+icarus --remove-data
 sudo apt purge xestrata-contrib-cuda13.1     # Ubuntu (the package you installed)
 sudo dnf remove xestrata-contrib-cuda13.4    # Fedora (the same)
 ```
 
-Removed without `xestrata --remove-data`, the packages leave the model files and settings in your home folder.
+Removed without `icarus --remove-data`, the packages leave the model files and settings in your home folder.
 
 Installing from the source with `./setup.sh` is in [docs/BUILD.md](docs/BUILD.md#installing-from-the-source).
 
 ### Windows
 
 1. Download `XeStrata-<version>-windows-x64.7z` from [GitHub's Releases](https://github.com/MistVVK/XeStrata/releases) (with `SHA256SUMS`) and unpack it into a folder of your choice.
-1. Start `xestrata.exe`. It takes you through the install (the GPU and the model, the download) and the start on screen. Setup's questions and options, tuning, measuring the speed and removing the data are on screen too. Installing from your own GGUF files (`--gguf`) is "Install from files on this PC". The window is in Windows' display language (English, German, French, Spanish, Japanese, Korean, Portuguese, Russian or Chinese; English for the others), or the one `xestrata.exe --lang ja` names; setup's steps and the models' descriptions are in English. On the console, `xestrata-cli.exe` (used as `xestrata` on Linux, `xestrata-cli chat`, `xestrata-cli images` and `xestrata-cli gui` included).
+1. Start `icarus.exe`. It takes you through the install (the GPU and the model, the download) and the start on screen. Setup's questions and options, tuning, measuring the speed and removing the data are on screen too. Installing from your own GGUF files (`--gguf`) is "Install from files on this PC". The window is in Windows' display language (English, German, French, Spanish, Japanese, Korean, Portuguese, Russian or Chinese; English for the others), or the one `icarus.exe --lang ja` names; setup's steps and the models' descriptions are in English. On the console, `icarus-cli.exe` (used as `xestrata` on Linux, `icarus-cli chat`, `icarus-cli images` and `icarus-cli gui` included).
 
 - **What it needs:** the [.NET 10 runtime](https://dotnet.microsoft.com/download/dotnet/10.0), the [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) and the GPU's driver.
-  Without the Visual C++ Redistributable, `xestrata.exe` says so and stops.
+  Without the Visual C++ Redistributable, `icarus.exe` says so and stops.
 - **GPUs:** Intel, NVIDIA (from Pascal on, the code of the cuda12.4 package) and AMD (RDNA2 and later, the gfx of the "Fedora 44 / 45 and Windows" column [above](#amd-gpus)). AMD needs Adrenalin 26.5.1 or a later driver (`amdhip64_7.dll`).
 - **Math libraries:** Intel's oneMKL, NVIDIA's cuBLAS and cuDNN, and AMD's rocBLAS and hipBLASLt are not in the 7z.
-  Where they are missing, setup asks whether to install them and, on a y, installs them into the 7z's Python with `pip install`. With `--check`, and where the 7z's folder cannot be written, it only shows the command. Without them XeStrata's own kernels do the work.
-- **Where things go:** the only things written into the 7z's folder are the math libraries above (in the 7z's `python\`). The settings go to `%APPDATA%\xestrata`, the logs and the rest to `%LOCALAPPDATA%\xestrata`, the models to the data folder (by default `%LOCALAPPDATA%\xestrata\data`). When the window stops on an unexpected error, it leaves why in `%LOCALAPPDATA%\xestrata\state\launcher.log`. When the window closes and leaves nothing there, start it from a Command Prompt with `xestrata.exe --software-render`: it is then drawn without the GPU.
-- **Updates:** unpack the new 7z into a folder of its own and start its `xestrata.exe`. The settings and the models carry over. The math libraries are not in the new 7z's Python, so setup asks again whether to install them.
+  Where they are missing, setup asks whether to install them and, on a y, installs them into the 7z's Python with `pip install`. With `--check`, and where the 7z's folder cannot be written, it only shows the command. Without them Icarus's own kernels do the work.
+- **Where things go:** the only things written into the 7z's folder are the math libraries above (in the 7z's `python\`). The settings go to `%APPDATA%\xestrata`, the logs and the rest to `%LOCALAPPDATA%\xestrata`, the models to the data folder (by default `%LOCALAPPDATA%\xestrata\data`). When the window stops on an unexpected error, it leaves why in `%LOCALAPPDATA%\xestrata\state\launcher.log`. When the window closes and leaves nothing there, start it from a Command Prompt with `icarus.exe --software-render`: it is then drawn without the GPU.
+- **Updates:** unpack the new 7z into a folder of its own and start its `icarus.exe`. The settings and the models carry over. The math libraries are not in the new 7z's Python, so setup asks again whether to install them.
 
 ## Using it
 
 - **In the browser:** `http://127.0.0.1:8095` (it opens by itself when the model starts): **Chat**, **Images**,
   **Tools**, **Video**, **Translate**, **Monitor** (the model and the GPU, CPU and RAM) and **About**
   (the settings and addresses).
-- **Chat in the terminal:** `xestrata chat`. `/think low` sets the thinking depth; `/image <path>` passes a picture.
+- **Chat in the terminal:** `icarus chat`. `/think low` sets the thinking depth; `/image <path>` passes a picture.
 - **Apps and coding agents:** add it as an "OpenAI-compatible" provider with the base URL
   **`http://127.0.0.1:8095/v1`**. Any API key and model name work. The Responses API (`/v1/responses`) and
   Anthropic's API (`/v1/messages`) are there too.
@@ -286,9 +288,9 @@ Installing from the source with `./setup.sh` is in [docs/BUILD.md](docs/BUILD.md
   through `/v1/lora/jobs` ([IMAGE](docs/IMAGE.md#api), [TRANSLATE](docs/TRANSLATE.md),
   [LORA_TRAIN](docs/LORA_TRAIN.md)).
 - **Skills and MCP:** read the bundled skills from outside with `GET /v1/skills` and `GET /v1/skills/<name>`;
-  XeStrata calls MCP tools and also runs as an MCP server ([DETAILS](docs/DETAILS.md#using-it)).
+  Icarus calls MCP tools and also runs as an MCP server ([DETAILS](docs/DETAILS.md#using-it)).
 - **Thinking:** choose **Off, Low, Medium or High**. Off is fastest; High suits hard questions.
-- **From a phone or another PC:** run `xestrata --host 0.0.0.0 --api-key <secret>` and open the address the
+- **From a phone or another PC:** run `icarus --host 0.0.0.0 --api-key <secret>` and open the address the
   server prints ([details](docs/DETAILS.md#streaming-and-connecting)).
 
 **Good to know:** it answers one request at a time (several at once with `"parallel": N`,
@@ -308,13 +310,13 @@ smaller size (Q2_0 or IQ2_XS).
 Run `xestrata` again. It continues where it stopped.
 
 **It says it cannot find or use the GPU.**
-Run `xestrata --setup`: it says what is missing and the command that installs it.
+Run `icarus --setup`: it says what is missing and the command that installs it.
 
 - NVIDIA GPUs run with the contrib-llvm packages only. For an AMD GPU, check also that it is one
-  [XeStrata runs on](#amd-gpus).
+  [Icarus runs on](#amd-gpus).
 - Check that your user can open the GPU's device (`/dev/dri/renderD*`, and `/dev/kfd` for an AMD GPU; the `render`
   group).
-- The name shown is the card's product name. If no model number appears, `xestrata --check` also prints its PCI
+- The name shown is the card's product name. If no model number appears, `icarus --check` also prints its PCI
   address.
 - If the OS does not see a discrete GPU, check Above 4G Decoding and Re-Size BAR in the BIOS.
 
@@ -337,8 +339,8 @@ Usually too little RAM. Send your message again: the engine starts again by itse
 other programs.
 
 **Port 8095 is already in use; the prompt exceeds the context.**
-In the first case XeStrata is probably already running: look for its window, or choose another port with
-`xestrata --port 8081`. In the second, start a new conversation or choose a longer context with `--setup`.
+In the first case Icarus is probably already running: look for its window, or choose another port with
+`icarus --port 8081`. In the second, start a new conversation or choose a longer context with `--setup`.
 
 **Still stuck?**
 See the [full troubleshooting table](docs/DETAILS.md#troubleshooting) (for image generation,
@@ -349,7 +351,7 @@ removing secrets and personal information.
 
 ## How it works
 
-Models like this one normally run on servers with hundreds of gigabytes of GPU memory. XeStrata fits one on a
+Models like this one normally run on servers with hundreds of gigabytes of GPU memory. Icarus fits one on a
 single GPU by **sharing the work across the whole PC**.
 
 - **The model is a team of 24,576 small specialists ("experts"),** and each word needs only 10 of them.
@@ -376,7 +378,7 @@ number, the licenses, the additional permission under GPL section 7, what goes i
   packages are made are in [docs/BUILD.md](docs/BUILD.md); the development tools are in
   [docs/DEVTOOLS.md](docs/DEVTOOLS.md).
 - **The models:** versions, sizes and how setup recommends them are collected in [docs/MODELS.md](docs/MODELS.md).
-- **Measuring the speed:** `xestrata --bench`, the upstream merges' measurements and the release table are in
+- **Measuring the speed:** `icarus --bench`, the upstream merges' measurements and the release table are in
   [docs/BENCH.md](docs/BENCH.md).
 - **Rules:** [AGENTS.md](AGENTS.md) covers hardware independence, the lints (`tools/lint/run.sh`), the tests and
   the license notices. A pull request says which modes it was built in and on which GPUs and CPUs it ran,
@@ -403,7 +405,7 @@ number, the licenses, the additional permission under GPL section 7, what goes i
 
 XeStrata is free software. The code written for it, by MistVVK and the XeStrata contributors, is under the
 [GNU Lesser General Public License, version 3 or later](COPYING.LESSER) (`COPYING.LESSER`, with `COPYING`), and
-XeStrata as a combined work is distributed under that license. The code that comes from Strata and ggml /
+Icarus as a combined work is distributed under that license. The code that comes from Strata and ggml /
 llama.cpp (MIT) and the components below keep their own licenses.
 
 - What is linked with a GPU or CPU maker's math library and with the operating system's C and C++ runtime
@@ -411,6 +413,6 @@ llama.cpp (MIT) and the components below keep their own licenses.
   in [NOTICE](NOTICE).
 - The patches to intel/llvm, the changes to oneMath and oneDNN, the AOTriton patch, the unmodified copies and the
   font and math-drawing components in `third_party/` keep their own licenses. `third_party/nonfree/` can be left
-  out; XeStrata still builds and runs without it.
+  out; Icarus still builds and runs without it.
 - Each package carries the license texts of the runtimes and libraries it contains. The models are not part of
   this repository.

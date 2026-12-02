@@ -445,7 +445,7 @@ int time_pick(sycl::queue& queue, const QsaShapes& s, int fmt, int64_t cells, vo
         for (int i = 0; i < 5; ++i)
             if (probe[i] > kRunBudget && i != fastest) {
                 left_out[i] = true;
-                std::fprintf(stderr, "xestrata: prompt attention %s not timed: a run over %lld queries would take "
+                std::fprintf(stderr, "icarus: prompt attention %s not timed: a run over %lld queries would take "
                                      "about %.1f s here\n", kPickNames[forms[i]], (long long) T, probe[i]);
             }
         const auto measured = core::timed_choice({
@@ -477,12 +477,12 @@ int time_pick(sycl::queue& queue, const QsaShapes& s, int fmt, int64_t cells, vo
         if (ms[kPickNone] >= 0.0 && (t_win < 0.0 || ms[kPickNone] < kDecodeMargin * t_win)) win = kPickNone;
         *windowed = win;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata: timing the prompt attention at %lld cells: %s\n", (long long) cells, e.what());
+        std::fprintf(stderr, "icarus: timing the prompt attention at %lld cells: %s\n", (long long) cells, e.what());
         best = kPickUntimed;
     }
     for (void* p : owned) sycl::free(p, queue);
     if (best >= 0)
-        std::fprintf(stderr, "xestrata: prompt attention (%lld/%lld heads of %lld, %s pools, %lld queries after %lld cells): "
+        std::fprintf(stderr, "icarus: prompt attention (%lld/%lld heads of %lld, %s pools, %lld queries after %lld cells): "
                              "the decode kernel %.1f ms, the matrix engines' %.1f, the FP16 kernel %.1f, the int8 "
                              "kernel %.1f, the maker's %.1f: %s\n",
                      (long long) s.n_head, (long long) s.n_head_kv, (long long) s.head_dim, kFmtNames[fmt],
@@ -518,7 +518,7 @@ void prompt_attn_tune(const QsaShapes& s, int fmt, int64_t max_cells, void* stre
         Picks p;
         if (env_off("PROMPT_ATTN_MMA")) return p;   // the fixed choice (prompt_attn)
         if (const int f = forced_pick(); f != kPickUntimed) {   // prompt_attn takes it untimed
-            std::fprintf(stderr, "xestrata: prompt attention: %s (XESTRATA_PROMPT_ATTN_PICK)\n", kPickNames[f]);
+            std::fprintf(stderr, "icarus: prompt attention: %s (XESTRATA_PROMPT_ATTN_PICK)\n", kPickNames[f]);
             return p;
         }
         // 8K and up to 64K cells (1 to 2 s on a B70); a cache shorter than the long point takes the short one's choice
@@ -530,7 +530,7 @@ void prompt_attn_tune(const QsaShapes& s, int fmt, int64_t max_cells, void* stre
                     const size_t n = maker_scratch(s, std::min<int64_t>(2048, cells / 2), cells);
                     if (scratch(queue, 1, n) != nullptr) break;
                 }
-            std::fprintf(stderr, "xestrata: prompt attention: the maker's kernel, untimed\n");
+            std::fprintf(stderr, "icarus: prompt attention: the maker's kernel, untimed\n");
             return p;
         }
         prepare_buffers(queue, s, a, b, stream);

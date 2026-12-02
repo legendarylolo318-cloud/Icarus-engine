@@ -1661,8 +1661,8 @@ static bool kitchen_attn_first(sycl::queue& q) {
         const double own = best([&] { return i8::run(q, q16, k16, v16, T, H, 0, 0, T, out); });
         sycl::free(x, q);
         const int k = kit <= own ? 1 : 0;
-        std::fprintf(stderr, "xestrata: the int8 attention: %s (4096 rows of 24 heads: comfy-kitchen's %.2f ms, "
-                             "XeStrata's own %.2f)\n", k ? "comfy-kitchen's" : "XeStrata's own", 1e3 * kit, 1e3 * own);
+        std::fprintf(stderr, "icarus: the int8 attention: %s (4096 rows of 24 heads: comfy-kitchen's %.2f ms, "
+                             "Icarus's own %.2f)\n", k ? "comfy-kitchen's" : "Icarus's own", 1e3 * kit, 1e3 * own);
         return k;
     }) == 1;
 }

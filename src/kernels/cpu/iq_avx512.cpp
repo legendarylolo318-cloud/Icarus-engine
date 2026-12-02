@@ -227,7 +227,7 @@ bool iq3_gather_probe() {
     const double gathered = std::min(time(true), time(true));
     gather = false;
     const bool on = gathered * 1.02 < scalar;
-    std::fprintf(stderr, "xestrata: the IQ3 decode: AVX-512 gather %.0f us, scalar lookups %.0f us (%d blocks x 4; "
+    std::fprintf(stderr, "icarus: the IQ3 decode: AVX-512 gather %.0f us, scalar lookups %.0f us (%d blocks x 4; "
                          "XESTRATA_IQ_GATHER=0/1 picks one)\n", gathered, scalar, kBlocks);
     return on;
 }

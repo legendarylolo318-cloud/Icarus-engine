@@ -7,7 +7,7 @@ is in `LICENSE` beside this file). The model card names Inco AI as the author; t
 file. The drafter was trained on the outputs of Qwen3.8-Flash-Next; the Qwen model terms allow training on its outputs
 (the upstream owner confirmed this on 2026-11-06).
 
-**What XeStrata changed:** nothing in the weights. `tools/dflash2_pack.py` only changes the container: the published
+**What Icarus changed:** nothing in the weights. `tools/dflash2_pack.py` only changes the container: the published
 BF16 safetensors file becomes the engine's DF2P runtime file (Q4_0 matrices; the `.q4_0-selq4.pack` also holds the
 selector's two codebooks as Q4_0 rows). The quantization is ggml's reference rounding, checked against the pinned
 SHA-256 of each pack.
@@ -15,7 +15,7 @@ SHA-256 of each pack.
 The idea of the Q4_0 selector tables is nazeshinjite's (Apache-2.0): the community GGUF
 [nazeshinjite/Qwen3.8-Flash-Next-DFlash2-GGUF](https://huggingface.co/nazeshinjite/Qwen3.8-Flash-Next-DFlash2-GGUF)
 stores the codebooks as Q4_0, and `tools/dflash2_pack.py --q4_0-selector` / `--convert-selector` writes exactly those
-bytes. Nothing is hosted by XeStrata: setup converts the verified Q4_0 pack on the person's own computer.
+bytes. Nothing is hosted by Icarus: setup converts the verified Q4_0 pack on the person's own computer.
 
 This file and `LICENSE` are copied next to the drafter file (`<data folder>/dflash2/`) when setup fetches it, and are
 part of XeStrata's own tree. XeStrata's code stays LGPL-3.0-or-later; this drafter's weights are Apache-2.0.

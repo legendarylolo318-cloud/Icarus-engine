@@ -355,7 +355,7 @@ struct PromptShareChoice {
             if (decided()) {
                 const double slower = std::max(values[0], values[1]);
                 selected = slower < 0.90;
-                std::fprintf(stderr, "xestrata: CPU prompt share auto (%s): slower shared/unshared %.3f, %s\n",
+                std::fprintf(stderr, "icarus: CPU prompt share auto (%s): slower shared/unshared %.3f, %s\n",
                              who, slower, selected ? "share" : "do not share");
             }
         }

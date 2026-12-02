@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""serve/places.py - where an installed XeStrata keeps a user's files, apart from its read-only program folder (a deb or
+"""serve/places.py - where an installed Icarus keeps a user's files, apart from its read-only program folder (a deb or
 rpm package's, or the Windows 7z's): the settings and the model configs, the logs and the engine's working folder, and
 the model data.  On Linux the XDG folders; on Windows %APPDATA% for what roams with the user (the settings and the
 configs) and %LOCALAPPDATA% for the rest.  setup.py and tools/strata_mcp.py share it, so it imports nothing beyond the
@@ -19,7 +19,7 @@ _XDG = {"config": ("XDG_CONFIG_HOME", ".config"), "state": ("XDG_STATE_HOME", ".
 
 
 def user_dir(kind: str) -> Path:
-    """XeStrata's folder of one kind ("config", "state" or "data") for this user."""
+    """Icarus's folder of one kind ("config", "state" or "data") for this user."""
     if WIN:
         if kind == "config":
             return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "xestrata"

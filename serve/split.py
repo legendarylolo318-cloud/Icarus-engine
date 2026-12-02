@@ -9,7 +9,7 @@ the prefill engine, which saves the session (the engine's own session file: SAVE
 restores it (RESTORE <path>) and makes the answer.  The server keeps its one HTTP front, its one Service and its one set
 of endpoints; `SplitEngine` stands in for the engine, as `ReplicaEngine` does for replicas.
 
-Opt-in, in the run config (nothing changes without it).  XeStrata names its GPUs by PCI address, as "gpu_pci" does; the
+Opt-in, in the run config (nothing changes without it).  Icarus names its GPUs by PCI address, as "gpu_pci" does; the
 two cards may be of different makers (an Intel Arc and an NVIDIA card) when the engine's build drives both:
 
     "split_serve": {"prefill_gpu": "0000:03:00.0", "decode_gpu": "0000:09:00.0"}
@@ -326,7 +326,7 @@ class SplitEngine:
         if "decode" in errors:
             raise errors["decode"]
         for name, err in errors.items():
-            self.say(f"[xestrata] the {name} engine of the split did not start ({err}); the other one serves")
+            self.say(f"[icarus] the {name} engine of the split did not start ({err}); the other one serves")
         self.__dict__["held"] = []
 
     def unload(self):
@@ -363,11 +363,11 @@ class SplitEngine:
 
         def run():
             try:
-                self.say("[xestrata] split: the prefill engine had stopped; starting it again")
+                self.say("[icarus] split: the prefill engine had stopped; starting it again")
                 e.restart()
-                self.say("[xestrata] split: the prefill engine is running again")
+                self.say("[icarus] split: the prefill engine is running again")
             except BaseException as x:           # noqa: BLE001
-                self.say(f"[xestrata] split: the prefill engine did not start again: {x}")
+                self.say(f"[icarus] split: the prefill engine did not start again: {x}")
             finally:
                 self.__dict__["healing"] = False
         threading.Thread(target=run, daemon=True).start()
@@ -417,7 +417,7 @@ class SplitEngine:
                 for _ in P.generate(ids, 0, {}, cancel, prefill_only=True):
                     yield None
             except (EngineDied, ValueError) as e:
-                self.say(f"[xestrata] split: the prefill engine failed ({e}); the decode engine reads the prompt "
+                self.say(f"[icarus] split: the prefill engine failed ({e}); the decode engine reads the prompt "
                          "itself")
                 self.heal()
                 return
@@ -431,20 +431,20 @@ class SplitEngine:
                 self.__dict__["cur"] = D
                 restored = yield from self._wait(lambda: D.session_file("restore", path))
             except SessionRefused as e:
-                self.say(f"[xestrata] split: the session file was refused ({e}); the decode engine reads the prompt "
+                self.say(f"[icarus] split: the session file was refused ({e}); the decode engine reads the prompt "
                          "itself")
                 return
             except EngineDied as e:
                 if not D.alive():
                     raise
-                self.say(f"[xestrata] split: the prefill engine failed while saving ({e}); the decode engine reads the "
+                self.say(f"[icarus] split: the prefill engine failed while saving ({e}); the decode engine reads the "
                          "prompt itself")
                 self.heal()
                 return
             rec.update(save_ms=float(saved["ms"]), restore_ms=float(restored["ms"]), bytes=int(saved["bytes"]),
                        tokens=int(restored["tokens"]), ok=restored["tokens"] == n - 1)
             if not rec["ok"]:
-                self.say(f"[xestrata] split: the decode engine restored {restored['tokens']} tokens, not the {n - 1} "
+                self.say(f"[icarus] split: the decode engine restored {restored['tokens']} tokens, not the {n - 1} "
                          "the prompt needs; it reads the rest itself")
                 rec["ok"] = restored["tokens"] > 0
         finally:
@@ -511,7 +511,7 @@ class SplitEngine:
                     split_restore_ms=round(rec["restore_ms"], 1), split_bytes=rec["bytes"])
         D.last = last
         self.stats["last"] = {k: last[k] for k in last if k.startswith("split_")}
-        self.say(f"[xestrata] split: prompt {len(ids)} tokens read on the prefill card in "
+        self.say(f"[icarus] split: prompt {len(ids)} tokens read on the prefill card in "
                  f"{rec['prefill_ms'] / 1000:.1f} s, "
                  f"session {rec['bytes'] / 2**20:.0f} MiB saved in {rec['save_ms'] / 1000:.2f} s and restored in "
                  f"{rec['restore_ms'] / 1000:.2f} s; the decode card makes the answer")

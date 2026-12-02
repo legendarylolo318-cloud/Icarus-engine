@@ -464,11 +464,11 @@ bool df2_attn_256_pays(sycl::queue& qu, const float* q, const float* kring, cons
         const auto measured = core::timed_choice({{[&] { return trial(false); }}, {[&] { return trial(true); }}},
                                                  [&] { pq.wait_and_throw(); }, 5, 1.05, first ? 0.005 : 0.0);
         two = measured.pick == 1;
-        std::fprintf(stderr, "xestrata: DFlash2 attention %s (%.1f / %.1f us, %s)\n",
+        std::fprintf(stderr, "icarus: DFlash2 attention %s (%.1f / %.1f us, %s)\n",
                      two ? "one 256-work-item group" : "an 8-query group", measured.seconds[0] * 1e6,
                      measured.seconds[1] * 1e6, same ? "the same bytes" : "DIFFERENT BYTES");
     } else {
-        std::fprintf(stderr, "xestrata: DFlash2 attention keeps an 8-query group (the variants' bytes differ)\n");
+        std::fprintf(stderr, "icarus: DFlash2 attention keeps an 8-query group (the variants' bytes differ)\n");
     }
     return choices.put(qu.get_device(), key, two);
 }
@@ -490,7 +490,7 @@ void df2_attention(const float* q, const float* kring, const float* vring, const
         if (v == nullptr || *v == '\0' || std::string(v) == "auto") return 0;
         if (v[0] == '1' && v[1] == '\0') return 1;
         if (v[0] == '0' && v[1] == '\0') return -1;
-        throw std::runtime_error("xestrata: XESTRATA_DF2_ATTN_256 must be auto, 0 or 1");
+        throw std::runtime_error("icarus: XESTRATA_DF2_ATTN_256 must be auto, 0 or 1");
     }();
     const int forced = g_attn_variant != 0 ? (g_attn_variant == 2 ? 1 : -1) : env;
     const bool two = forced == 1 ||
@@ -670,7 +670,7 @@ void df2_gemm(const Df2Mat* mats, int n, const void* xq, const float* xd, int n_
                         {[&] { for (int r = 0; r < 4; ++r) gemm_nc<true, true>(qu, w, dpl, mats[i].y, mats[i].n_out, n_in, xqp, xd, ncols); return true; }}
                     }, [&] { qu.wait_and_throw(); }, 5, 1.10, first ? 0.005 : 0.0);
                     pair16 = choices.put(qu.get_device(), key, measured.pick == 1);
-                    std::fprintf(stderr, "xestrata: DFlash2 Q4 GEMM %s (%d x %d x %d; %.1f / %.1f us)\n",
+                    std::fprintf(stderr, "icarus: DFlash2 Q4 GEMM %s (%d x %d x %d; %.1f / %.1f us)\n",
                                  pair16 ? "paired subgroup" : "one subgroup", mats[i].n_out, n_in, ncols,
                                  measured.seconds[0] * 1e6 / 4, measured.seconds[1] * 1e6 / 4);
                 }

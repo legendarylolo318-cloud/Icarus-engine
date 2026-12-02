@@ -90,7 +90,7 @@ except Exception:
 json.dump(rounds, open(sys.argv[2], "w"))
 
 text = open(log, errors="replace").read()
-reqs = [(int(a), int(b)) for a, b in re.findall(r"xestrata serve: prompt (\d+) tokens = (\d+) reused", text)]
+reqs = [(int(a), int(b)) for a, b in re.findall(r"icarus serve: prompt (\d+) tokens = (\d+) reused", text)]
 print("requests (prompt tokens, reused):", reqs)
 print(
     "slot gave back lines:",

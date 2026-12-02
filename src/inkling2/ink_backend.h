@@ -133,7 +133,7 @@ public:
     virtual bool selfcheck(std::string& err) = 0;
 };
 
-// The GPU backend (sycl/ink_sycl_backend.cpp): the engine's one, on the GPU XeStrata selected.  Upstream's CPU,
+// The GPU backend (sycl/ink_sycl_backend.cpp): the engine's one, on the GPU Icarus selected.  Upstream's CPU,
 // CUDA, HIP, Metal and dual-GPU backends are not taken (XeStrata runs NVIDIA's and AMD's GPUs through the same SYCL
 // kernels).
 std::unique_ptr<InkBackend> make_sycl_backend();

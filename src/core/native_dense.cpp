@@ -197,7 +197,7 @@ bool hc_q8_faster(const WeightTable& table, const std::vector<std::pair<WeightRe
             strata::kernels::fused_gr_time_q8(w, 1, 20, stream, b1, q1, f1);
             strata::kernels::fused_gr_time_q8(w, 4, 20, stream, b4, q4, f4);
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "xestrata: XESTRATA_HC_Q8: timing the read failed (%s): the BF16 read\n", e.what());
+            std::fprintf(stderr, "icarus: XESTRATA_HC_Q8: timing the read failed (%s): the BF16 read\n", e.what());
             return false;
         }
         // the read with the launch that quantizes mixed after it, or (the 32-column Q8_0 up) writing the q8_1 itself
@@ -210,7 +210,7 @@ bool hc_q8_faster(const WeightTable& table, const std::vector<std::pair<WeightRe
         const double best = fuse ? f1 + f4 : q1 + q4;
         const bool faster = best < 0.99 * (b1 + b4);
         strata::kernels::fused_gr_set_q8_fuse(faster && fuse);
-        std::fprintf(stderr, "xestrata: XESTRATA_HC_Q8: the hyper-connection read and mixed's q8_1, 1 and 4 tokens: BF16 "
+        std::fprintf(stderr, "icarus: XESTRATA_HC_Q8: the hyper-connection read and mixed's q8_1, 1 and 4 tokens: BF16 "
                              "%.1f + %.1f us, Q8_0 %.1f + %.1f us, Q8_0 writing the q8_1 %.1f + %.1f us: the %s read "
                              "(XESTRATA_HC_Q8=0/1 picks one)\n",
                      b1, b4, q1, q4, f1, f4, faster ? (fuse ? "Q8_0 (q8_1 in the read)" : "Q8_0") : "BF16");
@@ -342,7 +342,7 @@ uint64_t block_target() {
         uint64_t s = 512ull << 20;
         while (s < most && !freed_shows(s)) s *= 2;
         s = std::min(s, most);
-        std::fprintf(stderr, "xestrata: this driver keeps freed device allocations: the layers' projections in blocks "
+        std::fprintf(stderr, "icarus: this driver keeps freed device allocations: the layers' projections in blocks "
                              "of %llu MiB, which it gives back\n", (unsigned long long) (s >> 20));
         return s;
     });
@@ -772,7 +772,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
             const double share = strata::gpu::mem_info(&free_b, &total_b) && free_b + q8_bytes > 0
                                      ? (double) q8_bytes / (double) (free_b + q8_bytes) : 1.0;
             if (!hc_side_ && share > 0.05) {
-                std::fprintf(stderr, "xestrata: XESTRATA_HC_Q8: the Q8_0 hyper-connection projections would take %.1f%% "
+                std::fprintf(stderr, "icarus: XESTRATA_HC_Q8: the Q8_0 hyper-connection projections would take %.1f%% "
                                      "of the free VRAM from the expert cache: the BF16 read (XESTRATA_HC_Q8=1 keeps "
                                      "them)\n", 100.0 * share);
                 hc_q8.clear();
@@ -834,10 +834,10 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                                                                                  : "off: the BF16 read, or no VRAM for the copies"));
         }
         if (!hc_q8_refs_.empty())
-            std::fprintf(stderr, "xestrata: XESTRATA_HC_Q8: %.2f GiB of Q8_0 hyper-connection projections (%zu)\n",
+            std::fprintf(stderr, "icarus: XESTRATA_HC_Q8: %.2f GiB of Q8_0 hyper-connection projections (%zu)\n",
                          (double) hc_q8_bytes / 1073741824.0, hc_q8_refs_.size());
         else if (hc_q8_short)
-            std::fprintf(stderr, "xestrata: XESTRATA_HC_Q8: no VRAM for the Q8_0 hyper-connection projections, the BF16 "
+            std::fprintf(stderr, "icarus: XESTRATA_HC_Q8: no VRAM for the Q8_0 hyper-connection projections, the BF16 "
                                  "read\n");
         return true;
     } catch (const std::exception& error) {

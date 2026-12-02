@@ -709,7 +709,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     // The stamps are recorded in the window graph, so they need a clock a kernel reads: without one the profile is off
     // rather than the capture failing.  Level Zero native commands and profiling tags cannot be recorded in a graph.
     if (prof_on_ && !strata::kernels::gpu_stamp_available()) {
-        std::fprintf(stderr, "xestrata verify: XESTRATA_VERIFY_PROFILE needs a device-scope clock (ext_oneapi_clock_device), "
+        std::fprintf(stderr, "icarus verify: XESTRATA_VERIFY_PROFILE needs a device-scope clock (ext_oneapi_clock_device), "
                              "which this device does not have; the stage profile is off\n");
         prof_on_ = false;
     }
@@ -770,7 +770,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         fetch_branch_ = fetch_side_ != nullptr && !no_branch &&
                         (fv != nullptr ? std::strtol(fv, nullptr, 10) != 0 : df_branch_);
         if (no_branch && (v != nullptr || fv != nullptr))
-            std::fprintf(stderr, "xestrata verify: no graph branches in the windows on this device: its graph launch "
+            std::fprintf(stderr, "icarus verify: no graph branches in the windows on this device: its graph launch "
                                  "would wait behind the window's wait for the CPU (XESTRATA_DF_BRANCH and "
                                  "XESTRATA_FETCH_BRANCH ignored)\n");
     }
@@ -780,7 +780,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
     {
         if (win_.segmented())
-            std::fprintf(stderr, "xestrata verify: the GPU's running kernels do not see the host's writes: each window "
+            std::fprintf(stderr, "icarus verify: the GPU's running kernels do not see the host's writes: each window "
                                  "runs as segments the host launches (slower)\n");
     }
     // E-6: a layer whose routed experts are all resident is planned on the device (XESTRATA_VERIFY_DEVICE_PLAN=1: on;
@@ -795,7 +795,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     // a latent pack keeps the host plan: the plan's activation-row rewrite reads the doorbell's mapped ids, which
     // the resident / device-plan graphs do not write (their speed is a later measurement)
     if (win_.latent()) { device_plan_ = false; res_graph_ = false; }
-    std::fprintf(stderr, "xestrata verify: window up to %d tokens, %.1f MiB of device buffers\n", max_t,
+    std::fprintf(stderr, "icarus verify: window up to %d tokens, %.1f MiB of device buffers\n", max_t,
                  (double) count.used / 1048576.0);
     return true;
 }
@@ -1691,7 +1691,7 @@ bool Verifier::capture(int T, std::string& err) {
     {   // said before the capture: a process that exits inside it leaves this line as the trace (upstream 0f931943)
         size_t total_b = 0;
         if (strata::gpu::mem_info(&free0, &total_b))
-            std::fprintf(stderr, "xestrata verify: capturing the %d-token window (%zu MiB of VRAM free)\n", T, free0 >> 20);
+            std::fprintf(stderr, "icarus verify: capturing the %d-token window (%zu MiB of VRAM free)\n", T, free0 >> 20);
     }
     if (!strata::gpu::begin_capture(cs_)) {
         err = "verify: begin capture failed";
@@ -1721,10 +1721,10 @@ bool Verifier::capture(int T, std::string& err) {
     if (win_.segmented()) segs_[T].push_back(last);
     else exec_[T] = last;
     if (strata::env_get("VERIFY_NODES") != nullptr)   // what the window graph holds (SYCL names no kernels)
-        std::fprintf(stderr, "xestrata verify: the %d-token window graph has %zu nodes\n", T,
+        std::fprintf(stderr, "icarus verify: the %d-token window graph has %zu nodes\n", T,
                      strata::gpu::graph_nodes(win_.segmented() ? segs_[T].back() : exec_[T]));
     const bool synced = strata::gpu::stream_sync(cs_);
-    std::fprintf(stderr, "xestrata verify: captured the %d-token window (sync %s)\n", T,
+    std::fprintf(stderr, "icarus verify: captured the %d-token window (sync %s)\n", T,
                  synced ? "ok" : strata::gpu::last_error());
     graph_free0_ = free0;   // what the graph takes shows at its first run, measured once run() has the window's tokens
     return true;
@@ -1762,7 +1762,7 @@ bool Verifier::capture_res(int T, std::string& err) {
         return false;
     }
     const bool synced = strata::gpu::stream_sync(cs_);
-    std::fprintf(stderr, "xestrata verify: captured the %d-token window with every expert resident (sync %s)\n", T,
+    std::fprintf(stderr, "icarus verify: captured the %d-token window with every expert resident (sync %s)\n", T,
                  synced ? "ok" : strata::gpu::last_error());
     return true;
 }
@@ -2013,7 +2013,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
                 for (int64_t v = 0; v < n_vocab_; ++v) bad += !std::isfinite(h[(size_t) t * n_vocab_ + v]);
                 if (bad) {
                     reported = true;
-                    std::fprintf(stderr, "xestrata dbg: verify window at position %lld, row %d: %lld of %lld logits non-finite "
+                    std::fprintf(stderr, "icarus dbg: verify window at position %lld, row %d: %lld of %lld logits non-finite "
                                          "(token out %d)\n", (long long) pos0, t, (long long) bad, (long long) n_vocab_, out[t]);
                 }
             }
@@ -2134,7 +2134,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
     slot_sp_.assign(slots.size(), sampling_);   // greedy until set_slot_sampling
     slot_bias_dev_.assign(slots.size(), nullptr);
     slot_tail_.assign(slots.size(), {});
-    std::fprintf(stderr, "xestrata verify: batch windows of up to %lld sequences\n", (long long) S);
+    std::fprintf(stderr, "icarus verify: batch windows of up to %lld sequences\n", (long long) S);
     return true;
 }
 
@@ -2171,7 +2171,7 @@ bool Verifier::capture_batch(const int* rows, int S, int hbase, std::string& err
     const bool synced = strata::gpu::stream_sync(cs_);
     std::string list;
     for (int t = 0; t < S; ++t) list += (t ? "," : "") + std::to_string(rows[t]);
-    std::fprintf(stderr, "xestrata verify: captured the batch window over slots %s (sync %s)\n", list.c_str(),
+    std::fprintf(stderr, "icarus verify: captured the batch window over slots %s (sync %s)\n", list.c_str(),
                  synced ? "ok" : strata::gpu::last_error());
     return true;
 }
@@ -2530,7 +2530,7 @@ bool Verifier::init_deferred_commit(int rows, std::string& err) {
         return false;
     }
     dc_rows_ = rows;
-    std::fprintf(stderr, "xestrata verify: pipelined batch windows commit after the verdict (layers [%lld, %lld), %d rows, "
+    std::fprintf(stderr, "icarus verify: pipelined batch windows commit after the verdict (layers [%lld, %lld), %d rows, "
                          "%.1f MiB saved rows)\n", (long long) lb_, (long long) le_, rows, (double) bytes / 1048576.0);
     return true;
 }
@@ -2920,7 +2920,7 @@ void Verifier::note_nonfinite(int T, const int64_t* pos_b) {
         const long long k = g_nf_windows.fetch_add(1) + 1;
         if (nf_mask_ == 0 && std::find(inject.begin(), inject.end(), k) != inject.end()) {
             nf_mask_ = 1u;
-            std::fprintf(stderr, "xestrata verify: XESTRATA_NAN_INJECT: window %lld reported as non-finite\n", k);
+            std::fprintf(stderr, "icarus verify: XESTRATA_NAN_INJECT: window %lld reported as non-finite\n", k);
         }
     }
     for (int t = 0; t < T && nf_row_ < 0; ++t)

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Finish marks of a model folder that cannot be written are kept in XeStrata's own folder (so a big model file is
+"""Finish marks of a model folder that cannot be written are kept in Icarus's own folder (so a big model file is
 hashed once, not on every launch); a pinned file copied in by hand is checked here, without the network; and a
 preparation tool fetches llama.cpp only when it runs without it (upstream b3c390914).
 

@@ -50,7 +50,7 @@ public:
     static bool preflight(int device, double& free_gib, std::string& err);
     /// `fit`: up to `slots` as far as the device's free memory takes them (HELPER on, after an image job that kept
     /// part of the card), instead of refusing when they do not all fit.
-    /// `allow_device0`: GPU 0 too, for a process that has no other GPU taking its dense work (xestrata-net-worker); the
+    /// `allow_device0`: GPU 0 too, for a process that has no other GPU taking its dense work (icarus-net-worker); the
     /// engines' helpers are GPUs 1 and up beside a primary.
     bool open(int device, int slots, int64_t layers, int64_t experts,
               const std::vector<std::pair<int32_t, int32_t>>& ranked,

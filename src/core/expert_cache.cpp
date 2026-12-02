@@ -319,7 +319,7 @@ bool g_cache_vmm = false;   // set_vmm
 void note_free_query_error(const char* where) {
     static std::atomic<bool> said{false};
     if (!said.exchange(true))
-        std::fprintf(stderr, "xestrata: the GPU's free memory could not be read (%s); the expert cache is sized at %s without that check\n",
+        std::fprintf(stderr, "icarus: the GPU's free memory could not be read (%s); the expert cache is sized at %s without that check\n",
                      strata::gpu::last_error(), where);
 }
 
@@ -435,7 +435,7 @@ bool ExpertCache::open(int64_t n_slots, int64_t n_layers, int64_t n_expert, int6
                 std::vector<uint64_t> off((size_t) n_slots + 1, 0);
                 for (size_t i = 0; i < (size_t) n_slots; ++i) off[i + 1] = off[i] + (uint64_t) blob_bytes;
                 if (alloc_pieces(off, piece, true, &fitted, err)) {
-                    std::fprintf(stderr, "xestrata: expert cache: the one allocation of %lld MiB was refused; %lld slots "
+                    std::fprintf(stderr, "icarus: expert cache: the one allocation of %lld MiB was refused; %lld slots "
                                          "(%lld MiB) taken in pieces instead\n",
                                  (long long) (want >> 20), (long long) fitted,
                                  (long long) (slot_end(fitted) >> 20));
@@ -587,7 +587,7 @@ bool ExpertCache::open_sized(const std::vector<int64_t>& slot_bytes, int64_t n_l
         const uint64_t piece = std::min(std::max<uint64_t>(want / 8, 256u << 20), max_alloc_bytes());
         int64_t fitted = 0;
         if (alloc_refused_ && want > piece && alloc_pieces(off, piece, true, &fitted, err)) {
-            std::fprintf(stderr, "xestrata: expert cache: the one allocation of %lld MiB was refused; %lld slots "
+            std::fprintf(stderr, "icarus: expert cache: the one allocation of %lld MiB was refused; %lld slots "
                                  "(%lld MiB) taken in pieces instead\n",
                          (long long) (want >> 20), (long long) fitted, (long long) (slot_end(fitted) >> 20));
             start_tables(fitted, n_layers, n_expert, mx);   // seeds the layers' cursors on these slots (#369)

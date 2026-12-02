@@ -68,7 +68,7 @@ class DebugLog:
     def _say(self, e: Exception, what: str = "write to") -> None:
         if what not in self.said:
             self.said.add(what)
-            print(f"[xestrata] debug chat log: could not {what} {self.folder} ({getattr(e, 'strerror', None) or e}); "
+            print(f"[icarus] debug chat log: could not {what} {self.folder} ({getattr(e, 'strerror', None) or e}); "
                   "the requests go on", flush=True)
 
     def picture(self, data: bytes, ext: str) -> str:

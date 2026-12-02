@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 """tools/strata_mcp.py - an MCP server that lets an AI assistant install, start, check and stop Strata.
 
-    claude mcp add xestrata -- python3 /path/to/XeStrata/tools/strata_mcp.py
+    claude mcp add icarus -- python3 /path/to/XeStrata/tools/strata_mcp.py
 
 Add it to Claude Code, Claude Desktop, Cursor, VS Code, Codex ... (docs/DETAILS.md, "Manage Strata from your AI
 assistant", has the snippets) and ask your AI "install Strata for this PC", "start Strata", "is Strata running?".
@@ -14,7 +14,7 @@ strata_install, strata_start, strata_stop, strata_logs, strata_benchmark, strata
 
 Safety: no tool takes a shell command or a free path.  Every argument is checked against setup.py's own choices
 (models, families, contexts ...); the only path argument (install's data_dir) must be the Strata data folder, a folder
-inside the Strata folder, or a new folder named XeStrata* outside the system folders.  Setup and the model run as
+inside the Strata folder, or a new folder named Icarus* outside the system folders.  Setup and the model run as
 background processes this server starts itself; it keeps their process id and start time in .strata-mcp/ and only
 ever stops a process it started (a Strata started elsewhere, e.g. from its own window, is only asked over its API to
 unload the model).
@@ -819,11 +819,11 @@ class Strata:
             fam, model, why = "coder", "IQ1_M", (f"{ram:.0f} GB of RAM: the full model needs ~48 GB; the Coder "
                                                  "(half the experts, best for code) needs ~32 GB")
         else:
-            return {"family": None, "model": None, "why": f"{ram:.0f} GB of RAM: XeStrata needs 32 GB or more "
+            return {"family": None, "model": None, "why": f"{ram:.0f} GB of RAM: Icarus needs 32 GB or more "
                                                           "(the smallest model, the Coder, keeps ~23 GB of experts in "
                                                           "RAM)"}
         if hw.get("cpu", {}).get("avx2") is False:
-            return {"family": None, "model": None, "why": "this CPU has no AVX2; XeStrata needs at least AVX2"}
+            return {"family": None, "model": None, "why": "this CPU has no AVX2; Icarus needs at least AVX2"}
         ctx = 32768 if vram < 14 else 65536 if vram < 20 else 131072
         if best.get("integrated"):
             notes.append("the processor's own graphics: it runs, but slowly (its memory is the system RAM)")
@@ -904,7 +904,7 @@ class Strata:
         if st == 0:
             return None
         if st != 200 or not isinstance(health, dict) or health.get("service") != "strata":
-            return {"port": port, "other": True, "note": "something else answers on this port (not an XeStrata server)"}
+            return {"port": port, "other": True, "note": "something else answers on this port (not an Icarus server)"}
         info = {"port": port, "url": base, "model": health.get("model"), "context": health.get("max_context"),
                 "images": health.get("images"), "loaded": health.get("loaded"),
                 "api_key_required": bool(health.get("api_key"))}
@@ -1024,8 +1024,8 @@ def tool_defs(models: dict, families: dict, contexts: list) -> list:
                                       "'coder-iq1_m', 'swift-iq3_xxs'); default: the most recently used one"}
     ro = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
     return [
-        {"name": "strata_status", "title": "XeStrata status",
-         "description": "Is XeStrata (the local AI model server) running, and what is installed? Reports the running "
+        {"name": "strata_status", "title": "Icarus status",
+         "description": "Is Icarus (the local AI model server) running, and what is installed? Reports the running "
                         "server (model, engine version, context, busy or idle, VRAM/RAM in use), the installed models "
                         "and data folder, an install in progress, this PC's hardware (OS, CPU, RAM, GPUs, free disk) "
                         "and the model size setup recommends for this PC. Read-only; call it first.",
@@ -1034,15 +1034,15 @@ def tool_defs(models: dict, families: dict, contexts: list) -> list:
              "hardware": {"type": "boolean", "description": "include the hardware check and the recommendation "
                                                             "(default true; takes a second or two)"}}},
          "annotations": ro},
-        {"name": "strata_models", "title": "XeStrata models",
-         "description": "The models and sizes XeStrata's setup offers (families: qwen = Qwen3.8-Flash-Next, swift = "
+        {"name": "strata_models", "title": "Icarus models",
+         "description": "The models and sizes Icarus's setup offers (families: qwen = Qwen3.8-Flash-Next, swift = "
                         "Swift 1.5, coder = the Coder), with download size, RAM needed, "
                         "whether each fits this PC, which are installed, the context lengths, and the recommendation. "
                         "Read-only.",
          "inputSchema": {"type": "object", "additionalProperties": False, "properties": {}},
          "annotations": ro},
-        {"name": "strata_install", "title": "Install XeStrata",
-         "description": "Install an XeStrata model on this PC by running XeStrata's setup non-interactively in the "
+        {"name": "strata_install", "title": "Install Icarus",
+         "description": "Install an Icarus model on this PC by running Icarus's setup non-interactively in the "
                         "background (Python packages, the engine, a 58-111 GB model download, preparation, start "
                         "script). Without confirm=true it only returns the plan (what would be downloaded, disk "
                         "space): show it to the user and call again with confirm=true once they agree. Returns at "
@@ -1070,16 +1070,16 @@ def tool_defs(models: dict, families: dict, contexts: list) -> list:
              "port": {**port, "description": "the port the model will listen on (default 8095)"},
              "data_dir": {"type": "string", "maxLength": 260,
                           "description": "where the model files go (default: the XeStrata-data folder next to the "
-                                         "XeStrata folder). Only the current data folder, a folder inside the "
-                                         "XeStrata folder, or a new absolute path whose last folder is named "
-                                         "XeStrata... (e.g. /mnt/big/XeStrata-data) outside system folders"},
+                                         "Icarus folder). Only the current data folder, a folder inside the "
+                                         "Icarus folder, or a new absolute path whose last folder is named "
+                                         "Icarus... (e.g. /mnt/big/XeStrata-data) outside system folders"},
              "confirm": {"type": "boolean", "description": "true = really start the install (after the user agreed "
                                                            "to the plan and the download size)"},
              "cancel": {"type": "boolean", "description": "true = stop the install in progress"}}},
          "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True,
                          "openWorldHint": True}},
-        {"name": "strata_start", "title": "Start XeStrata",
-         "description": "Start an installed XeStrata model in the background (as its start script does, without "
+        {"name": "strata_start", "title": "Start Icarus",
+         "description": "Start an installed Icarus model in the background (as its start script does, without "
                         "opening a browser) and wait until it answers. Loading takes 1-3 minutes and the PC can be "
                         "slow meanwhile; if it is not ready within wait_seconds this returns 'loading' - check again "
                         "with strata_status. The model keeps running until strata_stop.",
@@ -1092,9 +1092,9 @@ def tool_defs(models: dict, families: dict, contexts: list) -> list:
                                              "a tool call after 60 s)"}}},
          "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True,
                          "openWorldHint": False}},
-        {"name": "strata_stop", "title": "Stop XeStrata",
-         "description": "Stop the XeStrata model: the engine is unloaded through the server's own API (it frees its "
-                        "VRAM and RAM itself), then the server this tool started is ended. An XeStrata started "
+        {"name": "strata_stop", "title": "Stop Icarus",
+         "description": "Stop the Icarus model: the engine is unloaded through the server's own API (it frees its "
+                        "VRAM and RAM itself), then the server this tool started is ended. An Icarus started "
                         "elsewhere (e.g. its own window) is only unloaded - close its window to end it. Refuses while "
                         "a request is running unless force=true.",
          "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
@@ -1102,8 +1102,8 @@ def tool_defs(models: dict, families: dict, contexts: list) -> list:
              "force": {"type": "boolean", "description": "stop even while a request is running"}}},
          "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True,
                          "openWorldHint": False}},
-        {"name": "strata_logs", "title": "XeStrata logs",
-         "description": "The last lines of an XeStrata log: 'server' (the model server this tool started: loading, "
+        {"name": "strata_logs", "title": "Icarus logs",
+         "description": "The last lines of an Icarus log: 'server' (the model server this tool started: loading, "
                         "requests, errors), 'engine' (the engine's own log for a model), 'setup' (the install). "
                         "Default: the setup log while an install runs, else the server log. Read-only.",
          "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
@@ -1111,16 +1111,16 @@ def tool_defs(models: dict, families: dict, contexts: list) -> list:
              "model": installed_model,
              "lines": {"type": "integer", "minimum": 1, "maximum": 500, "description": "default 80"}}},
          "annotations": ro},
-        {"name": "strata_benchmark", "title": "XeStrata speed test",
-         "description": "A short fixed request (greedy, thinking off) through the running XeStrata server; reports "
+        {"name": "strata_benchmark", "title": "Icarus speed test",
+         "description": "A short fixed request (greedy, thinking off) through the running Icarus server; reports "
                         "the output speed (tokens/s) and prompt speed. Takes 10-60 s. Refuses while the model is "
                         "busy.",
          "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
              "port": port,
              "max_tokens": {"type": "integer", "minimum": 16, "maximum": 512, "description": "default 200"}}},
          "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}},
-        {"name": "strata_connect_info", "title": "Connect to XeStrata",
-         "description": "How to point other apps at the local XeStrata server: the OpenAI and Anthropic base URLs, "
+        {"name": "strata_connect_info", "title": "Connect to Icarus",
+         "description": "How to point other apps at the local Icarus server: the OpenAI and Anthropic base URLs, "
                         "the model id, whether an API key is needed, and ready-to-paste settings for Claude Code, "
                         "Codex CLI, the OpenAI SDK, curl, Cursor/Continue/Open WebUI. Read-only.",
          "inputSchema": {"type": "object", "additionalProperties": False, "properties": {"port": port}},
@@ -1173,13 +1173,13 @@ class Tools:
             out["ports_used_by_other_programs"] = others
         if running:
             r = running[0]
-            summary = (f"XeStrata is running on port {r['port']}: {r.get('model')}"
+            summary = (f"Icarus is running on port {r['port']}: {r.get('model')}"
                        + (", busy" if r.get("busy") else ", idle")
                        + ("" if r.get("loaded", True) else " (model unloaded; the next request loads it)"))
         elif "loading" in out:
-            summary = f"XeStrata is loading {out['loading']['model']} (port {out['loading']['port']})"
+            summary = f"Icarus is loading {out['loading']['model']} (port {out['loading']['port']})"
         else:
-            summary = "XeStrata is not running"
+            summary = "Icarus is not running"
         inst = s.installed()
         job = s.install_job()
         if job:
@@ -1229,9 +1229,9 @@ class Tools:
         if n == current or is_inside(n, norm(s.root)) or n == norm(s.root.parent / "XeStrata-data"):
             pass
         else:
-            if not p.name.lower().startswith("xestrata"):
-                raise ToolError(f"data_dir {raw!r}: a new data folder must be named XeStrata... (e.g. "
-                                f"{p.parent / 'XeStrata-data'}), so that no other folder is filled with "
+            if not p.name.lower().startswith(("icarus", "xestrata")):   # XeStrata: the earlier name
+                raise ToolError(f"data_dir {raw!r}: a new data folder must be named Icarus... (e.g. "
+                                f"{p.parent / 'Icarus-data'}), so that no other folder is filled with "
                                 "model files")
             if not p.parent.is_dir():
                 raise ToolError(f"data_dir {raw!r}: its parent folder {p.parent} does not exist")
@@ -1276,7 +1276,7 @@ class Tools:
             plan, args = self.install_plan(family, model, context, vision, kv, gpu, port, data_dir)
             tracked = s.tracked_server()
             if tracked and not tracked.get("ended"):
-                raise ToolError("XeStrata is running (started by strata_start): stop it first with strata_stop - setup "
+                raise ToolError("Icarus is running (started by strata_start): stop it first with strata_stop - setup "
                                 "may update the engine files it uses")
             if not confirm:
                 return {"summary": f"Plan: install {plan['title']} ({plan['download_gb']:.0f} GB download"
@@ -1291,7 +1291,7 @@ class Tools:
         s = self.s
         models, families, contexts, _src = s.tables()
         if sys.version_info < (3, 10):
-            raise ToolError("this Python is too old: XeStrata's setup needs Python 3.10+; run ./setup.sh once instead "
+            raise ToolError("this Python is too old: Icarus's setup needs Python 3.10+; run ./setup.sh once instead "
                             "(it installs Python)")
         hw = s.hardware()
         rec = s.recommend(hw)
@@ -1411,21 +1411,21 @@ class Tools:
             tracked = s.tracked_server()
             if tracked and not tracked.get("ended"):
                 info = s.probe(tracked["port"])
-                return {"summary": f"XeStrata is already {'running' if info else 'loading'} ({tracked.get('model')}, "
+                return {"summary": f"Icarus is already {'running' if info else 'loading'} ({tracked.get('model')}, "
                                    f"port {tracked['port']}, started by this MCP server)"
                                    + ("" if tracked.get("model") == desc["model"] else
                                       ": stop it first (strata_stop) to start another model"),
                         "server": info}
             info = s.probe(port, deep=False)
             if info and not info.get("other"):
-                return {"summary": f"an XeStrata server already runs on port {port} ({info.get('model')}), started "
+                return {"summary": f"an Icarus server already runs on port {port} ({info.get('model')}), started "
                                    "outside this MCP server; stop it (close its window) or use another port",
                         "server": info}
             if info or not port_free(port):
                 raise ToolError(f"port {port} is used by another program; choose another port (port=...)")
             py = s.run_python()
             if not Path(py).exists():
-                raise ToolError("XeStrata's Python environment (.venv) is missing: run the install again")
+                raise ToolError("Icarus's Python environment (.venv) is missing: run the install again")
             cmd = [py, str(s.root / "serve" / "server.py"), "--engine", "xestrata", "--config", str(cfg_path),
                    "--port", str(port)]
             if gpu is not None:
@@ -1457,15 +1457,15 @@ class Tools:
                 tail = read_tail(log_path, 15)
                 end_group_leftovers(p.pid)
                 s.save_state("server", None)
-                raise ToolError(f"XeStrata stopped while starting (exit code {p.poll()}). Its last output:\n"
+                raise ToolError(f"Icarus stopped while starting (exit code {p.poll()}). Its last output:\n"
                                 + "\n".join(tail))
             info = s.probe(port)
             if info and not info.get("other"):
-                return {"summary": f"XeStrata is running: {info.get('model')} on http://127.0.0.1:{port}/v1 "
+                return {"summary": f"Icarus is running: {info.get('model')} on http://127.0.0.1:{port}/v1 "
                                    "(OpenAI and Anthropic APIs; chat page at http://127.0.0.1:" + str(port) + "/)",
                         "server": {**info, "pid": p.pid}}
             if time.time() >= end:
-                return {"summary": f"XeStrata is loading {desc['model']} (this takes 1-3 minutes; the PC may be slow "
+                return {"summary": f"Icarus is loading {desc['model']} (this takes 1-3 minutes; the PC may be slow "
                                    "meanwhile). Check with strata_status in a minute.",
                         "loading": {"pid": p.pid, "port": port,
                                     "last_log_line": (read_tail(log_path, 1) or [""])[-1] or None}}
@@ -1484,12 +1484,12 @@ class Tools:
                 key = s.api_key_for(port)
                 st, body = http_json(f"http://127.0.0.1:{port}/status", api_key=key, timeout=3)
                 if st == 200 and isinstance(body, dict) and body.get("busy") and not force:
-                    raise ToolError("a request is running on XeStrata right now; wait for it, or call strata_stop "
+                    raise ToolError("a request is running on Icarus right now; wait for it, or call strata_stop "
                                     "with force=true to stop anyway")
                 st, body = http_json(f"http://127.0.0.1:{port}/unload", "POST", api_key=key, timeout=120)
                 unloaded = (body or {}).get("status") if isinstance(body, dict) else None
                 if st == 409 and not force:
-                    raise ToolError("XeStrata is busy (a request is running or queued); call again with force=true "
+                    raise ToolError("Icarus is busy (a request is running or queued); call again with force=true "
                                     "to stop anyway")
                 proc_terminate(tracked["pid"], tracked["ident"])   # POSIX: SIGTERM = the server's own Ctrl+C path
                 clean = wait_gone(tracked["pid"], tracked["ident"], 30)
@@ -1501,7 +1501,7 @@ class Tools:
                 if gone:
                     end_group_leftovers(tracked["pid"])
                     s.save_state("server", None)
-                return {"summary": "XeStrata stopped" + ("" if gone else
+                return {"summary": "Icarus stopped" + ("" if gone else
                                                          " - but its process still runs; see strata_logs")
                                    + (" (the engine unloaded itself first)" if unloaded == "unloaded" else ""),
                         "model": tracked.get("model"), "port": port, "engine_unloaded": unloaded,
@@ -1513,16 +1513,16 @@ class Tools:
                     st, body = http_json(f"http://127.0.0.1:{p}/unload", "POST", api_key=key, timeout=120)
                     r = body.get("status") if isinstance(body, dict) else None
                     if st == 409:
-                        raise ToolError("XeStrata is busy (a request is running); try again when it is done")
+                        raise ToolError("Icarus is busy (a request is running); try again when it is done")
                     if st == 401:
-                        raise ToolError("XeStrata (started outside this MCP server) wants an API key this folder's "
+                        raise ToolError("Icarus (started outside this MCP server) wants an API key this folder's "
                                         "configs do not have; close its window to stop it")
-                    return {"summary": f"XeStrata on port {p} was started outside this MCP server (its own window or a "
+                    return {"summary": f"Icarus on port {p} was started outside this MCP server (its own window or a "
                                        f"service), so only its model was unloaded ({r}): its VRAM and RAM are free, "
                                        "but the server still listens and loads the model again on the next request. "
                                        "Close its window to end it completely.",
                             "port": p, "engine_unloaded": r}
-            return {"summary": "XeStrata is not running"}
+            return {"summary": "Icarus is not running"}
 
     # ---- strata_logs
     def strata_logs(self, source=None, model=None, lines=80) -> dict:
@@ -1541,7 +1541,7 @@ class Tools:
                 raise ToolError(f"{cfg.name} names no engine log")
             path = Path(raw)
             if not s.allowed(path):
-                raise ToolError(f"{cfg.name}'s log {raw} is outside the XeStrata folder and its data folder: not shown")
+                raise ToolError(f"{cfg.name}'s log {raw} is outside the Icarus folder and its data folder: not shown")
         if not path.exists():
             return {"summary": f"no {source} log yet ({path})", "log": str(path), "lines": []}
         tail = read_tail(path, lines)
@@ -1557,12 +1557,12 @@ class Tools:
                 target = info
                 break
         if target is None:
-            raise ToolError("XeStrata is not running: start it first (strata_start)")
+            raise ToolError("Icarus is not running: start it first (strata_start)")
         p = target["port"]
         key = s.api_key_for(p)
         st, stat = http_json(f"http://127.0.0.1:{p}/status", api_key=key, timeout=3)
         if st == 200 and isinstance(stat, dict) and (stat.get("busy") or stat.get("queued")):
-            raise ToolError("XeStrata is busy with a request; run the speed test when it is idle")
+            raise ToolError("Icarus is busy with a request; run the speed test when it is idle")
         body = {"model": target.get("model") or "xestrata", "max_tokens": max_tokens, "temperature": 0,
                 "reasoning_effort": "none", "stream": False,
                 "messages": [{"role": "user", "content": BENCH_PROMPT}]}
@@ -1607,19 +1607,19 @@ class Tools:
         key = "<your api_key from xestrata-<model>.json>" if key_needed else "none"
         base = f"http://127.0.0.1:{port}"
         return {
-            "summary": (f"XeStrata {'runs' if target else 'will run'} at {base}: OpenAI base URL {base}/v1, Anthropic "
+            "summary": (f"Icarus {'runs' if target else 'will run'} at {base}: OpenAI base URL {base}/v1, Anthropic "
                         f"base URL {base}" + (" (an API key is required)" if key_needed else " (any API key works)")),
             "running": bool(target), "openai_base_url": f"{base}/v1", "anthropic_base_url": base,
             "anthropic_messages_endpoint": f"{base}/v1/messages", "chat_page": base + "/", "model": model,
-            "api_key": ("required: the \"api_key\" value in the XeStrata folder's xestrata-<model>.json"
+            "api_key": ("required: the \"api_key\" value in the Icarus folder's xestrata-<model>.json"
                         if key_needed else "not required (send any value)"),
             "examples": {
                 "claude_code": {"env": {"ANTHROPIC_BASE_URL": base, "ANTHROPIC_AUTH_TOKEN": key,
                                         "ANTHROPIC_MODEL": "claude-sonnet-4-5"},
-                                "note": "Claude Code needs a Claude model name it knows; XeStrata ignores the name"},
+                                "note": "Claude Code needs a Claude model name it knows; Icarus ignores the name"},
                 "codex_cli": {"file": "~/.codex/config.toml",
                               "toml": f'model = "{model}"\nmodel_provider = "xestrata"\n\n[model_providers.xestrata]\n'
-                                      f'name = "XeStrata"\nbase_url = "{base}/v1"\nwire_api = "chat"'},
+                                      f'name = "Icarus"\nbase_url = "{base}/v1"\nwire_api = "chat"'},
                 "openai_python": (f'from openai import OpenAI\nclient = OpenAI(base_url="{base}/v1", api_key="{key}")\n'
                                   f'r = client.chat.completions.create(model="{model}", messages=[{{"role": "user", '
                                   f'"content": "Hello!"}}])\nprint(r.choices[0].message.content)'),
@@ -1636,7 +1636,7 @@ class Tools:
 
 
 # ------------------------------------------------------------------------------------------------ MCP over stdio
-INSTRUCTIONS = ("XeStrata runs a large AI model (Qwen3.8-Flash-Next, a mixture of experts) locally on this PC's GPU "
+INSTRUCTIONS = ("Icarus runs a large AI model (Qwen3.8-Flash-Next, a mixture of experts) locally on this PC's GPU "
                 "and RAM, with an OpenAI- and Anthropic-compatible server on http://127.0.0.1:8095. Call strata_status "
                 "first. To install: strata_install (it returns a plan; get the user's OK for the 58-111 GB download, "
                 "then call it with confirm=true; it runs in the background - call it again for progress). Then "
@@ -1681,7 +1681,7 @@ class McpServer:
             self.protocol = asked if asked in PROTOCOLS else PROTOCOL
             return self.result(rid, {"protocolVersion": self.protocol,
                                      "capabilities": {"tools": {"listChanged": False}},
-                                     "serverInfo": {"name": "xestrata", "title": "XeStrata", "version": VERSION},
+                                     "serverInfo": {"name": "xestrata", "title": "Icarus", "version": VERSION},
                                      "instructions": INSTRUCTIONS})
         if method == "ping":
             return self.result(rid, {})
@@ -1773,7 +1773,7 @@ def install_job(spec_path: str) -> int:
                 print("xestrata-mcp: .venv has no pip (an earlier run stopped half-way): making it again", flush=True)
                 shutil.rmtree(venv, ignore_errors=True)
             if not py.exists():
-                print(f"xestrata-mcp: creating XeStrata's Python environment in {venv} ...", flush=True)
+                print(f"xestrata-mcp: creating Icarus's Python environment in {venv} ...", flush=True)
                 r = subprocess.run([spec["base_python"], "-m", "venv", str(venv)])
                 if r.returncode or not py.exists():
                     print("\n  [X]  could not create the Python environment (.venv)", flush=True)
@@ -1796,9 +1796,9 @@ def install_job(spec_path: str) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="XeStrata's MCP server (stdio): install, start, check and stop XeStrata "
+    ap = argparse.ArgumentParser(description="Icarus's MCP server (stdio): install, start, check and stop Icarus "
                                              "from an AI assistant. See docs/DETAILS.md.")
-    ap.add_argument("--root", help="the XeStrata folder (default: the one this file is in)")
+    ap.add_argument("--root", help="the Icarus folder (default: the one this file is in)")
     ap.add_argument("--install-job", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if a.install_job:
@@ -1808,12 +1808,12 @@ def main(argv=None) -> int:
         return 2
     root = Path(a.root).expanduser().resolve() if a.root else DEFAULT_ROOT
     if not (root / "setup.py").is_file() or not (root / "serve" / "server.py").is_file():
-        log(f"{root} is not an XeStrata folder (no setup.py / serve/server.py)")
+        log(f"{root} is not an Icarus folder (no setup.py / serve/server.py)")
         return 2
     out = sys.stdout.buffer
     sys.stdout = sys.stderr                             # stray prints must never corrupt the protocol stream
     server = McpServer(Strata(root), out)
-    log(f"ready (XeStrata folder {root})")
+    log(f"ready (Icarus folder {root})")
     try:
         server.serve(sys.stdin.buffer)
     except KeyboardInterrupt:

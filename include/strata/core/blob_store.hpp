@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma once
 // A folder of expert blobs named by their SHA-256: what a network worker without model files keeps of the experts a host
-// sent it (xestrata-net-worker), so that the next load takes them from this machine's disk.  A blob is written under
+// sent it (icarus-net-worker), so that the next load takes them from this machine's disk.  A blob is written under
 // another name and renamed once whole, and every read is compared with its name: a damaged file is deleted and reported
 // as missing.
 

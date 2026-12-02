@@ -8,7 +8,7 @@
 
 The folder (XeStrata-<version>-windows-x64/):
 
-    xestrata.exe, xestrata-cli.exe and their .NET libraries   the launchers (launcher)
+    icarus.exe, icarus-cli.exe and their .NET libraries   the launchers (launcher)
     app/                  setup.py, serve/, tools/, data/ and gguf-py, read-only, with the PACKAGED record
     app/engine/           the engine, its SYCL runtime (intel/llvm's), libjxl's cjxl.exe and djxl.exe, and BUILD.json
     python/               Python's embeddable distribution with the packages setup and the server use
@@ -36,7 +36,7 @@ import launcher_notices
 # not use).  ze_loader.dll comes with Intel's driver, nvcuda.dll and nvml.dll with NVIDIA's, amdhip64_7.dll with AMD's.
 SYCL_DLLS = ("sycl9.dll", "ur_win_proxy_loader.dll", "ur_adapter_cuda.dll", "ur_adapter_hip.dll",
              "ur_adapter_level_zero.dll", "ur_adapter_level_zero_v2.dll", "xptifw.dll")
-ENGINE_EXES = ("xestrata-engine.exe", "xestrata-device.exe", "xestrata-image.exe", "xestrata-vision.exe")
+ENGINE_EXES = ("icarus-engine.exe", "icarus-device.exe", "icarus-image.exe", "icarus-vision.exe")
 # oneMath and its oneMKL backend (the engine's build folder's bin/), which loads oneMKL where the user installed it
 ONEMATH_DLLS = ("onemath.dll", "onemath_blas_mklgpu.dll", "onemath_blas_cublas.dll", "onemath_blas_rocblas.dll")
 # AMD GPUs' image attention: the engine's module that opens aotriton (on an AMD GPU only), aotriton's library (built
@@ -44,7 +44,7 @@ ONEMATH_DLLS = ("onemath.dll", "onemath_blas_mklgpu.dll", "onemath_blas_cublas.d
 AOTRITON_DLLS = ("xestrata_sdpa_aotriton.dll", "aotriton_v2.dll")
 # Intel GPUs' image attention: oneDNN (built in the engine's build, onednn/bin/)
 ONEDNN_DLLS = ("dnnl.dll",)
-# what a Windows PC brings (the Visual C++ runtime, which xestrata.exe checks for) and what must never be carried
+# what a Windows PC brings (the Visual C++ runtime, which icarus.exe checks for) and what must never be carried
 FORBIDDEN = ("vcruntime*.dll", "msvcp*.dll", "concrt*.dll", "ucrtbase*.dll", "api-ms-win-*.dll", "nvcuda.dll",
              "nvml.dll", "cublas*.dll", "cudart*.dll", "mkl_*.dll", "amdhip64*.dll", "amd_comgr*.dll", "rocblas*.dll",
              "*hipblaslt*.dll")
@@ -70,7 +70,7 @@ COMPONENTS = [
     *((r["name"], r["version"], r["license"], r["source"], r["texts"],
        r.get("win", []) + ([f"app/engine/{d}" for d in SYCL_DLLS] if r["version"] == "intel-llvm" else []))
       for r in ENGINE_ROWS if r.get("bundled", True)),
-    *launcher_notices.components("win-x64"),       # the launchers' parts (shared with the xestrata-gui package)
+    *launcher_notices.components("win-x64"),       # the launchers' parts (shared with the icarus-gui package)
     ("Python (embeddable distribution)", "python", "PSF-2.0 and the licenses its LICENSE.txt names",
      "https://www.python.org/", ["python:LICENSE.txt"], ["python/*.exe", "python/*.dll", "python/*.pyd"]),
     ("libjxl's cjxl and djxl (statically linked with Highway, Brotli, skcms, libpng, zlib, libjpeg-turbo, giflib, "
@@ -110,7 +110,7 @@ nuget_version = launcher_notices.nuget_version
 def unbundle_runtime(site: Path) -> None:
     """A wheel's own copy of the Visual C++ runtime (numpy's numpy.libs/msvcp140-<hash>.dll, renamed by delvewheel so
     it loads beside another copy) removed, and its binaries' imports of it renamed back to the runtime's own name, so
-    they load the one Windows has (the Visual C++ Redistributable xestrata.exe checks for): the name is rewritten in
+    they load the one Windows has (the Visual C++ Redistributable icarus.exe checks for): the name is rewritten in
     place, the rest of the field filled with NULs."""
     for lib in sorted(site.glob("*.libs/*.dll")):
         m = re.fullmatch(r"(?i)(msvcp140(?:_\w+)?|vcruntime140(?:_1)?|concrt140)-[0-9a-f]+\.dll", lib.name)
@@ -137,7 +137,7 @@ def main() -> None:
     ap.add_argument("--mkl-version", required=True, help="the oneMKL the engine was built with, 2026.2.0")
     a = ap.parse_args()
 
-    top_name = f"XeStrata-{a.version}-windows-x64"
+    top_name = f"Icarus-{a.version}-windows-x64"
     top = a.out / top_name
     shutil.rmtree(top, ignore_errors=True)
     top.mkdir(parents=True)
@@ -188,7 +188,7 @@ def main() -> None:
                                    f"onemkl-license=={a.mkl_version}"]}, "lib_dirs": []},
         indent=1) + "\n")
 
-    # ---- Python: the embeddable distribution without its Visual C++ runtime (the user's, which xestrata.exe checks)
+    # ---- Python: the embeddable distribution without its Visual C++ runtime (the user's, which icarus.exe checks)
     # and its ._pth (which would leave the script's folder off sys.path: setup.py imports serve/ from beside it), and
     # the wheels unpacked into its site-packages
     py = top / "python"
@@ -218,7 +218,7 @@ def main() -> None:
                 "jxl": a.jxl.parent.name.removeprefix("jxl-"),   # windows.sh's jxl-<version>/x64-windows-static
                 "rocm": "ROCm 7.1 (Ubuntu 26.04's)"}             # tools/package/win_rocm.sh's
     sycl_rec = json.loads((a.sycl / "XESTRATA.json").read_text())
-    versions["intel-llvm"] = f"{sycl_rec['tag']} ({sycl_rec['commit'][:12]}, with XeStrata's patches)"
+    versions["intel-llvm"] = f"{sycl_rec['tag']} ({sycl_rec['commit'][:12]}, with Icarus's patches)"
     # the fork's tag the engine's build fetched (CMakeLists.txt pins it)
     m = re.search(r"tags/([\w.-]+)\.tar\.gz", (a.engine / "CMakeCache.txt").read_text())
     versions["onemath"] = m.group(1) if m else "the archive CMakeLists.txt pins"
@@ -306,7 +306,7 @@ def main() -> None:
 
     notices = [engine_notices.entry({"name": name, "license": license_, "source": source}, version,
                                     [read(k) for k in kept])
-               for name, version, license_, source, kept in rows[1:len(COMPONENTS)]]   # not XeStrata's own
+               for name, version, license_, source, kept in rows[1:len(COMPONENTS)]]   # not Icarus's own
     notices += [engine_notices.entry(r, r["version"], []) for r in ENGINE_ROWS if not r.get("bundled", True)]
     (eng / "NOTICES.json").write_text(json.dumps(notices, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 

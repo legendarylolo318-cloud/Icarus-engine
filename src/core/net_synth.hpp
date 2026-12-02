@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #pragma once
-// Synthetic native experts for the network expert link's test and bench (net_experts_test, xestrata-net-bench): a blob
+// Synthetic native experts for the network expert link's test and bench (net_experts_test, icarus-net-bench): a blob
 // in a ggml type's layout, made from an index by ggml's own quantizer, so the worker's arithmetic is the real kernels'
 // on weights of the real size without a model.  The blob of an index is the same on every run and machine.
 

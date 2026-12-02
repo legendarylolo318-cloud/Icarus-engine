@@ -115,10 +115,10 @@ def verdict(fp: dict, table: dict) -> tuple[str, str]:
     architectures is "unlisted": the engine's kernels decide (setup's --inspect of a file asks it)."""
     known = {k: v for k, v in table.items() if not k.startswith("_")}
     if fp["arch"] in PLAIN_ARCHS:
-        return "unlisted", (f"a model of architecture {fp['arch']}, which XeStrata's other models have (Ornith-1.5, "
+        return "unlisted", (f"a model of architecture {fp['arch']}, which Icarus's other models have (Ornith-1.5, "
                             "Qwen3.6-35B-A3B, Qwen3.5-9B, llm-jp-4.1, GLM-5.3-Flash): " + OWN)
     if fp["arch"] != ARCH:
-        return "no", (f"not a model XeStrata runs (architecture {fp['arch']!r}): it runs Qwen3.8-Flash-Next "
+        return "no", (f"not a model Icarus runs (architecture {fp['arch']!r}): it runs Qwen3.8-Flash-Next "
                       f"({ARCH}) and the architectures " + ", ".join(PLAIN_ARCHS))
     exact = [k for k, v in known.items() if v["expert_bytes"] == fp["expert_bytes"] and v["bytes"] == fp["bytes"]
              and v["tensors"] == fp["tensors"]]
@@ -133,17 +133,17 @@ def verdict(fp: dict, table: dict) -> tuple[str, str]:
     runs = set().union(*(v["expert_bytes"] for v in known.values()))
     other = sorted(set(fp["expert_bytes"]) - runs)
     if other:
-        return "no", ("its routed experts use " + ", ".join(other) + ", a quantization no file XeStrata runs uses "
-                      "(XeStrata's expert kernels cover " + ", ".join(sorted(runs)) + ")")
+        return "no", ("its routed experts use " + ", ".join(other) + ", a quantization no file Icarus runs uses "
+                      "(Icarus's expert kernels cover " + ", ".join(sorted(runs)) + ")")
     seen = table.get("_roles", {})
     new = [f"{r} {'/'.join(t for t in ts if t not in seen.get(r, []))}" for r, ts in fp.get("roles", {}).items()
            if any(t not in seen.get(r, []) for t in ts)]
-    head = ("its routed experts use only quantizations XeStrata runs (" + ", ".join(fp["expert_bytes"]) +
+    head = ("its routed experts use only quantizations Icarus runs (" + ", ".join(fp["expert_bytes"]) +
             "), but this file is not one setup installs (" + OWN + "; this is a header reading, not a promise that "
             "it runs)")
     if new:
-        return "unlisted", head + ". Stored differently from every file XeStrata runs: " + ", ".join(new)
-    return "unlisted", head + "; every tensor uses a quantization some file XeStrata runs has for it"
+        return "unlisted", head + ". Stored differently from every file Icarus runs: " + ", ".join(new)
+    return "unlisted", head + "; every tensor uses a quantization some file Icarus runs has for it"
 
 
 def make_fingerprints(out: Path) -> None:

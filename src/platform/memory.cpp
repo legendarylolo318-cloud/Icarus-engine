@@ -402,7 +402,7 @@ void settle_before_ready() {
     double peak = 0.0;
     const double waited = settle_page_migration(cap, 2.0, 10000.0, peak);
     if (waited > 0.0)
-        std::fprintf(stderr, "xestrata: host page migration settled in %.1f s (peak %.0f pages/s; XESTRATA_SETTLE_S=0: no wait)\n",
+        std::fprintf(stderr, "icarus: host page migration settled in %.1f s (peak %.0f pages/s; XESTRATA_SETTLE_S=0: no wait)\n",
                      waited, peak);
 }
 

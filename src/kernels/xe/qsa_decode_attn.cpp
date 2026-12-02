@@ -660,7 +660,7 @@ bool merge_prefetch(sycl::queue& queue, int n_slots, size_t n_head) {
         const auto measured = core::timed_choice({{[&] { return run(false); }}, {[&] { return run(true); }}},
                                                  [&] { probe.wait_and_throw(); }, 5, 1.05, 0.005);
         pick = measured.pick == 1;
-        std::fprintf(stderr, "xestrata: attention merge %s (%d slots, %zu heads of %d; %.1f / %.1f us)\n",
+        std::fprintf(stderr, "icarus: attention merge %s (%d slots, %zu heads of %d; %.1f / %.1f us)\n",
                      pick ? "prefetch" : "plain", n_slots, n_head, HD, measured.seconds[0] * 1e6 / 8,
                      measured.seconds[1] * 1e6 / 8);
     }
@@ -767,7 +767,7 @@ bool percell_pick(sycl::queue& queue, int kv_mode, int64_t cap, const QsaShapes&
             const auto measured = core::timed_choice({{[&] { return run(false); }}, {[&] { return run(true); }}},
                                                      [&] { probe.wait_and_throw(); }, 5, 1.25, 0.005);
             pick = measured.pick == 1;
-            std::fprintf(stderr, "xestrata: attention cells %s (%s pools, %lld cells, %lld heads of %d; %.1f / %.1f us, "
+            std::fprintf(stderr, "icarus: attention cells %s (%s pools, %lld cells, %lld heads of %d; %.1f / %.1f us, "
                                  "difference %.3g)\n", pick ? "per work-item" : "per sub-group", i8 ? "int8" : "FP16",
                          (long long) cells, (long long) s.n_head, HD, measured.seconds[0] * 1e6,
                          measured.seconds[1] * 1e6, diff);
@@ -968,7 +968,7 @@ Form time_forms(void* stream, const QsaShapes& s, int64_t cells) {
     }
     f.nc = ncs[pick];
     f.split = split_for(G, s.n_head_kv, HD);
-    std::fprintf(stderr, "xestrata: the decode attention (%lld/%lld heads of %d) takes %d cells a step (timed at %lld "
+    std::fprintf(stderr, "icarus: the decode attention (%lld/%lld heads of %d) takes %d cells a step (timed at %lld "
                          "cells: 2: %.0f us, 4: %.0f, 8: %.0f) and splits a KV head's heads %d ways\n",
                  (long long) s.n_head, (long long) s.n_head_kv, HD, f.nc, (long long) cells, t[0], t[1], t[2], f.split);
     return f;

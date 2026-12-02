@@ -91,7 +91,7 @@ print("done", flush=True)
 class FakeGen:
     def __init__(self, tmp: Path, model="mage-flow", family="mage-flow"):
         self.model, self.family = model, family
-        exe = tmp / "engine" / "xestrata-image"
+        exe = tmp / "engine" / "icarus-image"
         exe.parent.mkdir(parents=True, exist_ok=True)
         exe.write_text("#!/bin/sh\nexit 0\n")
         exe.chmod(0o755)
@@ -202,7 +202,7 @@ class Training(unittest.TestCase):
         ]
         for p in self.patches:
             p.start()
-        exe = self.root / "engine" / "xestrata-image-mf-train"
+        exe = self.root / "engine" / "icarus-image-mf-train"
         exe.write_text(FAKE_TRAINER.replace("#!/usr/bin/env python3", f"#!{sys.executable}"))
         exe.chmod(0o755)
         self.jobs = lt.TrainJobs(self.root / "lora-jobs", self.svc)
@@ -408,7 +408,7 @@ class Training(unittest.TestCase):
         d = self.jobs.dir_of(rec["id"])
         (d / "out").mkdir()
         self.jobs._write_control(d, 12000, False)
-        proc = subprocess.Popen([str(self.root / "engine" / "xestrata-image-mf-train"), "train",
+        proc = subprocess.Popen([str(self.root / "engine" / "icarus-image-mf-train"), "train",
                                  "--steps", "300", "--checkpoint", "50", "--out", str(d / "out" / "lora"),
                                  "--vram-control", str(d / "vram.json"), "--state", str(d / "state.bin"),
                                  "--kind", "character", "--trigger", "test"], stdout=subprocess.DEVNULL)
@@ -486,7 +486,7 @@ class Training(unittest.TestCase):
             r["settings"] = lt.check_settings({"steps": 100, "save_every": 25}, fam, "character")
             with mock.patch.object(lt, "train_base", lambda gen: (Path("dit"), "")):
                 a = self.jobs.train_argv(r, 0, True)
-            self.assertIn(f"xestrata-image-{exe}-train", a[0])
+            self.assertIn(f"icarus-image-{exe}-train", a[0])
             self.assertEqual(a[a.index("--save-every") + 1], "25")
             self.assertEqual(a[a.index("--steps") + 1], "100")
 
@@ -624,7 +624,7 @@ class Training(unittest.TestCase):
         qwen = next(r for r in rows if r["model"] == "qwen-image-2.1")
         self.assertIn("not built", qwen["why"])
         self.assertIn("--image-lora-training", qwen["why"])
-        (self.root / "engine" / "xestrata-image-mf-train").unlink()
+        (self.root / "engine" / "icarus-image-mf-train").unlink()
         rows = lt.model_rows(self.svc)
         self.assertFalse(rows[0]["can_train"])
         self.assertIn("not built", rows[0]["why"])

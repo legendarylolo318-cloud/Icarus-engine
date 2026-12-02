@@ -3,7 +3,7 @@
 """tools/image/mf_train_torch_ref.py - one Mage-Flow block in torch, autograd, against the engine's own block
 (include/strata/image/mf_train.hpp's mf_block, src/image/mf_train_block.cpp).
 
-    PY=... python tools/image/mf_train_torch_ref.py --probe build/free/xestrata-image-mf-train-probe \
+    PY=... python tools/image/mf_train_torch_ref.py --probe build/free/icarus-image-mf-train-probe \
         [--dir /tmp/mf-block]
 
 The block is the inference block's math, written the way src/image/mf_dit.cpp runs it: each stream's LayerNorm (no

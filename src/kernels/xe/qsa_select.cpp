@@ -405,7 +405,7 @@ bool qsa_rows_pays(int n_rows, int64_t blocks, const QsaShapes& s, void* stream)
     const auto measured = core::timed_choice({{[&] { one_row(); return true; }}, {[&] { all_rows(); return true; }}},
                                              [&] { q.wait_and_throw(); }, 5, 1.05, 0.0);
     const bool on = measured.pick == 1;
-    std::fprintf(stderr, "xestrata: QSA block scores %s (%d rows, %lld blocks; %.1f / %.1f us)\n",
+    std::fprintf(stderr, "icarus: QSA block scores %s (%d rows, %lld blocks; %.1f / %.1f us)\n",
                  on ? "one launch" : "a row a launch", n_rows, (long long) blocks, measured.seconds[0] * 1e6,
                  measured.seconds[1] * 1e6);
     sycl::free(buf, q);

@@ -6,11 +6,11 @@
 #
 # - the program XeStrata's users run (setup.py as `xestrata`, the server, the web app, the tools setup runs, gguf-py,
 #   the data files), in <datadir>/xestrata, read-only; the user's files go to the XDG folders (setup.py, PACKAGED).
-# - the engine: xestrata-engine, the image encoders and the SYCL runtime it was built with (intel/llvm's, which no
+# - the engine: icarus-engine, the image encoders and the SYCL runtime it was built with (intel/llvm's, which no
 #   distribution has as new: libsycl 9), with oneMath (its rocBLAS backend for AMD GPUs; oneMKL's and cuBLAS's in the
 #   contrib mode), in <libdir>/xestrata/engine.
 #
-# The packages provide and conflict with xestrata-engine, so one is installed at a time, and installing another
+# The packages provide and conflict with icarus-engine, so one is installed at a time, and installing another
 # replaces it.  Nothing non-free goes in: the contrib engine opens oneMKL, cuBLAS and NVIDIA's driver at run time (the
 # UR adapters, oneMath's backends).  No GPU maker's driver or library is required (tools/package/container.sh): the
 # free package recommends Intel's and AMD's, the contrib ones only suggest every maker's.
@@ -50,8 +50,8 @@ set(_pkg_engine ${CMAKE_INSTALL_LIBDIR}/xestrata/engine)
 set(_pkg_engine_abs ${CMAKE_INSTALL_FULL_LIBDIR}/xestrata/engine)
 
 # ---- the engine
-set_target_properties(strata strata-image strata-vision xestrata-net-worker PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
-install(TARGETS strata strata-image strata-vision xestrata-net-worker RUNTIME DESTINATION ${_pkg_engine})
+set_target_properties(strata strata-image strata-vision icarus-net-worker PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
+install(TARGETS strata strata-image strata-vision icarus-net-worker RUNTIME DESTINATION ${_pkg_engine})
 # the SYCL runtime the engine was built with: what libsycl loads for Level Zero and HIP (and CUDA in the contrib mode).
 # (tools/intel_llvm_build.py builds no libsycl-jit: libsycl opens it only to compile kernels from source.)
 get_filename_component(_pkg_sycl_lib "${CMAKE_CXX_COMPILER}" DIRECTORY)
@@ -137,7 +137,7 @@ install(FILES third_party/main/intel-llvm/LICENSE.TXT
 # ROCm's device libraries: the engine's code for AMD GPUs carries parts of them (NCSA asks for the notice with binaries)
 install(FILES third_party/main/rocm-device-libs/LICENSE.TXT
         DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/${STRATA_PACKAGE_NAME} RENAME LICENSE.rocm-device-libs)
-install(FILES third_party/main/stb/LICENSE   # stb_image, compiled into xestrata-image
+install(FILES third_party/main/stb/LICENSE   # stb_image, compiled into icarus-image
         DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/${STRATA_PACKAGE_NAME} RENAME LICENSE.stb)
 if(TARGET strata_xgrammar)   # XGrammar, picojson and DLPack, compiled into the engine (grammar-constrained decoding)
   install(FILES third_party/main/xgrammar/LICENSE DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/${STRATA_PACKAGE_NAME}
@@ -206,10 +206,10 @@ install(FILES ${STRATA_GGML_DIR}/LICENSE DESTINATION ${_pkg_share}/third_party/m
 file(WRITE ${CMAKE_BINARY_DIR}/package/PACKAGED
      "{\"engine\": \"${_pkg_engine_abs}\", \"version\": \"${XESTRATA_VERSION}\"}\n")
 install(FILES ${CMAKE_BINARY_DIR}/package/PACKAGED DESTINATION ${_pkg_share})
-configure_file(tools/package/xestrata.in ${CMAKE_BINARY_DIR}/package/xestrata @ONLY)
-install(PROGRAMS ${CMAKE_BINARY_DIR}/package/xestrata DESTINATION ${CMAKE_INSTALL_BINDIR})
-configure_file(tools/package/xestrata.service.in ${CMAKE_BINARY_DIR}/package/xestrata.service @ONLY)
-install(FILES ${CMAKE_BINARY_DIR}/package/xestrata.service DESTINATION lib/systemd/user)
+configure_file(tools/package/icarus.in ${CMAKE_BINARY_DIR}/package/icarus @ONLY)
+install(PROGRAMS ${CMAKE_BINARY_DIR}/package/icarus DESTINATION ${CMAKE_INSTALL_BINDIR})
+configure_file(tools/package/icarus.service.in ${CMAKE_BINARY_DIR}/package/icarus.service @ONLY)
+install(FILES ${CMAKE_BINARY_DIR}/package/icarus.service DESTINATION lib/systemd/user)
 # compiled once here, so a start writes nothing under /usr (the launcher sets PYTHONDONTWRITEBYTECODE) and removing
 # the package leaves nothing behind
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
@@ -246,11 +246,11 @@ set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "${STRATA_PACKAGE_DEPENDS}")
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "${STRATA_PACKAGE_RECOMMENDS}")
 set(CPACK_DEBIAN_PACKAGE_SUGGESTS "${STRATA_PACKAGE_SUGGESTS}")
-# xestrata-engine: the name every variant provides, which xestrata-gui depends on at the same version (its window draws
+# icarus-engine: the name every variant provides, which icarus-gui depends on at the same version (its window draws
 # its fields from this setup.py); one variant at a time
-set(CPACK_DEBIAN_PACKAGE_PROVIDES "xestrata-engine (= ${XESTRATA_PACKAGE_UPSTREAM}-${XESTRATA_REVISION})")
-set(CPACK_DEBIAN_PACKAGE_CONFLICTS xestrata-engine)
-set(CPACK_DEBIAN_PACKAGE_REPLACES xestrata-engine)
+set(CPACK_DEBIAN_PACKAGE_PROVIDES "icarus-engine (= ${XESTRATA_PACKAGE_UPSTREAM}-${XESTRATA_REVISION})")
+set(CPACK_DEBIAN_PACKAGE_CONFLICTS icarus-engine)
+set(CPACK_DEBIAN_PACKAGE_REPLACES icarus-engine)
 
 set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
 set(CPACK_RPM_PACKAGE_NAME ${STRATA_PACKAGE_NAME})
@@ -258,8 +258,8 @@ set(CPACK_RPM_PACKAGE_RELEASE ${XESTRATA_REVISION}${STRATA_PACKAGE_RELEASE_SUFFI
 set(CPACK_RPM_PACKAGE_LICENSE "LGPL-3.0-or-later AND MIT AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND OFL-1.1")
 set(CPACK_RPM_PACKAGE_GROUP "Applications/Engineering")
 set(CPACK_RPM_PACKAGE_REQUIRES "${STRATA_PACKAGE_DEPENDS}")
-set(CPACK_RPM_PACKAGE_PROVIDES "xestrata-engine = ${XESTRATA_PACKAGE_UPSTREAM}-${XESTRATA_REVISION}")
-set(CPACK_RPM_PACKAGE_CONFLICTS xestrata-engine)
+set(CPACK_RPM_PACKAGE_PROVIDES "icarus-engine = ${XESTRATA_PACKAGE_UPSTREAM}-${XESTRATA_REVISION}")
+set(CPACK_RPM_PACKAGE_CONFLICTS icarus-engine)
 set(CPACK_RPM_PACKAGE_AUTOREQPROV ON)
 # The bundled libraries are found through the engine's own RUNPATH: they neither need nor give the system anything,
 # and the GPU makers' libraries they open are suggested, not required.  No /usr/lib/.build-id links, which every

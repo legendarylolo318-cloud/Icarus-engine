@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(XeStrata LANGUAGES CXX)
 if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$")
-  message(FATAL_ERROR "XeStrata builds for Linux and Windows")
+  message(FATAL_ERROR "Icarus builds for Linux and Windows")
 endif()
 set(STRATA_UPSTREAM_VERSION "0.2.20")
 set(STRATA_UPSTREAM_COMMIT "a34979fc")
@@ -665,9 +665,9 @@ if(STRATA_ENABLE_XE)
     target_include_directories(strata_engine PRIVATE ${STRATA_BLOSC2_INCLUDE})
     target_compile_definitions(strata_engine PRIVATE STRATA_HAVE_BLOSC2=1)
     target_link_libraries(strata_engine PRIVATE ${STRATA_BLOSC2_LIB})
-    message(STATUS "XeStrata: c-blosc2 found: --conversation-save-compress available")
+    message(STATUS "Icarus: c-blosc2 found: --conversation-save-compress available")
   else()
-    message(STATUS "XeStrata: c-blosc2 not found (libblosc2-dev): --conversation-save-compress unavailable")
+    message(STATUS "Icarus: c-blosc2 not found (libblosc2-dev): --conversation-save-compress unavailable")
   endif()
   # #477: the learned expert profile (--expert-profile-save): its order and make_profile.py's file format (CPU only)
   if(STRATA_BUILD_TESTS)
@@ -1188,7 +1188,7 @@ if(STRATA_ENABLE_XE)
         endif()
       else()
         message(STATUS "aotriton has no build for ROCm ${hip_VERSION}: the image attention on AMD GPUs takes "
-                       "XeStrata's own kernel")
+                       "Icarus's own kernel")
       endif()
     endif()
     set(_strata_aot_libs "")
@@ -1224,7 +1224,7 @@ if(STRATA_ENABLE_XE)
   # comfy-kitchen's HIP kernels
   # (Apache-2.0, the tag pinned here; third_party/main/comfy-kitchen), in a module of their own
   # (src/kernels/hip/kitchen_module.cpp) that i8_gemm.cpp opens on an AMD GPU only, as the image attention's aotriton:
-  # they need AMD's HIP runtime.  The SYCL compiler builds them as HIP, with XeStrata's patch (the bf16 WMMA builtins'
+  # they need AMD's HIP runtime.  The SYCL compiler builds them as HIP, with Icarus's patch (the bf16 WMMA builtins'
   # operands as it declares them) and the ROCm device library functions HIP's headers call that it no longer declares
   # (src/kernels/hip/ocml_f16_declares.hpp).  Linux only for now.  After oneMath: hip's package found before it gave
   # hip::host this compiler's compiler-rt, which intel/llvm's install lacks, and oneMath's rocBLAS backend failed to
@@ -1383,7 +1383,7 @@ if(STRATA_ENABLE_XE)
   target_include_directories(strata_image SYSTEM PRIVATE third_party/main/stb)
   set_source_files_properties(src/image/qi_image_io.cpp PROPERTIES COMPILE_OPTIONS "-w")
   target_link_libraries(strata_image PUBLIC strata_prefill strata_video strata_vision)
-  # the picture reader (xestrata-vision, on the GPU or the CPU): the engine's own vision encoder, and the image engine's
+  # the picture reader (icarus-vision, on the GPU or the CPU): the engine's own vision encoder, and the image engine's
   # own reading and resizing of a picture (img_start's planes, img_crop's Pillow resize, qi_image_io's stb), so its
   # preprocessing is an edit's.
   add_executable(strata-vision tools/vision/strata_vision.cpp)
@@ -1969,12 +1969,12 @@ if(STRATA_NATIVE_EXPERTS)
   if(TARGET strata_core)
     target_link_libraries(strata_core PUBLIC strata_net_experts)   # ExpertDispatch::net
     # serves a model's experts (read from its GGUF) to another machine's engine
-    add_executable(xestrata-net-worker src/core/net_worker_main.cpp)
-    target_link_libraries(xestrata-net-worker PRIVATE strata_engine strata_net_experts strata_artifact)
+    add_executable(icarus-net-worker src/core/net_worker_main.cpp)
+    target_link_libraries(icarus-net-worker PRIVATE strata_engine strata_net_experts strata_artifact)
   endif()
-  add_executable(xestrata-net-bench src/core/net_experts_bench.cpp)
-  target_link_libraries(xestrata-net-bench PRIVATE strata_net_experts)
-  target_include_directories(xestrata-net-bench PRIVATE src/core)
+  add_executable(icarus-net-bench src/core/net_experts_bench.cpp)
+  target_link_libraries(icarus-net-bench PRIVATE strata_net_experts)
+  target_include_directories(icarus-net-bench PRIVATE src/core)
   if(STRATA_BUILD_TESTS)
     add_executable(net_experts_test src/core/net_experts_test.cpp)
     target_link_libraries(net_experts_test PRIVATE strata_net_experts)
@@ -2208,16 +2208,16 @@ if(STRATA_BUILD_TESTS)
   endif()
 endif()
 
-# The programs and modules a user sees are XeStrata's: xestrata-engine (the target strata), xestrata-image,
-# xestrata-device and the other strata-* programs as xestrata-*, and the modules the engine opens as libxestrata_*.
+# The programs and modules a user sees are Icarus's: icarus-engine (the target strata), icarus-image,
+# icarus-device and the other strata-* programs as icarus-*, and the modules the engine opens as libxestrata_*.
 # The targets keep upstream's names, so its CMake changes still apply.
 get_property(strata_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(strata_target IN LISTS strata_targets)
   get_target_property(_strata_type ${strata_target} TYPE)
   if(strata_target STREQUAL "strata")
-    set_target_properties(${strata_target} PROPERTIES OUTPUT_NAME xestrata-engine)
+    set_target_properties(${strata_target} PROPERTIES OUTPUT_NAME icarus-engine)
   elseif(_strata_type STREQUAL "EXECUTABLE" AND strata_target MATCHES "^strata-")
-    string(REGEX REPLACE "^strata-" "xestrata-" _strata_name ${strata_target})
+    string(REGEX REPLACE "^strata-" "icarus-" _strata_name ${strata_target})
     set_target_properties(${strata_target} PROPERTIES OUTPUT_NAME ${_strata_name})
   elseif(strata_target STREQUAL "strata_sdpa_aotriton" OR strata_target STREQUAL "strata_hip_kitchen")
     string(REGEX REPLACE "^strata_" "xestrata_" _strata_name ${strata_target})

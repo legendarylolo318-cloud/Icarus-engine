@@ -172,7 +172,7 @@ cmake -G Ninja -S "$src" -B /build/engine -DCMAKE_BUILD_TYPE=Release \
 cu128=$(find /build/engine/_deps -path '*_cutlass-src/include/cutlass/uint128.h')   # FetchContent's folder
 sed -i 's|^#if defined(_MSC_VER) && defined(_M_AMD64)$|#if 0  /* xestrata: the contrib clang has no _umul128/_udiv128 */|' \
   "$cu128"
-grep -q 'xestrata: the contrib clang has no _umul128' "$cu128" || {
+grep -q 'icarus: the contrib clang has no _umul128' "$cu128" || {
   echo "cutlass uint128.h: the MSVC guard is not where this script expects it" >&2; exit 1; }
 
 targets="strata strata-device strata-image strata-vision onemath_backend_libs"   # CMake's targets keep upstream's names
@@ -192,7 +192,7 @@ lap launchers
 
 # Python's embeddable distribution and the Windows wheels of requirements.txt (the build helpers are in
 # requirements-build.txt), colorama, which tqdm takes on Windows, and pip, with which the user adds the GPU makers'
-# libraries xestrata --setup names (the embeddable distribution has neither pip nor ensurepip)
+# libraries icarus --setup names (the embeddable distribution has neither pip nor ensurepip)
 curl -fsSL -o "/build/python-$python_ver-embed-amd64.zip" \
   "https://www.python.org/ftp/python/$python_ver/python-$python_ver-embed-amd64.zip"
 # the lines only Windows takes (pypdf, pypdfium2: a PDF a request sends) without their marker: pip evaluates markers

@@ -2,12 +2,12 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """tools/package/launcher_notices.py - the launcher's window and the NuGet packages it is built of, with their licenses:
-the Windows 7z's (windows_bundle.py takes COMPONENTS from here) and the xestrata-gui package's notices alike.
+the Windows 7z's (windows_bundle.py takes COMPONENTS from here) and the icarus-gui package's notices alike.
 
     launcher_notices.py --launcher DIR --nuget DIR --version V --out DIR
 
-writes the xestrata-gui package's THIRD-PARTY-NOTICES.md, notices.json and licenses/ to DIR (its
-/usr/share/doc/xestrata-gui/), from
+writes the icarus-gui package's THIRD-PARTY-NOTICES.md, notices.json and licenses/ to DIR (its
+/usr/share/doc/icarus-gui/), from
 what `dotnet publish -r linux-x64` put in the launcher's folder DIR and the NuGet cache it restored to.  Every program
 and library there must belong to a component, or it stops: nothing goes out without its notice.  The .NET runtime is
 not one of them: the distribution's dotnet-runtime-10.0 package brings it.
@@ -28,10 +28,10 @@ def windows(target: str) -> bool:
 
 
 def own_files(target: str) -> list:
-    """The launcher's own files (XeStrata's, under its license)."""
+    """The launcher's own files (Icarus's, under its license)."""
     if windows(target):
-        return ["xestrata.exe", "xestrata-cli.exe", "xestrata.dll", "xestrata-cli.dll", "Xestrata.Launcher.Core.dll"]
-    return ["xestrata-gui", "xestrata-gui.dll", "Xestrata.Launcher.Core.dll"]
+        return ["icarus.exe", "icarus-cli.exe", "xestrata.dll", "icarus-cli.dll", "Xestrata.Launcher.Core.dll"]
+    return ["icarus-gui", "icarus-gui.dll", "Xestrata.Launcher.Core.dll"]
 
 
 def components(target: str) -> list:
@@ -149,7 +149,7 @@ def main() -> None:
     if unknown:
         sys.exit("launcher_notices: libraries of no component (components() in this script): " + ", ".join(unknown))
     lines = ["# Third-party notices", "",
-             f"XeStrata's launcher window {a.version} (the xestrata-gui package) carries the components below. "
+             f"Icarus's launcher window {a.version} (the icarus-gui package) carries the components below. "
              "XeStrata's own code is under the LGPL (/usr/share/doc/xestrata-*/: NOTICE, COPYING, COPYING.LESSER); "
              "its source is at https://github.com/MistVVK/XeStrata. The license texts are in `licenses/`.", "",
              "The .NET runtime is not part of it: the distribution's dotnet-runtime-10.0 package brings it.", "",

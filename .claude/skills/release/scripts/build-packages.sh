@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # .claude/skills/release/scripts/build-packages.sh - a release's packages: one set of the deb and rpm variants (and in
-# the contrib set the Windows 7z and the window's xestrata-gui deb and rpm, one for every variant) built from TAG one after another (tools/package/build.sh, a clean container each),
+# the contrib set the Windows 7z and the window's icarus-gui deb and rpm, one for every variant) built from TAG one after another (tools/package/build.sh, a clean container each),
 # gathered into build/release/TAG/ with SHA256SUMS over every package there (the other set's included).
 #
 #   .claude/skills/release/scripts/build-packages.sh TAG contrib   # ubuntu26.04 cuda13.1, cuda12.4; fedora44 cuda13.4,

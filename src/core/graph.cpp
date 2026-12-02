@@ -191,13 +191,13 @@ bool StepForm::run(uint64_t key, void* stream, const std::function<void()>& body
             body();
         } catch (const std::exception& e) {
             gpu::abandon_capture(stream);
-            std::fprintf(stderr, "xestrata: a step could not be recorded (%s); its steps go straight\n", e.what());
+            std::fprintf(stderr, "icarus: a step could not be recorded (%s); its steps go straight\n", e.what());
             form_ = 1;
             body();
             return true;
         }
         if (!gpu::end_capture(stream, &g)) {
-            std::fprintf(stderr, "xestrata: a step could not be recorded (%s); its steps go straight\n",
+            std::fprintf(stderr, "icarus: a step could not be recorded (%s); its steps go straight\n",
                          gpu::last_error());
             form_ = 1;
             body();
@@ -212,7 +212,7 @@ bool StepForm::run(uint64_t key, void* stream, const std::function<void()>& body
             if (got != want) {
                 size_t differ = 0;
                 for (size_t i = 0; i < std::min(got.size(), want.size()); ++i) differ += got[i] != want[i];
-                std::fprintf(stderr, "xestrata: a recorded step gave other results than the step itself (%zu of %zu "
+                std::fprintf(stderr, "icarus: a recorded step gave other results than the step itself (%zu of %zu "
                                      "bytes); its steps go straight\n", differ, want.size());
                 form_ = 1;
                 body();

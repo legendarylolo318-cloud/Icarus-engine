@@ -2,11 +2,11 @@
 SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 SPDX-License-Identifier: LGPL-3.0-or-later
 -->
-# XeStrata on Intel GPUs
+# Icarus on Intel GPUs
 
 English | [日本語](XE.ja.md)
 
-This document records how XeStrata's engine runs on Intel GPUs and how that was checked: what the engine requires of the GPU, and the ported arithmetic and its validation.
+This document records how Icarus's engine runs on Intel GPUs and how that was checked: what the engine requires of the GPU, and the ported arithmetic and its validation.
 How to use it is in the [README](../README.md) and the [details](DETAILS.md); how to build it, what setup does and the packages it needs, in [BUILD](BUILD.md).
 The Japanese version ([XE.ja.md](XE.ja.md)) is the original; this is its translation.
 
@@ -35,12 +35,12 @@ The processor's own graphics (a UHD 770 on the development machine) is a second,
 The changes of upstream Strata v0.2.8 through v0.2.20 (`a34979fc94f3d126b9bb8210f4ad311345688b52`) are integrated.
 
 - DFlash2 drafting and MTP are measured at startup and selected automatically. The conversation cache, long-context processing, setup and serve are also updated.
-- XeStrata adds Edge0's latent MoE and NVFP4 and MXFP4, weight streaming for small cards, and per-layer weights for image LoRA. The D/U quantization format is chosen from the available slots.
+- Icarus adds Edge0's latent MoE and NVFP4 and MXFP4, weight streaming for small cards, and per-layer weights for image LoRA. The D/U quantization format is chosen from the available slots.
 - Serve handles tool-call closing tags, code fences, namespaces and Anthropic tool search. It also fixes request stopping, cleanup after errors and CPU fallback when the image reader cannot run.
 - Setup and tools retry the download range probe and verify pinned files by hash. They check free space at the pack's destination and read GGUF integer tensors.
 - The engine returns freed RAM when evicting conversation cache entries and fixes the shared expert arena and PLE locking. Batch sampling, drafting windows and long contexts gain support as well.
-- XeStrata's shared parts add trellis-coded K/V, fixed-point products, per-layer VRAM budgets and streaming. The DeltaNet chunk scan is selected with `XESTRATA_GDN_CHUNKED=1`.
-- Upstream's app, terminal, Mac and Metal are outside XeStrata's targets and are not taken. Its CUDA and HIP kernels are not carried over as they stand: shared SYCL parts are used instead.
+- Icarus's shared parts add trellis-coded K/V, fixed-point products, per-layer VRAM budgets and streaming. The DeltaNet chunk scan is selected with `XESTRATA_GDN_CHUNKED=1`.
+- Upstream's app, terminal, Mac and Metal are outside Icarus's targets and are not taken. Its CUDA and HIP kernels are not carried over as they stand: shared SYCL parts are used instead.
 
 Edge0-120B-NVFP4 prefill / decode (tok/s). Small configurations use a VRAM limit. “Before” marks a measurement before the temporary-region change. The RX equivalent to 8192 MiB uses serve with matching cache sizes before and after; the others use the CLI.
 When conditions permit, the CLI prepares the draft head just before decode and uses its space for prompt scratch until then. Serve releases the head’s physical memory only for prefill and restores it afterwards, leaving room for a larger prompt chunk.
@@ -85,14 +85,14 @@ What is taken:
 Compared with upstream v0.2.8 on the three makers' GPUs (IQ3_XXS: generate at 1K and 32K, serve at 32K, everyday use).
 The B70 reads prompts 2.1 to 2.9 times and decodes 35 to 54% faster than upstream's `sycl/` port through generate; through serve, prompts 2.1 times and decode 65 to 66% faster. In everyday use the time to the first token, the prompt and the output are all faster.
 The RTX 4070 reads prompts 17 to 74% and decodes 38 to 40% faster through generate; through serve, prompts 74 to 75% and decode 12 to 25% faster, and everyday use is faster in every measure.
-The RX 9060 XT reads prompts 2.1 to 2.7 times and decodes 0 to 5% faster through generate; through serve, prompts 2.5 times and the greedy decode 18% faster. At temperature 0.7 the decode is 7% slower, because XeStrata writes a longer answer; through generate at 32K, on the same text, the two are level. In everyday use the time to the first token and the prompt are faster, and the output is 1 to 7% slower.
+The RX 9060 XT reads prompts 2.1 to 2.7 times and decodes 0 to 5% faster through generate; through serve, prompts 2.5 times and the greedy decode 18% faster. At temperature 0.7 the decode is 7% slower, because Icarus writes a longer answer; through generate at 32K, on the same text, the two are level. In everyday use the time to the first token and the prompt are faster, and the output is 1 to 7% slower.
 
 Not taken: DeepSeek V4.1-Flash, the app and the Terminal, the Mac, DGX Spark and upstream's `sycl/` items.
 These are not taken either:
 
 - HIP's default of verify and batch windows of up to 16 rows: it helps only batches of more than eight slots in one group under a layer split, and it is held.
-- The prompt attention's lane cells and query batch: XeStrata's prompt attention is its own matrix kernel.
-- The automatic expert cache allowing for what the load allocates after it: XeStrata has no warning for it, and it would only make the cache smaller.
+- The prompt attention's lane cells and query batch: Icarus's prompt attention is its own matrix kernel.
+- The automatic expert cache allowing for what the load allocates after it: Icarus has no warning for it, and it would only make the cache smaller.
 - Setup recommending `--spec 2` for two Xe2 GPUs.
 
 ## Integration through Strata 0.2.7
@@ -109,7 +109,7 @@ What is taken:
 - The web page: the chat history redone (saved chats, edit and rewind, branches, sending while answering), nine languages (the browser's language by default), KaTeX math (opt-in, `third_party/main/katex/`), svg and html previews, Load and Unload buttons, wide windows, a Timeout badge for the queue.
 - Setup and tools: the `--rope-scale` check, the published size when the download length cannot be probed, caps on the worker count and the picture encoder's threads, calibration dropping only a candidate whose engine died, bounded reads in `gguf_reader.py`, and NVIDIA GPUs older than Pascal told why they cannot be used.
 - Engine fixes: no hang after a failed PLE read, no per-part allocations after the prefill's region cannot be had, the `--adapt-decay` range, `XESTRATA_TRACE` times, and the decode timing line's parts.
-- Taken as opt-in (not faster on XeStrata's three makers' GPUs): the PLE table resident in RAM (`XESTRATA_PLE_AUTO_RAM=1`; on the B70 a 32K prompt no longer finished), the layer-major prefill (`XESTRATA_PREFILL_LAYER_MAJOR=1`), KVA (`XESTRATA_KVA=1`, changes the answers, [KVA](KVA.md)), the pipelined batch groups' `XESTRATA_PIPED_MTP` and `XESTRATA_PIPE_ADAPT_EVERY`, the `XESTRATA_RAM_ADAPT` change and GP100's `XESTRATA_DOWN_WS`.
+- Taken as opt-in (not faster on Icarus's three makers' GPUs): the PLE table resident in RAM (`XESTRATA_PLE_AUTO_RAM=1`; on the B70 a 32K prompt no longer finished), the layer-major prefill (`XESTRATA_PREFILL_LAYER_MAJOR=1`), KVA (`XESTRATA_KVA=1`, changes the answers, [KVA](KVA.md)), the pipelined batch groups' `XESTRATA_PIPED_MTP` and `XESTRATA_PIPE_ADAPT_EVERY`, the `XESTRATA_RAM_ADAPT` change and GP100's `XESTRATA_DOWN_WS`.
 - Chosen by a short measurement at start (0 or 1 fixes them): the way a prompt chunk's PLE rows go up (`XESTRATA_PLE_COMPACT`, `XESTRATA_PLE_COPY_STREAM`: 512 tokens landed both ways at the first start, the form 3% or more faster taken).
 - Two NVIDIA cards run `--batch` in pipelined groups again (one serial group with `XESTRATA_BATCH_GROUPS_NV_SERIAL=1`).
 
@@ -119,7 +119,7 @@ The RTX 4070 reads IQ3_XXS prompts 16 to 74% and decodes 0 to 23% faster, and on
 Through serve, prompts are read 1.8 to 2.9 times faster on the B70, 1.17 to 1.73 times on the RTX 4070 and 1.8 to 2.6 times on the RX 9060 XT. The serve decode is 33 to 64% faster on the B70, -4 to +12% on the RX 9060 XT and -14 to +41% on the RTX 4070 (the slower cells are one run each at temperature 0.7 and 32K). In everyday use (chat-ja, chat-en and the agent), all three GPUs are faster than upstream in the time to the first token, the prompt and the output.
 
 Not taken: DeepSeek V4.1-Flash, the app and the Terminal, Docker, the Mac, upstream's `sycl/`,
-gfx12's default decode miss split (`--pcie-frac 0.15`: prompts 4-30% slower on the RX 9060 XT, and XeStrata splits by the measured link),
+gfx12's default decode miss split (`--pcie-frac 0.15`: prompts 4-30% slower on the RX 9060 XT, and Icarus splits by the measured link),
 the gated speculative proposal (`XESTRATA_SPEC_PROB`: its probabilistic acceptance was not taken in 0.1.40),
 CUDA's per-architecture tables and fused kernels (the sm_80 and sm_89 MMVQ-IL tables, the wide hyper-connection read, the fused IQ prompt experts),
 GP100's weight-stationary MMQ and 4-bit expert format (experimental and large), and the hipBLASLt and `XESTRATA_SH_STREAM` entries.
@@ -136,7 +136,7 @@ What was carried in:
 - setup: `--kv fp16` is taken. The record of the packages it installed keeps the OS that wrote it. Build tools in the virtualenv come first, and an old cmake counts as none. A download that gets no data for 2 minutes says so, with how far it got and what to do next.
 - Speculative decoding: the cost-aware improvements to the `--spec-window auto` window (a cost table per context length, outlier rounds counted as a fraction, looking one or two drafts ahead before keeping a draft) are chosen with `XESTRATA_SPEC_COST`; PlainModel's speculative decoding uses the same part. At 1K it chose narrower windows and decoded 2.7% slower on the B70; from 4K up it chose the same windows as the plain rule on both the B70 and the RTX 4070 (Qwen3.8 and Qwen3.6, 2026-11-13; 0.2.6 measured 1.3 to 3.2% faster at 32K). The default (auto) turns it off below a 6K context (`=1` always, `=0` never).
 
-What XeStrata changed on its side during this integration:
+What Icarus changed on its side during this integration:
 
 - What Qwen3.8-Flash-Next and PlainModel (GLM, Ornith, llm-jp, Qwen3.6) do alike is now one part both call: the option parsing, the DONE line, the expert tier's swap rules and its filling from the profile, the automatic interval when `--adapt-every` is not given, the PCIe split's measurement, the `--prefill auto` chunk choice, the prompt's candidates for experts on the CPU, and the MTP draft head over a vocabulary subset. llm-jp-4.1 does not shorten the swap interval by itself (it is slower when it does). A prompt chunk PlainModel picks from the VRAM tier is taken only when it is larger than 4096.
 - PlainModel takes `--vram-elastic`, `--low-ram on|mmap`, `--kv int8` (not GLM), `--prefill-cpu-share`, `XESTRATA_RAM_ADAPT`, `--adapt-min-gain`, `XESTRATA_FETCH_THREADS` and `--spec-window` as well. GLM-5.3-Flash keeps the DSA latent in RAM and gives the freed VRAM to the experts (`--kv-ram`, on by default).
@@ -156,7 +156,7 @@ Not carried in: the DeepSeek V4.1-Flash support, the app and the terminal, the M
 the AVX-512 rows of the CPU i-quants (what reaches the main model is one IQ3 token only, on top of the DeepSeek CPU lane's set; there is no AVX-512 machine to measure them on),
 the new trellis types (TQK5X, TQK4X and others: experimental, with no model released in them), the gfx1151 HIP experiments,
 the start-up swaps of speculative decoding (upstream made them opt-in again), choosing the asynchronous tier by measurement (on XeStrata's tier, asynchronous was not faster in the RTX 4070's serve),
-and the hipBLASLt tuning tables (XeStrata's AMD products go through oneMath's rocBLAS).
+and the hipBLASLt tuning tables (Icarus's AMD products go through oneMath's rocBLAS).
 
 ## Integration through Strata 0.2.2
 
@@ -172,7 +172,7 @@ Carried in:
 - setup: a download whose SHA-256 does not match is not deleted, only the differing pieces are fetched again, and the check of a large file shows its progress; the user's files under `--gguf-dir` are never deleted; free space stops the install only when it cannot fit; folders in the trash are not remembered as an earlier install.
 - iq_pack: an experts.bin write that stopped halfway keeps the finished layers and goes on from the next.
 
-Fixed on XeStrata's side during this integration:
+Fixed on Icarus's side during this integration:
 
 - Regressions with intel/llvm v7.2.0: the XMX product and the grouped product lose `joint_matrix_prefetch` (IGC 2.28 cannot handle v7.2.0's prefetch; the B70's 1K prefill goes from 468 to 751 tok/s); AMD's libspirv gains GroupNonUniform's shuffles (the patch `hip-group-shuffle`); iq_mmq declares its work-group size by attribute, which ends the register spills on AMD (the RX 9060 XT's 32K prefill goes from 1,113 to 1,250 tok/s).
 - Speculative decoding: the round that builds a window's graph is left out of the measure the window sizes are chosen by; the time of a size not yet measured is estimated from the nearest smaller measured size; Gyro's trellis layers do not cut a window where the VRAM swaps experts (Gyro-M's decode on the B70 at 1K goes from 48.0 to 54.2 tok/s); a window size without a graph shrinks to one that fits when the VRAM is short (the B70 at 262K no longer fails).
@@ -184,7 +184,7 @@ In Gyro-M's generate, the B70 is 1.3 to 2.0 times as fast in prefill and 8 to 11
 The RTX 4070 is 1.08 to 1.12 times as fast in prefill; its decode is even at 32K, and at 1K 3% slower when it follows upstream's text, 17% faster on XeStrata's own text.
 
 Not carried in: the CPU pool split by NUMA node (XeStrata's pool has no groundwork for nodes), the app and the terminal, the Mac, upstream's `sycl/`,
-CUDA's Gyro decode with the trellis codebook in shared memory and its Pascal kernels (tried in XeStrata's SYCL kernels: 17 to 19% slower on the RX 9060 XT, and no faster on the B70 or the RTX 4070), and HIP's fixes for gfx11 and gfx1151 alone.
+CUDA's Gyro decode with the trellis codebook in shared memory and its Pascal kernels (tried in Icarus's SYCL kernels: 17 to 19% slower on the RX 9060 XT, and no faster on the B70 or the RTX 4070), and HIP's fixes for gfx11 and gfx1151 alone.
 
 ## Integration through Strata 0.2.1.1
 
@@ -197,7 +197,7 @@ Carried in:
 - Downloads: 16 connections by default, four neighbouring pieces per request, a 0-0 range asked of a server whose HEAD gives no length; the MTP fetch goes on over a flaky link and stops with setup.
 - setup: a new `--data-dir` moves no model files by itself and keeps finding the old place (`--move-data`, `--set-default-data-dir`).
 - serve: an engine ended by signal 9 names a finite RLIMIT_RTTIME (PipeWire without rtkit) as the cause.
-- Windows: `xestrata-engine.exe`, `xestrata-image.exe` and `xestrata-device.exe` carry a UTF-8 manifest, so paths with letters outside the ANSI code page arrive intact.
+- Windows: `icarus-engine.exe`, `icarus-image.exe` and `icarus-device.exe` carry a UTF-8 manifest, so paths with letters outside the ANSI code page arrive intact.
 - `--batch`: a layer split over two NVIDIA GPUs runs the default as one serial group (+12 to 18% in upstream's measurement).
 
 Compared with upstream v0.2.1.1 on the RX 9060 XT (IQ3_XXS's generate): 2.1 to 2.7 times as fast in prefill, 3 to 7% faster in decode.
@@ -218,9 +218,9 @@ The main ones:
 - The CPU pool's default workers are at most 32 and the container's CPU quota; the cgroup RAM check counts the clean page cache as reclaimable.
 - The adaptive tier's swapped-in experts are used from the second window by default (`XESTRATA_ADAPT_LAG`, decode +8.6% on the RTX 4070).
   `auto` (the default) runs the next window waiting and the engine's window count in turn over the first windows where one of the tier's copies is waiting, and keeps the shorter time a token (3% or more; `0` waits at the next window, `2` and up is that many windows).
-- The picture reader (xestrata-vision) reads only the text model's vocabulary and header (so a file of Gyro's types opens).
+- The picture reader (icarus-vision) reads only the text model's vocabulary and header (so a file of Gyro's types opens).
 
-Fixed on XeStrata's side meanwhile:
+Fixed on Icarus's side meanwhile:
 
 - The windows are cut at the positions of the VRAM experts' swaps only for a model with a layer that the CPU and the GPU round differently (`XESTRATA_ADAPT_CUT`; `auto` is the format's rule, `0` and `1` fix it). Every layer of Qwen3.8's four files gives the same bits on the CPU and the GPU, so their windows are not cut: on one text, decode 59.3 -> 61.3 tok/s on the RTX 4070 and 80.5 -> 86.9 on the B70.
 
@@ -251,7 +251,7 @@ The main ones:
 - Carried as opt-in: `XESTRATA_RAM_ADAPT`.
 - `XESTRATA_EXCHANGE_ROTATE` is taken by itself for a pack whose layers differ in block size, when the RAM has room for the spare buffers (1.20 GiB with IQ3_XXS and `--adapt-swaps 80`); 0 or 1 fixes it.
 
-Fixed on XeStrata's side during the integration:
+Fixed on Icarus's side during the integration:
 
 - The boundary between the experts' int8 and FP16 products is timed up to 1024 rows an expert. Timed to 256 only, it read IQ3_S's and UD-Q4_K_XL's 32K chunks with the int8 products (B70, IQ3_S, 32K prefill 1,896 -> 2,425 tok/s).
 - The choice of the big prompt chunks no longer counts the RAM copy it has already made a second time (B70, UD-Q4_K_XL, 32K prefill 1,760 -> 2,412 tok/s).
@@ -262,26 +262,26 @@ On the RTX 4070, generate's prefill is the same or faster on all five files (IQ3
 On the RX 9060 XT, prefill is 2.1-3.2 times as fast, and IQ3_XXS's decode, 2.5-4.7% slower in 0.1.44.1, is now the same to 7% faster.
 On the B70, prefill is 1.6-2.5 times as fast as upstream's `sycl/` port and decode 15-95% faster (UD-Q4_K_XL is not compared: the `sycl/` port's answers on it are broken).
 Image generation (1024x1024, 8 steps) takes XeStrata 7.6 s on the B70, 13.2 s on the RTX 4070 and 22.3 s on the RX 9060 XT, upstream's sd-cli 52 s, 25.5 s and 73.5 s.
-Against the XeStrata before the integration on the same text, decode is as fast on the B70 and the RTX 4070, and the B70's prefill at 1K 35% faster.
+Against the Icarus before the integration on the same text, decode is as fast on the B70 and the RTX 4070, and the B70's prefill at 1K 35% faster.
 
 Not carried: upstream's `sycl/`, the batch work (more than 8 slots on a layer split, the slots' GPU-to-GPU copies, the admission opt-ins, the one-launch rows),
-the Turing (sm_75) speed paths, `--prefill-pipe` (B70 + RTX 4070: prefill 38.6% slower in the smaller chunks), `XESTRATA_SPLIT_OVERLAP` (XeStrata's stages share no memory word between the GPUs),
+the Turing (sm_75) speed paths, `--prefill-pipe` (B70 + RTX 4070: prefill 38.6% slower in the smaller chunks), `XESTRATA_SPLIT_OVERLAP` (Icarus's stages share no memory word between the GPUs),
 the CUDA opt-in paths without a measurement, and upstream's test tools and records.
 
 ## Integration through Strata 0.1.44.1
 
 The changes of upstream Strata 0.1.43.1 to 0.1.44.1 (`296b59d2`) are carried into Xe.
-From this run on, Windows changes are taken too (except the HIP parts, which XeStrata's Windows build does not have).
+From this run on, Windows changes are taken too (except the HIP parts, which Icarus's Windows build does not have).
 
 The main ones:
 
 - Qwen3.6-35B-A3B (Unsloth's UD-Q4_K_XL, UD-Q6_K_XL and Q8_0 with the MTP layer) is read on the same plain path as
-  Ornith-1.5. Upstream gave Qwen3.6 an engine of its own for CUDA; in XeStrata the plain path reads the GDN's F32
+  Ornith-1.5. Upstream gave Qwen3.6 an engine of its own for CUDA; in Icarus the plain path reads the GDN's F32
   alpha and beta and the MTP layer's BF16 routers. Its answers were compared with llama.cpp's and it runs on the three
   makers' GPUs. Right after a prompt the VRAM tier is filled with the experts that prompt used most (upstream's q36
   idea), which makes decode 20-40% faster (Ornith and llm-jp too).
 - Image generation (Qwen-Image-2.1-Turbo, `POST /v1/images/generations`): instead of upstream's stable-diffusion.cpp,
-  XeStrata's own SYCL image engine, `xestrata-image` (the DiT, the VAE and the text encoder; attention on the matrix
+  Icarus's own SYCL image engine, `icarus-image` (the DiT, the VAE and the text encoder; attention on the matrix
   units; resident beside the server, streaming the layers that do not fit in VRAM).
 - Unsloth's files: the K-quant experts' weights are decoded once per grouped call (KqSplit, the same bits; B70
   UD-Q4_K_XL decode +7%). setup offers UD-Q5_K_XL, UD-Q6_K_XL and Q8_0 as well (experimental).
@@ -306,7 +306,7 @@ The main ones:
   (`XESTRATA_PCIE_MIN1`: with a fixed share, the CPU's, PCIe's and the GPU's time for one expert, so that one or two
   misses a layer do not round to none).
 
-Fixed on XeStrata's side during this integration:
+Fixed on Icarus's side during this integration:
 
 - A failed GPU query is told from an unfinished one, and a wait ends with an error (issue #12). The "RAM is tight"
   warning counts the experts actually placed in RAM (issue #11).
@@ -318,7 +318,7 @@ Compared with upstream v0.1.44.1 on the three makers' GPUs (generate on five mod
 on the RTX 4070 generate's decode is 8-21% faster on all five files and the prefill as fast or faster (IQ3_XXS at 1K
 16%, IQ2_XS 15%). On the RX 9060 XT the prefill is 2.1-3.2x, but IQ3_XXS's decode is 2.5-4.7% slower: upstream reads
 the hyper-connection down/up projections in Q8_0 by default on gfx12 (+4.4% when turned off and on in upstream).
-XeStrata times it at load and takes Q8_0 too, but gains only 0.6% on the RX 9060 XT. The B70 is not compared
+Icarus times it at load and takes Q8_0 too, but gains only 0.6% on the RX 9060 XT. The B70 is not compared
 with upstream; on the same text it is as fast as XeStrata before this integration.
 
 Not ported: the Mac (Metal), upstream's `sycl/`, the NVFP4 experts (on GPUs without FP4 matrix units their prompts
@@ -346,7 +346,7 @@ The main ones:
 - setup's `--calibrate` tunes the model of `--model` and `--family` (#2036). The benchmark reports only the GPUs the engine uses (#1985, #2062),
   and the server it starts runs without `--expert-profile-save` (#2088).
 
-Fixed on XeStrata's side meanwhile:
+Fixed on Icarus's side meanwhile:
 
 - Prompt path: the FP16 and int8 experts' rows and groups share one place, so a model with both paths keeps its chunk.
   RTX 4070, UD-Q4_K_XL at 32K: 460 → 617 tok/s (upstream: 620).
@@ -362,7 +362,7 @@ On the RX 9060 XT, the prefill is 2.1 to 3.1 times and the decode 5 to 12% faste
 On an 8 GB card (both engines run with 8 GB of VRAM left), the prefill is 270 against 194 tok/s on the RTX 4070 at 64K and 713 against 306 tok/s on the RX 9060 XT at 32K.
 
 Not carried: the Windows implementation, upstream's `sycl/`, `XESTRATA_ADAPT_OVERLAP` and its callback thread's tuning (a feature XeStrata does not have),
-telling an adaptive stage's landing by a stream-ordered copy instead of a host function (XeStrata raises its flags in a host function only with `--pcie-mode dma`, not on its default path),
+telling an adaptive stage's landing by a stream-ordered copy instead of a host function (Icarus raises its flags in a host function only with `--pcie-mode dma`, not on its default path),
 a smaller chunk that would lend more slots (#2090; XeStrata's ring is monotonic in the chunk), and upstream's test tools and records (`bench/results`).
 
 ## Integration through Strata 0.1.43
@@ -382,9 +382,9 @@ The main ones:
 - serve's tail skip off by default when 90% or more of the experts are in VRAM (upstream #1884, `XESTRATA_TAIL_SKIP_MAX_CACHED`).
 - serve's reports (time and tokens of a request that moved between the solo path and a batch slot, `timings.prompt_n`; upstream #1869 and #1870),
   `XESTRATA_DROP_CACHE_ON_EXIT`, the file-cache hint when RAM is short, `XESTRATA_TRACE`'s VRAM marks.
-- `xestrata --setup --bench-original-compat`, which runs upstream's benchmark mode (`strata_bench.py`) as it measures ([BENCH](BENCH.md)).
+- `icarus --setup --bench-original-compat`, which runs upstream's benchmark mode (`strata_bench.py`) as it measures ([BENCH](BENCH.md)).
 
-Fixed on XeStrata's side during this integration:
+Fixed on Icarus's side during this integration:
 
 - The split of the missed experts between the CPU and PCIe refines the CPU's times from the decode ([Splitting the missed experts between the CPU and PCIe](#splitting-the-missed-experts-between-the-cpu-and-pcie)).
 - When the RAM cannot hold the whole expert arena, the engine starts as with `--resident-experts` instead of loading it, and moves layers into host USM only while the RAM has room for them (issue #10, [DETAILS](DETAILS.md)).
@@ -407,11 +407,11 @@ They were carried one by one by hand.
 
 The main ones:
 
-- On serve's decode, `XESTRATA_ROUTE_TAIL_SKIP=7` (default): a missed expert a token routes at rank 7 or lower contributes zero to that token (decided for each token, not for the window), and one that every token of a verify window routes that low is neither read nor computed. Upstream keeps it off on HIP; XeStrata measured the KL, a task check and the speed again on the three makers' GPUs and turned it on for all of them.
+- On serve's decode, `XESTRATA_ROUTE_TAIL_SKIP=7` (default): a missed expert a token routes at rank 7 or lower contributes zero to that token (decided for each token, not for the window), and one that every token of a verify window routes that low is neither read nor computed. Upstream keeps it off on HIP; Icarus measured the KL, a task check and the speed again on the three makers' GPUs and turned it on for all of them.
 - `XESTRATA_ROUTE_RESIDENT` (opt-in) and `XESTRATA_ROUTE_PRIOR` (opt-in), which lean a verify window's routing towards the experts in VRAM; they change the answers.
 - The prefill CPU share's extension (experts in RAM that is not page-locked as well) and the rule that leaves it off by default when every expert is in VRAM or memory is short.
 - `--aux-cpus` (opt-in), `--ple-io direct` falling back to mmap when it measures slow, the stager's RAM profile, the embedding buffer's reuse.
-- The memory guard (the cgroup limit and `--memory-limit-mib`), `--conversation-cache-min-tokens`, `--session-save-reclaim`, `logit_bias`, `xestrata-engine --version`.
+- The memory guard (the cgroup limit and `--memory-limit-mib`), `--conversation-cache-min-tokens`, `--session-save-reclaim`, `logit_bias`, `icarus-engine --version`.
 - serve's changes (metrics in Prometheus' format, the Monitor's conversation-cache card, AMD GPU readings, the sampling fields, the tool list's order and more) and setup's (how the config is written, `--gguf-dir`, rotational disks, a VRAM reserve on a card that also drives a display, the worker count on hybrid CPUs and more).
 
 Measured against upstream v0.1.42 on the three makers' GPUs (generate with five model files, serve, everyday use):
@@ -420,7 +420,7 @@ the B70 and the RTX 4070 match or beat upstream in every cell; the RX 9060 XT do
 times as fast at every length. Its decode moves by about a third from run to run in the same setting (upstream's too),
 for reasons not yet known.
 
-Found during the final comparison and fixed on XeStrata's side:
+Found during the final comparison and fixed on Icarus's side:
 
 - When page-locking the RAM copy of the experts is refused as one allocation (the B70's Level Zero takes 30 GiB at most), it is taken in parts cut between experts (`XESTRATA_PIN_PARTS=0`: as before). UD-Q4_K_XL at 32K on the B70: prefill +17%, decode +14%.
 - The measurement behind the CPU/PCIe split of the missed experts holds still from start to start ([Splitting the missed experts between the CPU and PCIe](#splitting-the-missed-experts-between-the-cpu-and-pcie)).
@@ -433,7 +433,7 @@ Not carried: the Windows implementation, upstream's `sycl/` (measured against on
 ## Integration through Strata 0.1.40
 
 The changes of upstream Strata 0.1.39 to 0.1.40.2 (`e8ca9afd`) are carried into Xe, except the Windows implementation.
-Of the AMD (HIP) changes, those that apply to XeStrata's AMD path (the same SYCL kernels) are carried: an AMD APU's unified memory (setup, and the engine's free memory of an integrated GPU) and the fused RMSNorm + RoPE, which was meant for every GPU.
+Of the AMD (HIP) changes, those that apply to Icarus's AMD path (the same SYCL kernels) are carried: an AMD APU's unified memory (setup, and the engine's free memory of an integrated GPU) and the fused RMSNorm + RoPE, which was meant for every GPU.
 Upstream's HIP-only speed switches were measured on and off on an RX 9060 XT (gfx1200); those for gfx11 (RDNA3) and gfx103x (RDNA2) only are not carried, with no such card to try them on.
 Upstream's `sycl/` (another port to Intel GPUs) is not taken in: it is measured against on the same B70.
 On NVIDIA GPUs the same kernels run in the contrib-llvm build ([BUILD](BUILD.md)).
@@ -651,7 +651,7 @@ The tensor inventory pins the files.
 
 Note: in Swift 1.5 Q2_0, layer 13's expert tensors span both shards.
 The pack index names a shard per tensor.
-Packs from before 2026-10-02 say v4, newer ones XeStrata's own xs1.
+Packs from before 2026-10-02 say v4, newer ones Icarus's own xs1.
 xs1 is numbered apart from upstream's v&lt;N&gt;, so neither is taken for the other.
 
 Every split from llama.cpp comes at a near-tie of the reference; after it the comparison says nothing.
@@ -680,17 +680,17 @@ Setup's warm-up instead writes the VRAM free at its start, less 32 MiB, into the
 When the same output is needed (comparisons across machines or settings too), fix it with `--expert-cache N`.
 
 The dense products' path changes from start to start too.
-The prompt's and the verify windows' dense products are timed at start per shape (kind, the rows' power-of-two class, N, K) against oneMath's, and take XeStrata's kernels only where they are 5% faster.
-The library's speed moves by up to 2x from start to start (RX 9060 XT, 4096 x 320 x 10240 in BF16: rocBLAS 13.1 to 25.5 TFLOPS, XeStrata's kernels 16.8 to 21.3), and a class that changes sides changes the output's last bits (the same binary and settings split a 64K greedy answer at token 18).
+The prompt's and the verify windows' dense products are timed at start per shape (kind, the rows' power-of-two class, N, K) against oneMath's, and take Icarus's kernels only where they are 5% faster.
+The library's speed moves by up to 2x from start to start (RX 9060 XT, 4096 x 320 x 10240 in BF16: rocBLAS 13.1 to 25.5 TFLOPS, Icarus's kernels 16.8 to 21.3), and a class that changes sides changes the output's last bits (the same binary and settings split a 64K greedy answer at token 18).
 The library's fast and slow states gave the same bits (`XESTRATA_BLAS=1`'s two runs matched for the first 48 windows).
 
 The verify windows' sizes change from start to start too.
 `--spec-window auto` sizes each window from round times measured per size (wall clock), and `--suffix-draft` widens a window past `--spec` at a repeated position.
-A window's size is part of its rows' computation: the same position's row gave different argmaxes in a 3-token and a 4-token window (XeStrata's own kernels alone too), so the last bits move with the sizes.
+A window's size is part of its rows' computation: the same position's row gave different argmaxes in a 3-token and a 4-token window (Icarus's own kernels alone too), so the last bits move with the sizes.
 
 A run whose answer must be the same every time (comparisons across machines or settings, the md5 watch) fixes all three (RX 9060 XT, 64K):
 
-- `XESTRATA_NO_BLAS=1`: every dense product on XeStrata's own kernels (the library is not timed).
+- `XESTRATA_NO_BLAS=1`: every dense product on Icarus's own kernels (the library is not timed).
 - `--spec-window min-p --spec-min-p 0`: every window at `--spec`'s size (no measured times).
 - `--suffix-draft 0`: the suffix drafts do not widen a window.
 
@@ -749,14 +749,14 @@ The B70 keeps every miss on the CPU, as before; the RX 9060 XT reads 1.0 instead
 
 Images are available only when chosen in setup (off by default).
 When they are, the image encoder runs on the GPU by default (`./setup.sh --vision yes` or `gpu`).
-The encoder is XeStrata's own vision encoder (shared with the image engine, `src/core/vision.cpp`: Qwen3-VL's ViT and merger from the model's mmproj), and one program built with the engine (`xestrata-vision`) runs it on the GPU (`--gpu`) or on the CPU.
+The encoder is Icarus's own vision encoder (shared with the image engine, `src/core/vision.cpp`: Qwen3-VL's ViT and merger from the model's mmproj), and one program built with the engine (`icarus-vision`) runs it on the GPU (`--gpu`) or on the CPU.
 When it cannot run on the GPU, the CPU encoder takes over; `--vision cpu` uses the CPU encoder alone.
-The CPU encoder makes the weights int8 when it loads them, quantizes the activations a row at a time, and computes with XeStrata's int8 product for the CPU (AVX2, AVX-VNNI or AVX-512 VNNI, chosen from what the CPU reports).
+The CPU encoder makes the weights int8 when it loads them, quantizes the activations a row at a time, and computes with Icarus's int8 product for the CPU (AVX2, AVX-VNNI or AVX-512 VNNI, chosen from what the CPU reports).
 Both encoders make a picture into the grid llama.cpp's mtmd makes of it (its size rule and its black border).
 Every model that runs was checked with images:
 two grid shapes, two images in one request, and a conversation that sends the image again and reuses its cache.
 
-It takes the GPU by its PCI address (`xestrata-vision --gpu --gpu-pci`, from the config's `vision.gpu_pci`):
+It takes the GPU by its PCI address (`icarus-vision --gpu --gpu-pci`, from the config's `vision.gpu_pci`):
 the first GPU can be the processor's graphics or another card.
 The GPU encoder encodes about 20× faster than the CPU encoder (8 threads; a 1,024-token picture in 0.2–0.3 s on an RX 9060 XT, in 5.3 s on a Ryzen 7 5700X), and its embeddings repeat bit for bit.
 The CPU encoder is about twice as fast as the CPU encoder before it (llama.cpp's mtmd: 10.2–11.2 s on the same 5700X with 8 threads; 5.3 s for a 1,024-token picture, 1.1 s for a 300-token one), and its embeddings have a mean cosine of 0.9964 per image token to mtmd's.
@@ -803,7 +803,7 @@ The GPU's q8_1 activation contract and the CPU's activations (`canon_expert.cpp`
 
 | Tests and assets | Status and limits |
 | --- | --- |
-| `xestrata-device --selftest`, `elementwise_parity` | Ported; pass on the B70. The device selftest checks allocation, alignment and capacity, not numerical readback |
+| `icarus-device --selftest`, `elementwise_parity` | Ported; pass on the B70. The device selftest checks allocation, alignment and capacity, not numerical readback |
 | `gguf_reader_test`, `suffix_drafter_test`, `controller_test`, `draft_policy_test`, `conv_cache_test` | Pass with the current toolchain; they do not establish full engine integration |
 | `s_gemv_parity`, `s_gemv_q8k_parity` | Ported, registered in CTest, pass on the B70; `--bench` also checks `s_gemv_split`, `s2_gemv_quads` and `s2_gemv_fast` against the naive kernel |
 | `dequant_s2_parity`, `s2_gemv_parity`, `s2_gemv_q8_parity` | Ported, registered in CTest, pass on the B70 |
@@ -823,7 +823,7 @@ The GPU's q8_1 activation contract and the CPU's activations (`canon_expert.cpp`
 ## Upstream settings not remeasured on Xe
 
 These settings were chosen by upstream Strata on CUDA, mostly on a Ryzen 5 7600 with an RTX 5070.
-XeStrata uses them as they are; only some have been tuned on Xe.
+Icarus uses them as they are; only some have been tuned on Xe.
 
 | Source | Setting | On Xe |
 | --- | --- | --- |

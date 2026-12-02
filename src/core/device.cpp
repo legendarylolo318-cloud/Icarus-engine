@@ -189,7 +189,7 @@ std::vector<sycl::device> find_devices() {
             if (const auto free = free_before_context_probe(d); pci != "?" && free)
                 g_free_before_probe.emplace(pci, *free);
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "xestrata: pre-probe GPU memory unavailable: %s\n", e.what());
+            std::fprintf(stderr, "icarus: pre-probe GPU memory unavailable: %s\n", e.what());
         }
         if (const std::string why = unusable(d); !why.empty()) {
             refused += "; " + d.get_info<sycl::info::device::name>() + " (" + pci_of(d) + "): " + why;
@@ -442,7 +442,7 @@ const std::vector<sycl::device>& engine_devices() {
             g_svm_workaround_release = svm;
             std::fprintf(stderr, "Xe runtime: the xe driver's SVM is broken on Linux %s (Ubuntu's 7.0.0 from ABI 40 on): "
                                  "a page the SVM moves can oops the kernel or leak memory silently on xe GPUs such as this one. "
-                                 "XeStrata works around nothing here; use Fedora 44 or 45, or a kernel without the error "
+                                 "Icarus works around nothing here; use Fedora 44 or 45, or a kernel without the error "
                                  "(Ubuntu's 7.0.0-38 or earlier, or the build with the fix). A container (Podman, incus) runs on "
                                  "the host's kernel, so it is no escape.\n", svm.c_str());
         }
@@ -734,12 +734,12 @@ sycl::queue* Runtime::create_copy_stream() {
                     sycl::make_queue<sycl::backend::ext_oneapi_level_zero>(in, context_, handler()));
                 static std::atomic<bool> said{false};
                 if (!said.exchange(true))
-                    std::fprintf(stderr, "xestrata: the prompt's expert copies on the GPU's copy engine (queue group %u; "
+                    std::fprintf(stderr, "icarus: the prompt's expert copies on the GPU's copy engine (queue group %u; "
                                          "XESTRATA_COPY_ENGINE=0 turns it off)\n", i);
                 return q;
             }
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "xestrata: no copy-engine queue (%s): an ordinary stream\n", e.what());
+            std::fprintf(stderr, "icarus: no copy-engine queue (%s): an ordinary stream\n", e.what());
         }
     }
 #endif
@@ -831,7 +831,7 @@ void Runtime::preload_kernels() {
             }
         }
         if (strata::env_get("TRACE"))
-            std::fprintf(stderr, "xestrata trace: %d kernels built ahead, %d not for this GPU\n", built, skipped);
+            std::fprintf(stderr, "icarus trace: %d kernels built ahead, %d not for this GPU\n", built, skipped);
     });
 }
 

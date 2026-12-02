@@ -30,7 +30,7 @@ Split files: every shard of the model is read (<name>-0000N-of-0000M.gguf beside
 error), so the layers may be split anyhow (Swift 1.5's GGUFs put layers 13-47 in shard 2 and the PLE table in
 shard 1).  A layer whose experts are not in shard 1 names its shard in native_experts.txt.  A shard boundary
 may even fall inside a layer (Unsloth's UD-Q4_K_XL: layer 11's down in shard 2, its gate and up in shard 3): that
-layer's shard column is per role, `gate,up,down` (an empty field = the --gguf shard).  The file is XeStrata's
+layer's shard column is per role, `gate,up,down` (an empty field = the --gguf shard).  The file is Icarus's
 "xs1" (its header "# xestrata native experts xs1:"): a version of XeStrata's own that upstream Strata's "v<N>" can
 never take; its lines are those of upstream's v3 / v4.  "xs2" is xs1 with Hadamard-folded experts (prism.hadamard,
 hadamard.txt beside it), what upstream's v5 says.  XeStrata packs written before it say "v4" and name the

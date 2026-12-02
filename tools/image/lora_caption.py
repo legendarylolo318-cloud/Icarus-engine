@@ -8,7 +8,7 @@ caption, `<image stem>.txt`, one line `<trigger>, <caption>`, as tools/image/mf_
         [--style booru|natural] [--style-words "ukiyo-e, woodblock"] [--model-skill anima|magetrail]
         [--server http://127.0.0.1:8095] [--overwrite]
 
-The server is XeStrata's (serve), its chat model one that reads images (the config's "vision").  Each image goes to
+The server is Icarus's (serve), its chat model one that reads images (the config's "vision").  Each image goes to
 its /v1/chat/completions with the lora-caption skill (serve/skills/lora-caption: a character LoRA's caption writes
 everything but the character - its clothes, the place, the picture's style - so the style is learned with those words
 and not with the trigger; a style LoRA's the other way round) and the prompt style of the model to be trained

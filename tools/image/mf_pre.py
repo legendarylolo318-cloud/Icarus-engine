@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """tools/image/mf_pre.py - Mage-Flow's learning preprocessing: the buckets, the VAE latent cache and the text
 embedding cache a training step reads back from disk (docs/LORA_TRAIN.md "Aspect buckets", "The latent and
-text-embedding disk caches").  The values themselves come from xestrata-image-mf-pre (Mage-VAE's encoder, and the text
+text-embedding disk caches").  The values themselves come from icarus-image-mf-pre (Mage-VAE's encoder, and the text
 reader on the inference's own states path); this file owns the dataset walk, the sizes and the cache shape.
 
     PY=... python tools/image/mf_pre.py --dir DIR --vae VAE.safetensors --text TEXT.gguf \
-        [--pre build/free/xestrata-image-mf-pre] [--toml set.toml] [--budget 512,768,1024] [--step 16] [--scratch DIR]
+        [--pre build/free/icarus-image-mf-pre] [--toml set.toml] [--budget 512,768,1024] [--step 16] [--scratch DIR]
     PY=... python tools/image/mf_pre.py --check --dir DIR     # the caches beside the images: shape, keys, types
     PY=... python tools/image/mf_pre.py --cache qi --dir DATA --out DIR --vae VAE --text TE.gguf [--trigger WORD]
         # Qwen-Image-2.1's set, cut as ai-toolkit does it: DIR holds the caches and items.txt its trainer reads
@@ -32,7 +32,7 @@ beside the image, in sd-scripts' shape:
 
 So a run is reproduced from the file name and the two arrays, and nothing is silently re-decided when the trainer
 reads.  `--golden` re-runs the same two paths on a golden run's own inputs and prints how far the engine's values are
-from the reference's - the match SPEC asks of preprocessing.  `xestrata-image-mf-probe` reports the same two figures for
+from the reference's - the match SPEC asks of preprocessing.  `icarus-image-mf-probe` reports the same two figures for
 those runs on the inference side (`mean cos 0.999069 rel 0.0359` of edit-base-scarf, `text cos 0.999634 rel 0.0317` of
 turbo-fox-s11), so what this checks is that preprocessing adds nothing to the distance the engine already stands at.
 `--scratch` is where the dumps go: a real disk, since one 1024-ish image is about 40 MB of pix and 2 MB of latent
@@ -170,7 +170,7 @@ def qi_caption(raw: str, trigger: str) -> str:
 def qi_prep(a) -> int:
     """Qwen-Image-2.1's training set, cut and cached as ai-toolkit's DataLoader does it: every image once a resolution
     (the pixel sides of --budget), EXIF-turned, RGB, its caption read from the .txt beside it with the trigger word in
-    it.  The cut images and the captions' ids go to xestrata-image-mf-pre qi-prep (the VAE's posterior mean and
+    it.  The cut images and the captions' ids go to icarus-image-mf-pre qi-prep (the VAE's posterior mean and
     standard deviation, the text encoder's states before its final norm), and the caches it writes are the items
     file's lines, as qi_trainer reads them (train_sample.hpp).  Both lists are tab-separated: a data folder's path
     can hold spaces."""
@@ -251,7 +251,7 @@ def run_pre(args, op: str, model: str, work: Path) -> None:
     out = subprocess.run(cmd, capture_output=True, text=True)
     sys.stdout.write(out.stdout)
     if out.returncode != 0:
-        raise RuntimeError(f"xestrata-image-mf-pre {op}: {out.stderr.strip()}")
+        raise RuntimeError(f"icarus-image-mf-pre {op}: {out.stderr.strip()}")
 
 
 def cache_one(args, tok, uncond: np.ndarray, img: Path, work: Path) -> tuple[str, int, int]:
@@ -324,7 +324,7 @@ def rel(g: np.ndarray, w: np.ndarray) -> float:
 
 
 def probe_rel(args, op: str, model: str, golden_dir: Path, tag: str) -> float | None:
-    """The relative L1 the inference probe itself reports for the same tensor (`xestrata-image-mf-probe vae-enc`'s
+    """The relative L1 the inference probe itself reports for the same tensor (`icarus-image-mf-probe vae-enc`'s
     `mean` line, `text`'s `text` line).  It is the number preprocessing must land on: the same encoder, the same
     states path, the same sums - so the check is the equality of the two, not a bound fitted to what we measured.
     None when the probe is not there to ask."""
@@ -589,7 +589,7 @@ def main() -> int:
     ap.add_argument("--toml", help="the dataset setting; its buckets, caption extension and dropout are used as read")
     ap.add_argument("--vae", help="Mage-VAE's safetensors")
     ap.add_argument("--text", help="the text encoder's GGUF (Qwen3-VL-4B)")
-    ap.add_argument("--pre", default="build/free/xestrata-image-mf-pre")
+    ap.add_argument("--pre", default="build/free/icarus-image-mf-pre")
     ap.add_argument("--budget", default="512,768,1024",
                     help="the pixel budgets' sides, comma separated: a latent a budget's bucket (ai-toolkit's "
                          "Mage-Flow resolutions 512, 768, 1024)")
@@ -603,7 +603,7 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=0, help="cache at most this many images (0: all)")
     ap.add_argument("--drop", type=int, default=34, help="the system turn's rows (34 generation, 64 an edit)")
     ap.add_argument("--probe",
-                    help="xestrata-image-mf-probe: --golden gates on its own reported rel for the same tensor")
+                    help="icarus-image-mf-probe: --golden gates on its own reported rel for the same tensor")
     ap.add_argument("--tol", type=float, default=4e-2,
                     help="the relative-L1 a golden may sit at: the inference probe already stands at 3.6e-2 (the "
                          "encoder's mean) and 3.2e-2 (the text states) on these two runs")
@@ -688,7 +688,7 @@ def main() -> int:
         op = "moss-text" if a.cache == "ms" else "anima-text"
         out = subprocess.run([a.pre, op, a.text, a.dit, str(lst)], capture_output=True, text=True)
         if out.returncode != 0:
-            raise SystemExit(f"xestrata-image-mf-pre {op}: {out.stderr.strip()}")
+            raise SystemExit(f"icarus-image-mf-pre {op}: {out.stderr.strip()}")
         for p in done:
             print(f"ok   {p.name} text {text_cache(a, p, work / p.stem)} rows")
     print(f"mf_pre: {len(imgs)} image(s), {bad} failure(s)")

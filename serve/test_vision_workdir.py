@@ -21,8 +21,8 @@ class WorkDir(unittest.TestCase):
                                wait=lambda timeout=None: 0, poll=lambda: None)
         with tempfile.TemporaryDirectory() as tmp:
             v = server.Vision.__new__(server.Vision)
-            v.spawn = (["xestrata-vision"], None, None)
-            v.dir = Path(tmp) / "xestrata-vision-gone"
+            v.spawn = (["icarus-vision"], None, None)
+            v.dir = Path(tmp) / "icarus-vision-gone"
             v.cache = {"k": (v.dir / "k.sve", 4)}
             seen = []
 

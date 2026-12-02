@@ -181,12 +181,12 @@ class Calibrate(unittest.TestCase):
     def test_engine_error(self):
         with tempfile.TemporaryDirectory() as d:
             log = Path(d) / "strata-x.log"
-            log.write_text("xestrata generate: an old error\n", encoding="utf-8")
+            log.write_text("icarus generate: an old error\n", encoding="utf-8")
             since = log.stat().st_size
             with open(log, "a", encoding="utf-8") as f:
-                f.write("loading ...\nxestrata generate: --expert-cache-remote with a layer split needs a GPU that "
+                f.write("loading ...\nicarus generate: --expert-cache-remote with a layer split needs a GPU that "
                         "runs no stage (2 visible, 2 used by the split)\n\n")
-            self.assertEqual(CAL.engine_error(str(log), since), "xestrata generate: --expert-cache-remote with a layer "
+            self.assertEqual(CAL.engine_error(str(log), since), "icarus generate: --expert-cache-remote with a layer "
                              "split needs a GPU that runs no stage (2 visible, 2 used by the split)")
             with open(log, "a", encoding="utf-8") as f:
                 f.write("Segmentation fault\n")

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """tools/image/qi_train_step_ref.py - one whole training step of the engine's Qwen-Image-2.1 LoRA trainer
-(xestrata-image-qi-train check) against ai-toolkit's own DiT (QwenImage21Transformer2DModel, run as its
+(icarus-image-qi-train check) against ai-toolkit's own DiT (QwenImage21Transformer2DModel, run as its
 run_transformer runs it for a text-to-image sample) with torch's autograd on the CPU in FP32: the same base weights (the
 F16 GGUF), the same LoRA factors on all 32 x 6 products, the same text states, latent, noise and timestep.  The loss,
 the prediction and every LoRA factor's gradient are compared; with --bf16 the same model is also run in bf16 (what
@@ -141,7 +141,7 @@ def bf16(x: np.ndarray) -> np.ndarray:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--exe", required=True, help="xestrata-image-qi-train")
+    ap.add_argument("--exe", required=True, help="icarus-image-qi-train")
     ap.add_argument("--dit", required=True, help="qwen-image-2.1-F16.gguf")
     ap.add_argument("--dir", default="/tmp/qi-step")
     ap.add_argument("--aitk", default=os.environ.get("AITK", str(Path.home() / ".mainplane/refs/ai-toolkit")))

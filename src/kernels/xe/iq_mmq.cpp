@@ -1718,7 +1718,7 @@ bool intel_fits(sycl::queue& q) {
                                                                        {sycl::get_kernel_id<Big>()});
         return true;
     } catch (const sycl::exception& e) {
-        std::fprintf(stderr, "xestrata: the int8 XMX products do not build for this GPU (%s)\n", e.what());
+        std::fprintf(stderr, "icarus: the int8 XMX products do not build for this GPU (%s)\n", e.what());
         return false;
     }
 }
@@ -1734,7 +1734,7 @@ bool intel_layout_ok(sycl::queue& q) {
         });
         q.memcpy(&res, out, sizeof(int)).wait();
     } catch (const sycl::exception& e) {
-        std::fprintf(stderr, "xestrata: the int8 XMX layout check did not run (%s)\n", e.what());
+        std::fprintf(stderr, "icarus: the int8 XMX layout check did not run (%s)\n", e.what());
         res = 0;
     }
     sycl::free(out, q);
@@ -1759,7 +1759,7 @@ int intel_shape_of(sycl::queue& q) {
             }
             if (!rep || !(is == 1 ? intel_fits<1>(q) : intel_fits<2>(q))) continue;
             if (is == 1 ? intel_layout_ok<1>(q) : intel_layout_ok<2>(q)) return is;
-            std::fprintf(stderr, "xestrata: the GPU's int8 XMX accumulators are laid out otherwise: the experts' prompt "
+            std::fprintf(stderr, "icarus: the GPU's int8 XMX accumulators are laid out otherwise: the experts' prompt "
                                  "products do not take them\n");
         }
         return 0;
@@ -1815,7 +1815,7 @@ bool timed_first(sycl::queue& q, int ty, int64_t mean_rows, int n, int64_t N, in
         a_s = time(first);
         b_s = time(second);
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata: timing the int8 expert products' forms: %s\n", e.what());
+        std::fprintf(stderr, "icarus: timing the int8 expert products' forms: %s\n", e.what());
         a_s = b_s = 0;
     }
     const bool pick = a_s > 0 && b_s > 0 && a_s * 1.05 < b_s;
@@ -1854,7 +1854,7 @@ bool f16_first(sycl::queue& q, int ty, int64_t mean_rows, int n, int64_t N, int6
     const bool timing = t_choosing;
     const bool pick = timed_first(q, ty, mean_rows, n, N, K, kF16TopClass, f16, i8);
     if (timing && pick)
-        std::fprintf(stderr, "xestrata: the experts' int8 products of type %d (%lld x %lld) take the FP16 form at %lld rows "
+        std::fprintf(stderr, "icarus: the experts' int8 products of type %d (%lld x %lld) take the FP16 form at %lld rows "
                              "an expert (timed faster; XESTRATA_IQ_MMQ_F16=0 keeps the int8 one)\n",
                      ty, (long long) N, (long long) K, (long long) mean_rows);
     return pick;
@@ -2050,11 +2050,11 @@ bool iq_mmq_usable(sycl::queue& q) {
             });
             q.memcpy(&res, out, sizeof(int)).wait();
         } catch (const sycl::exception& e) {
-            std::fprintf(stderr, "xestrata: the int8 expert products' layout check did not run (%s)\n", e.what());
+            std::fprintf(stderr, "icarus: the int8 expert products' layout check did not run (%s)\n", e.what());
             res = 0;
         }
         sycl::free(out, q);
-        if (!res) std::fprintf(stderr, "xestrata: the GPU's int8 and FP32 accumulators differ in layout: the experts' "
+        if (!res) std::fprintf(stderr, "icarus: the GPU's int8 and FP32 accumulators differ in layout: the experts' "
                                "prompt products stay in FP16\n");
         return res == 1;
     });
@@ -2269,11 +2269,11 @@ void iq_mmq_choose_forms(sycl::queue& q, int t, int64_t w_rows, int64_t w_cols, 
             }
             q.wait_and_throw();
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "xestrata: timing the int8 expert products' forms: %s\n", e.what());
+            std::fprintf(stderr, "icarus: timing the int8 expert products' forms: %s\n", e.what());
         }
         t_choosing = false;
     } else {
-        std::fprintf(stderr, "xestrata: no device memory to time the int8 expert products' forms: the work-group form\n");
+        std::fprintf(stderr, "icarus: no device memory to time the int8 expert products' forms: the work-group form\n");
     }
     for (void* p : {(void*) w, (void*) xq, (void*) dst, (void*) bounds, (void*) ids})
         if (p != nullptr) sycl::free(p, q);

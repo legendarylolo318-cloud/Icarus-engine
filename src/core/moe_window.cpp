@@ -293,7 +293,7 @@ bool MoeWindow::init(const MoeWindowShape& shape, const MoeWindowTier& tier, std
             err = "moe window: could not copy the R1Q2 expert type table";
             return false;
         }
-        std::fprintf(stderr, "xestrata: R1Q2 grouped expert products: %s\n", path ? path : "scalar");
+        std::fprintf(stderr, "icarus: R1Q2 grouped expert products: %s\n", path ? path : "scalar");
     }
     // The decode's A and U each have a matrix-unit form and a dp4a form; which is faster depends on the device and
     // the window's few rows, not the GPU's name.  Time both once per device (synthetic rows: the values do not change
@@ -368,7 +368,7 @@ bool MoeWindow::init(const MoeWindowShape& shape, const MoeWindowTier& tier, std
                         // decode U's cost is not the synthetic rows'), so keep the capability choice (mmq::built)
                         // for U; only the A form is timed.  best.second already defaults to mmq::built().
                     } catch (const std::exception& e) {
-                        std::fprintf(stderr, "xestrata: timing the latent decode forms: %s\n", e.what());
+                        std::fprintf(stderr, "icarus: timing the latent decode forms: %s\n", e.what());
                     }
                 }
                 for (void* p : {(void*) blob, (void*) out, (void*) yl, (void*) ids, (void*) gp, (void*) gs, (void*) gn, (void*) dst, (void*) tok})
@@ -379,7 +379,7 @@ bool MoeWindow::init(const MoeWindowShape& shape, const MoeWindowTier& tier, std
             else lat_a_mode8_ = pick.first;
             if (u_env >= 0) lat_u_mmu_ = u_env == 1;
             else lat_u_mmu_ = pick.second;
-            std::fprintf(stderr, "xestrata: latent decode forms: A %s, U %s\n",
+            std::fprintf(stderr, "icarus: latent decode forms: A %s, U %s\n",
                          lat_a_mode8_ == 0 ? "dp4a" : lat_a_mode8_ == 1 ? "mode8" : "default",
                          lat_u_mmu_ ? "mmq" : "dp4a");
         }

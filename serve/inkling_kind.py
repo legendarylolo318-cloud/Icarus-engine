@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 """serve/inkling_kind.py - Inkling-2-Mini's engine as the server starts it (upstream's terminal/serve/inkling_kind.py,
-v0.2.19, without its own program): xestrata-engine with a .strata v1.1 or .gguf model takes its own short list of
+v0.2.19, without its own program): icarus-engine with a .strata v1.1 or .gguf model takes its own short list of
 options (src/inkling2/ink_main.cpp), so the server's other options for the other engines are left out here.
 
 The config's keys it reads: "args" (setup's: --native, --max-context, and for Inkling-2-Mini (QSA) --qsa-indexer and
@@ -57,7 +57,7 @@ def engine_args(cfg: dict, announce: bool = True) -> list[str]:
     if cfg.get("drafting") != "dspark" and "--draft" not in args:
         args += ["--draft", "off"]
     if dropped and announce:
-        print(f"[xestrata] Inkling-2-Mini's engine does not take {' '.join(dropped)}: left out", flush=True)
+        print(f"[icarus] Inkling-2-Mini's engine does not take {' '.join(dropped)}: left out", flush=True)
     return args
 
 

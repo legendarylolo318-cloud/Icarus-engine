@@ -622,7 +622,7 @@ constexpr int64_t kProbeFreeMib = 160;
 
 void usage() {
     std::fprintf(stderr,
-                 "xestrata-engine generate --pack DIR --tokens \"1,2,3\" [options]\n"
+                 "icarus-engine generate --pack DIR --tokens \"1,2,3\" [options]\n"
                  "\n"
                  "  --pack DIR           the pack directory (default pack/full)\n"
                  "  --tokens LIST        the prompt as comma-separated token IDS (required)\n"
@@ -688,7 +688,7 @@ void usage() {
                  "  --no-capture         run the layers directly instead of replaying graphs\n"
                  "  --shared-late        A/B: shared expert after the CPU pool (default: overlapped with it)\n"
                  "  --keep-canonical     A/B: also load canonical copies of natively served tensors (more VRAM)\n"
-                 "  --vision             --serve takes images too (GENI requests; embeddings from xestrata-vision)\n"
+                 "  --vision             --serve takes images too (GENI requests; embeddings from icarus-vision)\n"
                  "  --prompt-cache N     --serve: keep N conversation checkpoints between requests (default 6, ~118 MB\n"
                  "                       of RAM each; 0 = read every prompt from the start)\n"
                  "  --conversation-cache-mib N  --serve: RAM budget for parked conversations (default: from the free RAM,\n"
@@ -822,7 +822,7 @@ void usage() {
                  "  --vram-free-mib N    size the auto expert cache as if at most N MiB of VRAM were free at the\n"
                  "                       start (setup writes what its warm-up saw, less 32: the free VRAM moves a\n"
                  "                       few MiB between starts, the cache's slots with it, and the answers' bits)\n"
-                 "  --net-experts HOST:PORT  the experts a worker (xestrata-net-worker) on another machine holds are\n"
+                 "  --net-experts HOST:PORT  the experts a worker (icarus-net-worker) on another machine holds are\n"
                  "                       computed there instead of by the CPU (the experts this machine would read from\n"
                  "                       its files; with it --adapt-every defaults to 0);\n"
                  "                       --net-experts-fp32: the rows on the wire as FP32 (default FP16, half the bytes)\n"
@@ -994,7 +994,7 @@ void drive_pool(void* user, const float* x_f, const int32_t* ids, const float* w
         // anything keyed on the layer index, which is exactly what a cache profile is, would have been wrong.
         const int32_t layer_idx = (int32_t) (t->d.layers - 1);
         if (layer_idx < 0 || layer_idx >= 48) {
-            std::fprintf(stderr, "xestrata generate: the routing trace saw layer %d, outside 0..47\n", layer_idx);
+            std::fprintf(stderr, "icarus generate: the routing trace saw layer %d, outside 0..47\n", layer_idx);
             return;
         }
         const int32_t rec[2] = {layer_idx, (int32_t) k};
@@ -1257,12 +1257,12 @@ void mem_mark(const char* where) {
     // Only a diagnostic: it adds a synchronisation per mark.
     if (env[0] == '2') {
         const bool ok = strata::gpu::device_sync();
-        std::fprintf(stderr, "xestrata trace: device %s after %s%s%s\n", ok ? "ok" : "ERROR", where, ok ? "" : ": ",
+        std::fprintf(stderr, "icarus trace: device %s after %s%s%s\n", ok ? "ok" : "ERROR", where, ok ? "" : ": ",
                      ok ? "" : strata::gpu::last_error());
     }
     size_t free_b = 0, total_b = 0;
     strata::gpu::mem_info(&free_b, &total_b);
-    std::fprintf(stderr, "xestrata trace: %lld MiB free after %s\n", (long long) (free_b >> 20), where);
+    std::fprintf(stderr, "icarus trace: %lld MiB free after %s\n", (long long) (free_b >> 20), where);
 }
 
 // ---- --serve's short reads: a short text part of a prompt (a chat's new message) goes through the verify windows when
@@ -1390,7 +1390,7 @@ ConvStateSizes conv_state_sizes(const strata::core::ModelGeometry& g) {
 bool checkpoint_save(ConvCheckpoint& c, const strata::core::SessionState& ss, const strata::core::ModelGeometry& g) {
     std::string error;
     if (strata::core::conversation_checkpoint_save(c, ss, g, error)) return true;
-    std::fprintf(stderr, "xestrata serve: checkpoint save: %s\n", error.c_str());   // the caller's ERR has no reason
+    std::fprintf(stderr, "icarus serve: checkpoint save: %s\n", error.c_str());   // the caller's ERR has no reason
     return false;
 }
 
@@ -1398,7 +1398,7 @@ bool checkpoint_save(ConvCheckpoint& c, const strata::core::SessionState& ss, co
 bool checkpoint_restore(const ConvCheckpoint& c, strata::core::SessionState& ss, const strata::core::ModelGeometry& g) {
     std::string error;
     if (strata::core::conversation_checkpoint_restore(c, ss, g, error)) return true;
-    std::fprintf(stderr, "xestrata serve: checkpoint restore: %s\n", error.c_str());
+    std::fprintf(stderr, "icarus serve: checkpoint restore: %s\n", error.c_str());
     return false;
 }
 
@@ -1410,7 +1410,7 @@ bool load_control_vectors(const Options& o, const strata::core::ModelGeometry& g
                           uint64_t& digest, std::string& err) {
     strata::core::ControlVectorLoad cv;
     if (!strata::core::load_control_vectors(o.cvec_files, g.n_layers, g.n_embd, g.hc, o.cvec_first, o.cvec_last,
-                                            o.cvec_mode, o.cvec_single, "qwen4exp", "xestrata generate", true, cv, err))
+                                            o.cvec_mode, o.cvec_single, "qwen4exp", "icarus generate", true, cv, err))
         return false;
     {
         strata::core::SessionIdentityBuilder b(0x43564543ull);   // "CVEC"
@@ -1425,7 +1425,7 @@ bool load_control_vectors(const Options& o, const strata::core::ModelGeometry& g
     }
     summary = cv.summary;
     // the line llama.cpp's patched build prints, so a log shows the same thing
-    std::fprintf(stderr, "xestrata generate: control vector mode = %s, dir = %s, layers %d..%d (%d steered)\n",
+    std::fprintf(stderr, "icarus generate: control vector mode = %s, dir = %s, layers %d..%d (%d steered)\n",
                  o.cvec_mode == 0 ? "project" : "add", cv.single >= 0 ? "single" : "per-layer", cv.first, cv.last,
                  cv.steered);
     return true;
@@ -1873,7 +1873,7 @@ int kernel_bench(const std::string& pack) {
     const int64_t K = bench_hidden(pack);
     const int expert_type = bench_expert_type(pack);
     if (K <= 0 || K % 128 != 0) {
-        std::fprintf(stderr, "xestrata-engine --kernel-bench: no hidden size in %s/index.txt\n", pack.c_str());
+        std::fprintf(stderr, "icarus-engine --kernel-bench: no hidden size in %s/index.txt\n", pack.c_str());
         return 2;
     }
     void* cs = strata::gpu::stream_create();
@@ -1964,7 +1964,7 @@ bool helper_copy_faster(strata::core::RemotePrefillSource& helper, strata::core:
         for (int64_t e = 0; e < lay.n_expert; ++e)
             if (helper.from_helper(l, e)) { layer = l; expert = e; break; }
     if (layer < 0) {
-        std::fprintf(stderr, "xestrata serve: no helper holds a prompt expert yet: the prompt path reads as before\n");
+        std::fprintf(stderr, "icarus serve: no helper holds a prompt expert yet: the prompt path reads as before\n");
         return false;
     }
     std::vector<uint8_t> dst((size_t) lay.blob_bytes(layer));
@@ -1983,11 +1983,11 @@ bool helper_copy_faster(strata::core::RemotePrefillSource& helper, strata::core:
     };
     const double h = one(true), f = one(false);
     if (h < 0.0 || f < 0.0) {
-        std::fprintf(stderr, "xestrata serve: the helper's blob could not be timed: the prompt path reads as before\n");
+        std::fprintf(stderr, "icarus serve: the helper's blob could not be timed: the prompt path reads as before\n");
         return false;
     }
     const bool on = h <= 0.95 * f;
-    std::fprintf(stderr, "xestrata serve: a helper's cached blob %.3f ms against the source's %.3f ms: the prompt path "
+    std::fprintf(stderr, "icarus serve: a helper's cached blob %.3f ms against the source's %.3f ms: the prompt path "
                          "%s (XESTRATA_PREFILL_HELPER_SOURCE=0/1 picks one)\n", h, f,
                  on ? "reads the helper's cache" : "reads as before");
     return on;
@@ -2000,7 +2000,7 @@ void setup_pcie_split(strata::core::ExpertDispatch& d, int64_t n_layers, const O
                        : layer_split ? "a layer split (each GPU's link)"
                        : (o.pcie_mode == "dma" || o.pcie_mode == "direct") ? "--pcie-mode is not the copy kernel"
                                                                             : nullptr;
-    (void) strata::core::setup_pcie_split(d, n_layers, t, overlap, keep, o.pcie_frac, "xestrata generate");
+    (void) strata::core::setup_pcie_split(d, n_layers, t, overlap, keep, o.pcie_frac, "icarus generate");
 }
 
 // The expert arena moves into host USM (seconds: Gyro-M's 30 GB took 12 s on the B70) only where the GPU cannot read
@@ -2026,18 +2026,18 @@ bool pcie_move_if_pays(strata::core::ExpertDispatch& d, bool overlap, const stra
                                      : (fi * d.pcie_num) >> 8;
     if (t == nullptr && m == 0 && fi >= 2 && strata::core::pcie_min1_on()) m = 1;
     if (m <= 0) {
-        std::fprintf(stderr, "xestrata generate: PCIe split: the prompt routes %.2f missed experts a layer a window, which "
+        std::fprintf(stderr, "icarus generate: PCIe split: the prompt routes %.2f missed experts a layer a window, which "
                              "the CPU takes: the expert arena stays registered for copies\n", f);
         return true;
     }
     std::string err;
     const auto t0 = std::chrono::steady_clock::now();
     if (d.src->make_kernel_readable(err))
-        std::fprintf(stderr, "xestrata generate: the expert arena moved into host USM for the PCIe share (%.1f s; the "
+        std::fprintf(stderr, "icarus generate: the expert arena moved into host USM for the PCIe share (%.1f s; the "
                              "prompt routes %.2f missed experts a layer a window, %d of them over PCIe)\n",
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), f, m);
     else
-        std::fprintf(stderr, "xestrata generate: the expert arena stays registered for copies (%s): the CPU takes every "
+        std::fprintf(stderr, "icarus generate: the expert arena stays registered for copies (%s): the CPU takes every "
                              "missed expert\n", err.c_str());
     return true;
 }
@@ -2151,7 +2151,7 @@ struct LatentTab {
         t[(size_t) device].bytes = db + ub;
         t[(size_t) device].d_bytes = dense.d_bytes();
         t[(size_t) device].u_bytes = dense.u_bytes();
-        std::fprintf(stderr, "xestrata generate: latent MoE: ELL %lld, I %lld, G %d, D/U fmt %d, layers %lld-%lld, "
+        std::fprintf(stderr, "icarus generate: latent MoE: ELL %lld, I %lld, G %d, D/U fmt %d, layers %lld-%lld, "
                              "%.2f GiB on CUDA%d\n",
                      (long long) lat_ELL, (long long) lat_I, lat_G, lat_fmt, (long long) lb, (long long) (le - 1),
                      (double) (db + ub) / 1073741824.0, device);
@@ -2174,7 +2174,7 @@ struct LatentTab {
             return false;
         }
         lat_fmt = dense.fmt();
-        std::fprintf(stderr, "xestrata generate: latent D/U: Q4_0 (%s) in place of Q8_0 on this card "
+        std::fprintf(stderr, "icarus generate: latent D/U: Q4_0 (%s) in place of Q8_0 on this card "
                              "(XESTRATA_LATENT_DENSE_FMT=8 insists on Q8_0)\n", path.c_str());
         return upload(device, lb, le, err);
     }
@@ -2229,7 +2229,7 @@ struct LatentTab {
         auto& e = t[(size_t) device];
         e.d = d; e.u = u; e.fmt = lat_fmt; e.layer0 = lb; e.bytes = (uint64_t) nres * (db + ub);
         e.d_bytes = db; e.u_bytes = ub; e.host = h; e.at = std::move(at); e.ring = 2;
-        std::fprintf(stderr, "xestrata generate: latent D/U: %d of %lld layers streamed from pinned memory "
+        std::fprintf(stderr, "icarus generate: latent D/U: %d of %lld layers streamed from pinned memory "
                              "(%.2f GiB; a window's ring of %d layers, %.0f MiB), %.2f GiB on CUDA%d\n",
                      nstr, (long long) nl, (double) nstr * (double) (db + ub) / 1073741824.0, e.ring,
                      (double) e.ring * (double) (db + ub) / 1048576.0, (double) e.bytes / 1073741824.0, device);
@@ -2261,7 +2261,7 @@ static bool cpu_share_default_ok(const strata::core::ModelGeometry& g, const str
     const char* ev = strata::env_get("PREFILL_CPU_SHARE");
     const int64_t pairs = g.n_layers * g.n_expert;
     if (ev == nullptr && !sr::default_share_has_work((int64_t) xcache.slots(), pairs)) {
-        std::fprintf(stderr, "xestrata: every expert is in the GPU cache (%lld of %lld): the CPU prefill share has nothing "
+        std::fprintf(stderr, "icarus: every expert is in the GPU cache (%lld of %lld): the CPU prefill share has nothing "
                              "to take, so it is not armed by default (XESTRATA_PREFILL_CPU_SHARE=auto forces it)\n",
                      (long long) xcache.slots(), (long long) pairs);
         return false;
@@ -2279,12 +2279,12 @@ static bool cpu_share_default_ok(const strata::core::ModelGeometry& g, const str
     const sr::ShareVerdict v = sr::default_share_memory_verdict(sm);
     if (v.arm) return true;
     if (ev == nullptr) {
-        std::fprintf(stderr, "xestrata: the CPU prefill share is not armed by default: %s. XESTRATA_PREFILL_CPU_SHARE=auto "
+        std::fprintf(stderr, "icarus: the CPU prefill share is not armed by default: %s. XESTRATA_PREFILL_CPU_SHARE=auto "
                              "turns it on anyway\n", v.why.c_str());
         return false;
     }
     if (std::strcmp(ev, "0") != 0)
-        std::fprintf(stderr, "xestrata: WARNING XESTRATA_PREFILL_CPU_SHARE=%s is set and kept, but %s: the share can slow "
+        std::fprintf(stderr, "icarus: WARNING XESTRATA_PREFILL_CPU_SHARE=%s is set and kept, but %s: the share can slow "
                              "prompts or fail on a machine this short of memory (XESTRATA_PREFILL_CPU_SHARE=0 turns it off)\n",
                      ev, v.why.c_str());
     return true;
@@ -2385,7 +2385,7 @@ static double ple_direct_rows_per_s(strata::kernels::PleTable& t) {
         report = "std::terminate without an exception";
     }
     const strata::core::Progress& p = strata::core::progress();
-    std::fprintf(stderr, "xestrata generate: FATAL while %s (detail %lld, prompt chunk at %lld): %s\n", p.where.load(),
+    std::fprintf(stderr, "icarus generate: FATAL while %s (detail %lld, prompt chunk at %lld): %s\n", p.where.load(),
                  (long long) p.detail.load(), (long long) p.chunk.load(), report.c_str());
     std::printf("ERR the engine stopped while %s (detail %lld, prompt chunk at %lld): %s\n", p.where.load(),
                 (long long) p.detail.load(), (long long) p.chunk.load(), report.c_str());
@@ -2420,7 +2420,7 @@ void fatal_signal(int sig) {
 #else
     auto put = [](int fd, const char* a) { if (a != nullptr) (void) !write(fd, a, std::strlen(a)); };
 #endif
-    put(2, "xestrata generate: FATAL signal ");
+    put(2, "icarus generate: FATAL signal ");
     put(2, name);
     put(2, " while ");
     put(2, where);
@@ -2485,7 +2485,7 @@ int main(int argc, char** argv) {
             return 0;
         }
     }
-    // `xestrata --geometry`: the model shape the kernels are compiled for (the geometry header's kGeometryName;
+    // `icarus --geometry`: the model shape the kernels are compiled for (the geometry header's kGeometryName;
     // flash_next for the default build), one line and nothing else, before any GPU is touched
     for (int i = 1; i < argc && i < 3; ++i) {
         if (std::strcmp(argv[i], "--geometry") == 0) {
@@ -2536,7 +2536,7 @@ int main(int argc, char** argv) {
     bool have_logits_stride = false;
     // the options the other models' engine (plain_generate.cpp) takes with the same meaning, parsed by the same code
     strata::program::SharedOptionFields shared;
-    shared.who = "xestrata generate";
+    shared.who = "icarus generate";
     shared.adapt_every = &o.adapt_every;
     shared.adapt_every_given = &o.adapt_every_given;
     shared.adapt_swaps = &o.adapt_swaps;
@@ -2617,7 +2617,7 @@ int main(int argc, char** argv) {
     shared.split_roles_helper = &o.split_roles_helper;
     shared.split_skip_if_fits = &o.split_skip_if_fits;
     shared.pool_tasks = &o.pool_tasks;
-    shared.pool_tasks_msg = "xestrata generate: --pool-tasks expects an integer in 0..4096 (0 = automatic)";
+    shared.pool_tasks_msg = "icarus generate: --pool-tasks expects an integer in 0..4096 (0 = automatic)";
     shared.pool_tasks_strict = true;
     shared.prompt_cache_every = &o.prompt_cache_every;
     shared.prompt_cache_root = &o.prompt_cache_root;
@@ -2734,7 +2734,7 @@ int main(int argc, char** argv) {
             o.batch_cpu_split[0] = (int) std::strtol(v, &e, 10);
             o.batch_cpu_split[1] = e != v && *e == ',' ? (int) std::strtol(e + 1, nullptr, 10) : 0;
             if (o.batch_cpu_split[0] < 1 || o.batch_cpu_split[1] < 1) {
-                std::fprintf(stderr, "xestrata generate: --batch-cpu-split takes N0,N1 (CPU workers for each stage)\n");
+                std::fprintf(stderr, "icarus generate: --batch-cpu-split takes N0,N1 (CPU workers for each stage)\n");
                 return 2;
             }
         }
@@ -2753,7 +2753,7 @@ int main(int argc, char** argv) {
         else if (a == "--mtp-hnorm") {
             const std::string v = next("--mtp-hnorm");
             if (v != "pooled" && v != "stream") {
-                std::fprintf(stderr, "xestrata generate: --mtp-hnorm takes pooled or stream\n");
+                std::fprintf(stderr, "icarus generate: --mtp-hnorm takes pooled or stream\n");
                 return 2;
             }
             o.mtp_hnorm_stream = v == "stream";
@@ -2780,7 +2780,7 @@ int main(int argc, char** argv) {
             o.mmap_experts = o.resident_pin = true;
             o.resident_gib = std::strtod(next("--resident-budget-gib"), nullptr);
             if (!(o.resident_gib > 0)) {
-                std::fprintf(stderr, "xestrata generate: --resident-budget-gib takes a positive number of GiB\n");
+                std::fprintf(stderr, "icarus generate: --resident-budget-gib takes a positive number of GiB\n");
                 return 2;
             }
         }
@@ -2836,10 +2836,10 @@ int main(int argc, char** argv) {
             constexpr double GiB = 1073741824.0;
             const auto mem = strata::core::sample_host_memory();
             if (!mem) {
-                std::fprintf(stderr, "xestrata generate: memory guard: the available RAM cannot be read; parking and session "
+                std::fprintf(stderr, "icarus generate: memory guard: the available RAM cannot be read; parking and session "
                                      "save/restore are refused\n");
             } else {
-                std::fprintf(stderr, "xestrata generate: memory guard: limit %.1f GiB (source: %s), current %.1f GiB, "
+                std::fprintf(stderr, "icarus generate: memory guard: limit %.1f GiB (source: %s), current %.1f GiB, "
                                      "reclaimable cache credited %.1f GiB; available %.1f GiB (MemAvailable %.1f GiB%s), "
                                      "floor %lld MiB\n",
                              (double) mem->limit / GiB, strata::core::memory_source_name(mem->source),
@@ -2851,10 +2851,10 @@ int main(int argc, char** argv) {
         }
     }
     if (o.serve && o.conversation_cache_mib > 0 && (o.prompt_cache == 0 || o.conversation_cache_slots == 0))
-        std::fprintf(stderr, "xestrata serve: warning: conversation caching is disabled by %s\n",
+        std::fprintf(stderr, "icarus serve: warning: conversation caching is disabled by %s\n",
                      o.prompt_cache == 0 ? "--prompt-cache 0" : "--conversation-cache-slots 0");
     if (o.conversation_save_compress && !strata::core::conversation_disk_can_compress()) {
-        std::fprintf(stderr, "xestrata: --conversation-save-compress: this build has no c-blosc2 (install libblosc2-dev "
+        std::fprintf(stderr, "icarus: --conversation-save-compress: this build has no c-blosc2 (install libblosc2-dev "
                              "and build again)\n");
         return 2;
     }
@@ -2862,7 +2862,7 @@ int main(int argc, char** argv) {
     if (!o.conversation_save.empty() &&
         (o.conversation_cache_mib == 0 || o.conversation_cache_slots == 0 || o.prompt_cache == 0)) {   // -1: sized below
         if (o.serve)
-            std::fprintf(stderr, "xestrata serve: warning: --conversation-save needs conversation parking "
+            std::fprintf(stderr, "icarus serve: warning: --conversation-save needs conversation parking "
                                  "(--conversation-cache-mib); not saving conversations\n");
         o.conversation_save.clear();
     }
@@ -2903,7 +2903,7 @@ int main(int argc, char** argv) {
                     for (int d = 0; d < n_dev && found < 0; ++d)
                         if (strata::core::device_info(d).pci == t) found = d;
                     if (found < 0) {
-                        std::fprintf(stderr, "xestrata generate: --split-device: no usable GPU at PCI address %s\n",
+                        std::fprintf(stderr, "icarus generate: --split-device: no usable GPU at PCI address %s\n",
                                      t.c_str());
                         return false;
                     }
@@ -2920,7 +2920,7 @@ int main(int argc, char** argv) {
         if (ok && !split_auto && split_devs.empty() && split_at.size() == 1) split_devs.push_back(0);   // one GPU
         split_same = ok && split_devs.size() == 1 && split_devs[0] == 0 && !split_auto;
         if (ok && split_auto && split_devs.empty()) {
-            std::fprintf(stderr, "xestrata generate: --layer-split auto: one GPU visible, so no split\n");
+            std::fprintf(stderr, "icarus generate: --layer-split auto: one GPU visible, so no split\n");
             o.layer_split.clear();
             split_auto = false;
         } else if (ok) {
@@ -2932,7 +2932,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!ok) {
-            std::fprintf(stderr, "xestrata generate: --layer-split K[,K2..]|auto needs --serve, rising K from 2, and one "
+            std::fprintf(stderr, "icarus generate: --layer-split K[,K2..]|auto needs --serve, rising K from 2, and one "
                                  "distinct GPU per K in --split-device (1..%d; or 0 with one K: the same GPU). K is the "
                                  "FIRST LAYER of each later GPU, not a count of layers per card: \"24,36,42\" for 4 "
                                  "GPUs, not \"24,12,6,6\" (got \"%s\")\n", n_dev - 1, o.layer_split.c_str());
@@ -2941,10 +2941,10 @@ int main(int argc, char** argv) {
     }
     strata::core::set_coupled_draft(o.coupled_draft);
     if (o.mmap_experts && !o.shared_expert_arena.empty()) {
-        std::fprintf(stderr, "xestrata generate: --shared-expert-arena cannot use --mmap-experts\n"); return 2;
+        std::fprintf(stderr, "icarus generate: --shared-expert-arena cannot use --mmap-experts\n"); return 2;
     }
     if (o.resident_cpu_experts && (!o.mmap_experts || o.expert_profile.empty() || !split_devs.empty())) {
-        std::fprintf(stderr, "xestrata generate: --resident-cpu-experts needs --mmap-experts and a static --expert-profile\n");
+        std::fprintf(stderr, "icarus generate: --resident-cpu-experts needs --mmap-experts and a static --expert-profile\n");
         return 2;
     }
     // a layer split across GPUs; --layer-split auto may give its GPU the helper cache's role instead (below)
@@ -2956,7 +2956,7 @@ int main(int argc, char** argv) {
     bool remote_fit = false;
     if (multi_gpu) {
         if (o.expert_profile.empty()) {
-            std::fprintf(stderr, "xestrata generate: a layer split across GPUs needs --expert-profile\n");
+            std::fprintf(stderr, "icarus generate: a layer split across GPUs needs --expert-profile\n");
             return 2;
         }
         const int n_vis = strata::core::Runtime::count();
@@ -2966,7 +2966,7 @@ int main(int argc, char** argv) {
             while (next_free < n_vis &&
                    std::find(split_devs.begin(), split_devs.end(), next_free) != split_devs.end()) ++next_free;
             if (next_free >= n_vis) {
-                std::fprintf(stderr, "xestrata generate: --expert-cache-remote with a layer split needs a GPU that runs no "
+                std::fprintf(stderr, "icarus generate: --expert-cache-remote with a layer split needs a GPU that runs no "
                                      "stage (%d visible, %zu used by the split)\n", n_vis, split_devs.size() + 1);
                 return 2;
             }
@@ -2974,7 +2974,7 @@ int main(int argc, char** argv) {
         }
         std::string devs;
         for (const int d : split_devs) devs += (devs.empty() ? "" : ",") + std::to_string(d);
-        std::fprintf(stderr, "xestrata generate: layer split across %zu GPUs: CUDA0, then CUDA%s (split %s)\n",
+        std::fprintf(stderr, "icarus generate: layer split across %zu GPUs: CUDA0, then CUDA%s (split %s)\n",
                      split_devs.size() + 1, devs.c_str(), o.layer_split.c_str());
     }
     // Unmeasured devices stay serial: a device model alone does not establish that pipelining is safe or faster.
@@ -2992,7 +2992,7 @@ int main(int argc, char** argv) {
                         : helpers ? "not with the helper caches (--expert-cache-device1..3)"
                         : nullptr;
         if (off != nullptr) {
-            std::fprintf(stderr, "xestrata generate: --pipeline-windows %d is off: %s\n", o.pipeline_windows, off);
+            std::fprintf(stderr, "icarus generate: --pipeline-windows %d is off: %s\n", o.pipeline_windows, off);
             o.pipeline_windows = 0;
         }
     }
@@ -3018,7 +3018,7 @@ int main(int argc, char** argv) {
         o.stop_eos = true;
     }
     if (!have_tokens) {
-        std::fprintf(stderr, "xestrata generate: --tokens is required (this build has no tokenizer; see the "
+        std::fprintf(stderr, "icarus generate: --tokens is required (this build has no tokenizer; see the "
                              "header of src/program/generate.cpp)\n");
         usage();
         return 2;
@@ -3026,12 +3026,12 @@ int main(int argc, char** argv) {
 
     if ((o.ple_io != "auto" && o.ple_io != "direct" && o.ple_io != "mmap" && o.ple_io != "ram") || o.ple_row_cache < 0 || o.ple_inflight < 1 ||
         o.ple_inflight > 1024 || !(o.ple_delay_us >= 0)) {
-        std::fprintf(stderr, "xestrata generate: invalid --ple-io/--ple-row-cache/--ple-inflight/--ple-delay-us\n");
+        std::fprintf(stderr, "icarus generate: invalid --ple-io/--ple-row-cache/--ple-inflight/--ple-delay-us\n");
         return 2;
     }
     if (o.kv == "q4") o.kv = "q4_0";
     if (o.kv != "fp16" && o.kv != "int8" && o.kv != "q4_0" && o.kv != "k8v4") {
-        std::fprintf(stderr, "xestrata generate: --kv must be fp16, int8, q4_0 or k8v4\n");
+        std::fprintf(stderr, "icarus generate: --kv must be fp16, int8, q4_0 or k8v4\n");
         return 2;
     }
     strata::core::qsa_set_kv_int8(o.kv == "int8");
@@ -3043,7 +3043,7 @@ int main(int argc, char** argv) {
     strata::core::qsa_set_kv_int8_rotate(kv_rot != nullptr && kv_rot[0] == '1');
     strata::core::qsa_set_kv_hybrid(o.kv == "k8v4");   // K8V4: INT8 K + rotated Q4_0 V (upstream 2aa8f72)
     if (o.kv_resident < 0) {
-        std::fprintf(stderr, "xestrata generate: --kv-resident must be >= 0\n");
+        std::fprintf(stderr, "icarus generate: --kv-resident must be >= 0\n");
         return 2;
     }
     strata::core::qsa_set_kv_resident(o.kv_resident);
@@ -3053,7 +3053,7 @@ int main(int argc, char** argv) {
     const int spec_row_cap = o.pipeline_windows >= 2 ? (int) strata::kernels::kVerifyNarrowT
                                                      : strata::core::window_rows_cap();
     if (o.spec > spec_row_cap) {
-        std::fprintf(stderr, "xestrata generate: --spec %d: a window holds %d rows here, so %d\n", o.spec, spec_row_cap,
+        std::fprintf(stderr, "icarus generate: --spec %d: a window holds %d rows here, so %d\n", o.spec, spec_row_cap,
                      spec_row_cap);
         o.spec = spec_row_cap;
     }
@@ -3103,7 +3103,7 @@ int main(int argc, char** argv) {
         try {
             native_shards = strata::gguf_split_paths(o.native_preset);
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "xestrata generate: %s\n", e.what());
+            std::fprintf(stderr, "icarus generate: %s\n", e.what());
             return 2;
         }
         // --ple-gguf defaults to the shard that holds the PLE table (shard 2 of the ISTA files and of UD-Q4_K_XL)
@@ -3113,12 +3113,12 @@ int main(int argc, char** argv) {
                 size_t at = 0;
                 if (model.find("per_layer_token_embd.weight", &at)) o.ple_gguf = model.shard(at).path();
             } catch (const std::exception& e) {
-                std::fprintf(stderr, "xestrata generate: %s\n", e.what());
+                std::fprintf(stderr, "icarus generate: %s\n", e.what());
                 return 2;
             }
         }
         if (o.no_ple || o.ple_gguf.empty()) {
-            std::fprintf(stderr, "xestrata generate: --native requires --ple-gguf (the PLE key is native too)\n");
+            std::fprintf(stderr, "icarus generate: --native requires --ple-gguf (the PLE key is native too)\n");
             return 2;
         }
         o.stream_token = true;
@@ -3143,25 +3143,25 @@ int main(int argc, char** argv) {
         // cost 27.0 vs 17.2 ms/token of pool time and G-C does not need it; `--cpu-oracle-q8-0` still selects it.
     }
     if (o.logits_stride > 1 && (o.max_new != 1 || o.dump_logits.empty())) {
-        std::fprintf(stderr, "xestrata generate: --logits-stride > 1 requires --max-new 1 and --dump-logits\n");
+        std::fprintf(stderr, "icarus generate: --logits-stride > 1 requires --max-new 1 and --dump-logits\n");
         return 2;
     }
     if (o.no_ple && !o.ple_gguf.empty()) {
-        std::fprintf(stderr, "xestrata generate: --no-ple and --ple-gguf are mutually exclusive\n");
+        std::fprintf(stderr, "icarus generate: --no-ple and --ple-gguf are mutually exclusive\n");
         return 2;
     }
     if (!o.no_ple && o.ple_gguf.empty()) {
-        std::fprintf(stderr, "xestrata generate: --ple-gguf is required; --no-ple explicitly enables a diagnostic ablation\n");
+        std::fprintf(stderr, "icarus generate: --ple-gguf is required; --no-ple explicitly enables a diagnostic ablation\n");
         return 2;
     }
     // P7 audit: positions, cells and pooled-block indices are cast to int32 on the device path.
     if (o.max_context > 2147483647LL - 8) {
-        std::fprintf(stderr, "xestrata generate: --max-context must be below 2^31\n");
+        std::fprintf(stderr, "icarus generate: --max-context must be below 2^31\n");
         return 2;
     }
     if (o.max_new <= 0 || o.max_context <= 0 || o.max_new > o.max_context ||
         o.tokens.size() > (size_t) (o.max_context - o.max_new)) {
-        std::fprintf(stderr, "xestrata generate: positive --max-new and --max-context must fit the prompt and generation\n");
+        std::fprintf(stderr, "icarus generate: positive --max-new and --max-context must fit the prompt and generation\n");
         return 2;
     }
     // The rope knobs' ranges, at second zero; the configuration itself resolves once the model file has had its say
@@ -3172,7 +3172,7 @@ int main(int argc, char** argv) {
         else if (o.rope_scaling == "linear") rope_cfg.type = RST::Linear;
         else if (o.rope_scaling == "yarn") rope_cfg.type = RST::YaRN;
         else if (!o.rope_scaling.empty()) {
-            std::fprintf(stderr, "xestrata generate: --rope-scaling must be none, linear or yarn (got '%s')\n",
+            std::fprintf(stderr, "icarus generate: --rope-scaling must be none, linear or yarn (got '%s')\n",
                          o.rope_scaling.c_str());
             return 2;
         }
@@ -3180,20 +3180,20 @@ int main(int argc, char** argv) {
         for (const double v : {o.rope_scale, o.rope_freq_base, o.rope_freq_scale, o.yarn_orig_ctx, o.yarn_ext_factor,
                                o.yarn_attn_factor, o.yarn_beta_fast, o.yarn_beta_slow})
             if (!std::isfinite(v)) {
-                std::fprintf(stderr, "xestrata generate: a rope scaling knob is not a finite number (%g)\n", v);
+                std::fprintf(stderr, "icarus generate: a rope scaling knob is not a finite number (%g)\n", v);
                 return 2;
             }
         if (o.rope_scale != 0 && o.rope_scale < 1.0) {
-            std::fprintf(stderr, "xestrata generate: --rope-scale %g must be >= 1 (it extends the context)\n", o.rope_scale);
+            std::fprintf(stderr, "icarus generate: --rope-scale %g must be >= 1 (it extends the context)\n", o.rope_scale);
             return 2;
         }
         if (o.rope_freq_base != 0 && o.rope_freq_base <= 1.0) {
-            std::fprintf(stderr, "xestrata generate: --rope-freq-base must be a base above 1 (0 = the model's)\n");
+            std::fprintf(stderr, "icarus generate: --rope-freq-base must be a base above 1 (0 = the model's)\n");
             return 2;
         }
         if (o.rope_freq_scale < 0 || o.yarn_orig_ctx < 0 || o.yarn_ext_factor < -1.0 || o.yarn_attn_factor <= 0 ||
             o.yarn_beta_fast <= 0 || o.yarn_beta_slow <= 0) {
-            std::fprintf(stderr, "xestrata generate: invalid rope scaling knob (--yarn-ext-factor < 0 = auto, "
+            std::fprintf(stderr, "icarus generate: invalid rope scaling knob (--yarn-ext-factor < 0 = auto, "
                                  "--yarn-orig-ctx 0 = default, the rest positive)\n");
             return 2;
         }
@@ -3204,7 +3204,7 @@ int main(int argc, char** argv) {
                                            [](int slots) { return slots < 0; }) ||
         (o.expert_cache_remote[1] > 0 && o.expert_cache_remote[0] == 0) ||
         (o.expert_cache_remote[2] > 0 && o.expert_cache_remote[1] == 0)) {
-        std::fprintf(stderr, "xestrata generate: invalid sampling or resource parameter\n");
+        std::fprintf(stderr, "icarus generate: invalid sampling or resource parameter\n");
         return 2;
     }
     {   // --pool-cores / STRATA_POOL_CORES (experimental): before any expert pool is built.  A list that cannot be read
@@ -3216,26 +3216,26 @@ int main(int argc, char** argv) {
             std::vector<int> cpus;
             std::string why;
             if (strata::kernels::cpu::parse_pool_cores(text, cpus, why)) strata::kernels::cpu::set_pool_cores(cpus);
-            else std::fprintf(stderr, "xestrata generate: --pool-cores: %s; the pool uses its default placement\n", why.c_str());
+            else std::fprintf(stderr, "icarus generate: --pool-cores: %s; the pool uses its default placement\n", why.c_str());
         }
     }
     if (o.expert_cache_remote_placement != "stripe" && o.expert_cache_remote_placement != "layer") {
-        std::fprintf(stderr, "xestrata generate: --expert-cache-remote-placement must be stripe or layer\n");
+        std::fprintf(stderr, "icarus generate: --expert-cache-remote-placement must be stripe or layer\n");
         return 2;
     }
 
     if (o.native_flash_attn_short && o.max_context > 256) {
-        std::fprintf(stderr, "xestrata generate: --native-flash-attn-short requires --max-context <=256\n");
+        std::fprintf(stderr, "icarus generate: --native-flash-attn-short requires --max-context <=256\n");
         return 2;
     }
     if (o.native_flash_attn_short && (o.gpu_only_full || o.graph_only || o.gpu_stages)) {
-        std::fprintf(stderr, "xestrata generate: --native-flash-attn-short requires the normal decode loop for status validation\n");
+        std::fprintf(stderr, "icarus generate: --native-flash-attn-short requires the normal decode loop for status validation\n");
         return 2;
     }
     // the PLE key in its GGUF form, read where the GGUF's dense projections are (the canonical pack's key otherwise)
     o.native_ple_key = !o.no_ple && !o.native_dense_gguf.empty();
     if (o.cpu_oracle_q8_0 && (o.expert_cache != 0 || !o.expert_profile.empty())) {
-        std::fprintf(stderr, "xestrata generate: --cpu-oracle-q8-0 requires --expert-cache 0: the default auto also "
+        std::fprintf(stderr, "icarus generate: --cpu-oracle-q8-0 requires --expert-cache 0: the default auto also "
                              "sizes a GPU expert cache whose hit path does not use the pinned CPU contract; "
                              "--expert-profile is incompatible for the same reason\n");
         return 2;
@@ -3252,11 +3252,11 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (!strata::core::dense_nq_init(o.pack, err)) {
-        std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+        std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
         return 1;
     }
     if (strata::core::dense_nq_active() && (o.native_head_gguf.empty() || o.native_dense_gguf.empty())) {
-        std::fprintf(stderr, "xestrata generate: dense_nq requires native head and dense projections (--native)\n");
+        std::fprintf(stderr, "icarus generate: dense_nq requires native head and dense projections (--native)\n");
         return 2;
     }
     // Plan v0.3 P6: where the experts live.  A native pack (tools/iq_pack.py: the IQ2_XS / IQ3_XXS files) keeps
@@ -3265,12 +3265,12 @@ int main(int argc, char** argv) {
     {
         const strata::core::ModelGeometry& g0 = strata::core::kCompiledGeometry;
         if (!strata::kernels::cpu::expert_layout_load(o.pack, g0.n_layers, g0.n_expert, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         const std::vector<std::string> bad = strata::core::native_layer_problems(false);
         if (!bad.empty()) {
-            std::fprintf(stderr, "xestrata generate: %s\n", bad.front().c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", bad.front().c_str());
             return 1;
         }
     }
@@ -3280,10 +3280,10 @@ int main(int argc, char** argv) {
         // allocating GPU0 weights or mapping the large host expert arena.
         double free_gib = 0;
         if (!strata::core::RemoteExperts::preflight(remote_dev[0], free_gib, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "xestrata generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
+        std::fprintf(stderr, "icarus generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
                      remote_dev[0], free_gib);
     }
     // the VRAM free before the engine takes any: setup's warm-up reads it from the log (--vram-free-mib), so an
@@ -3299,14 +3299,14 @@ int main(int argc, char** argv) {
                 o.vram_reserve_mib =
                     (int) (strata::core::vram_room(total_b, /*parts*/ 1,
                                                    (uint64_t) Options::kVramReserveFloorMib << 20) >> 20);
-            std::fprintf(stderr, "xestrata generate: %llu MiB of VRAM free at the start%s\n",
+            std::fprintf(stderr, "icarus generate: %llu MiB of VRAM free at the start%s\n",
                          (unsigned long long) (start_free_b >> 20),
                          o.vram_free_mib >= 0 ? (" (the cache counts at most " + std::to_string(o.vram_free_mib) +
                                                  ": --vram-free-mib)").c_str() : "");
         } else {
             // the device's memory unknown: the room measured on the smallest card it has to fit
             if (!o.vram_reserve_given) o.vram_reserve_mib = Options::kVramReserveFloorMib;
-            std::fprintf(stderr, "xestrata generate: the VRAM free at the start is unknown (%s)\n",
+            std::fprintf(stderr, "icarus generate: the VRAM free at the start is unknown (%s)\n",
                          strata::gpu::last_error());
         }
     }
@@ -3365,7 +3365,7 @@ int main(int argc, char** argv) {
         const strata::core::DeviceInfo gi = strata::core::device_info(0);
         // the experts' products beside the dense ones: a user read "DP4a" alone and took it that RDNA3's WMMA ran
         // nowhere, while the experts' int8 products took it
-        std::fprintf(stderr, "xestrata generate: GPU %s, %u compute units, %.1f GiB, prompt matrix products on %s; the "
+        std::fprintf(stderr, "icarus generate: GPU %s, %u compute units, %.1f GiB, prompt matrix products on %s; the "
                              "experts' in %s\n",
                      gi.name.c_str(), gi.compute_units, (double) gi.total_bytes / (1024.0 * 1024 * 1024),
                      strata::prefill::Gemm::path(), strata::prefill::experts_path().c_str());
@@ -3377,7 +3377,7 @@ int main(int argc, char** argv) {
             said.push_back(d);
             const strata::core::OnDevice on(d);
             const strata::core::DeviceInfo di = strata::core::device_info(d);
-            std::fprintf(stderr, "xestrata generate: GPU %d %s, %u compute units, %.1f GiB, prompt matrix products on %s; "
+            std::fprintf(stderr, "icarus generate: GPU %d %s, %u compute units, %.1f GiB, prompt matrix products on %s; "
                                  "the experts' in %s\n",
                          d, di.name.c_str(), di.compute_units, (double) di.total_bytes / (1024.0 * 1024 * 1024),
                          strata::prefill::Gemm::path(), strata::prefill::experts_path().c_str());
@@ -3398,11 +3398,11 @@ int main(int argc, char** argv) {
             o.pcie_frac = base;
         } else if (bw > 0.0) {
             o.pcie_frac = pcie_frac_for_gbps(bw, base);
-            std::fprintf(stderr, "xestrata generate: PCIe probe: %.1f GB/s host->device (best of %s) -> pcie_frac %.2f "
+            std::fprintf(stderr, "icarus generate: PCIe probe: %.1f GB/s host->device (best of %s) -> pcie_frac %.2f "
                                  "(default %.2f)\n", bw, bursts.c_str(), o.pcie_frac, base);
         } else {
             o.pcie_frac = base;
-            std::fprintf(stderr, "xestrata generate: PCIe probe failed -> pcie_frac default %.2f\n", base);
+            std::fprintf(stderr, "icarus generate: PCIe probe failed -> pcie_frac default %.2f\n", base);
         }
     }
     // The conversation cache's copies off the decode's path on a slow host link (upstream 0f7224d16, f73b3c86a,
@@ -3415,7 +3415,7 @@ int main(int argc, char** argv) {
         strata::env_get("PARK_ASYNC") == nullptr) {
         if (link_gbps <= 0.0 && !pcie_given) link_gbps = probe_pcie_h2d_gbps();
         if (link_gbps <= 0.0)
-            std::fprintf(stderr, "xestrata generate: the host link was not read (%s): the conversation cache copies in "
+            std::fprintf(stderr, "icarus generate: the host link was not read (%s): the conversation cache copies in "
                                  "line (XESTRATA_CKPT_ASYNC=1 moves them to the background)\n",
                          pcie_given ? "--pcie-frac was given" : "the probe failed");
         if (link_gbps > 0.0 && link_gbps < 12.0) {
@@ -3426,7 +3426,7 @@ int main(int argc, char** argv) {
                 setenv(k, "1", 0);
 #endif
             }
-            std::fprintf(stderr, "xestrata generate: the host link carries %.1f GB/s: the conversation cache copies in the "
+            std::fprintf(stderr, "icarus generate: the host link carries %.1f GB/s: the conversation cache copies in the "
                                  "background (XESTRATA_CKPT_ASYNC, XESTRATA_CKPT_GATHER and XESTRATA_PARK_ASYNC; set one to 0 "
                                  "to keep the copies in line)\n", link_gbps);
         }
@@ -3440,7 +3440,7 @@ int main(int argc, char** argv) {
         if (!strata::kernels::cpu::cpu_features().usable()) {
             std::error_code ec;
             const std::filesystem::path pk(o.pack);
-            std::fprintf(stderr, "xestrata generate: %s has no native_experts.txt, so it is read as the canonical Q2_0 "
+            std::fprintf(stderr, "icarus generate: %s has no native_experts.txt, so it is read as the canonical Q2_0 "
                                  "pack, whose CPU kernel needs AVX-512.\n"
                                  "        An i-quant or Unsloth pack has that file in the folder given as --pack and "
                                  "runs on an AVX2 CPU as well;\n",
@@ -3454,25 +3454,25 @@ int main(int argc, char** argv) {
         }
         strata::kernels::cpu::cpu_require_expert_support();
     } else if (!strata::kernels::cpu::cpu_avx512_ok())
-        std::fprintf(stderr, "xestrata generate: this CPU has no AVX-512: the expert kernels run on %s "
+        std::fprintf(stderr, "icarus generate: this CPU has no AVX-512: the expert kernels run on %s "
                              "(multi-token for the i-quant gate/up rows)\n",
                      strata::env_get("NO_IQ256") == nullptr ? "AVX-2" : "ggml-cpu vec_dot (XESTRATA_NO_IQ256 set)");
     strata::core::NativeEmbed native_embed;
     if (native_pack) {
         if (o.native_preset.empty() || o.spec < 2 || o.keep_canonical ||
             (o.prefill_chunk <= 0 && o.tokens.size() > 1)) {
-            std::fprintf(stderr, "xestrata generate: %s is a native (IQ) pack: it needs --native SHARD1, --spec T (T >= 2) "
+            std::fprintf(stderr, "icarus generate: %s is a native (IQ) pack: it needs --native SHARD1, --spec T (T >= 2) "
                                  "and --prefill CHUNK\n", o.pack.c_str());
             return 2;
         }
         const strata::core::ModelGeometry& g0 = strata::core::kCompiledGeometry;
         const auto embed_t0 = std::chrono::steady_clock::now();
         if (!native_embed.load(o.embd_gguf.empty() ? o.native_preset : o.embd_gguf, g0.n_embd, 248320, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         strata::core::set_native_embed(&native_embed);
-        std::fprintf(stderr, "xestrata generate: native pack: %s experts (largest blob %.2f MB), token embedding "
+        std::fprintf(stderr, "icarus generate: native pack: %s experts (largest blob %.2f MB), token embedding "
                              "%s %s (%.0f MiB, %.1f s)\n",
                      o.pack.c_str(), (double) strata::kernels::cpu::expert_layout().max_blob / 1e6,
                      strata::ggml_type_name((uint32_t) native_embed.type()),
@@ -3486,14 +3486,14 @@ int main(int argc, char** argv) {
     if (!o.keep_canonical) {
         if (!o.native_dense_gguf.empty() &&
             !strata::core::NativeDense::served_names(o.native_dense_gguf, o.native_ple_key, skip, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         if (!o.native_head_gguf.empty()) skip.insert("output.weight");
         // the PLE module validates its canonical key at construction (8 MB); a native pack has none to load
         if (!native_pack) skip.erase("blk.1.ple_key.weight");
         else if (!strata::core::NativeDense::keep_unquantized_ple_key(o.pack, skip, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str()); return 1;
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str()); return 1;
         }
         if (native_pack) skip.insert("token_embd.weight");
     }
@@ -3520,7 +3520,7 @@ int main(int argc, char** argv) {
                 if (const strata::MetaValue* v = model_gguf.get("qwen4exp.expert_count")) ga.n_expert = (int64_t) v->u;
                 if (const strata::MetaValue* v = model_gguf.get("qwen4exp.expert_used_count")) Ka = (int64_t) v->u;
             } catch (const std::exception& e) {
-                std::fprintf(stderr, "xestrata generate: layer split auto: %s (sizes from the default geometry)\n", e.what());
+                std::fprintf(stderr, "icarus generate: layer split auto: %s (sizes from the default geometry)\n", e.what());
             }
         }
         const auto& lay = strata::kernels::cpu::expert_layout();
@@ -3529,7 +3529,7 @@ int main(int argc, char** argv) {
         std::vector<std::pair<int32_t, int32_t>> prof;
         int64_t pslots = 0;
         if (!strata::core::read_expert_profile(o.expert_profile, ga.n_layers, ga.n_expert, prof, pslots, err)) {
-            std::fprintf(stderr, "xestrata generate: --layer-split auto: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: --layer-split auto: %s\n", err.c_str());
             return 1;
         }
         auto dev_of_stage = [&](int i) { return i == 0 ? 0 : split_devs[(size_t) i - 1]; };
@@ -3540,7 +3540,7 @@ int main(int argc, char** argv) {
         // the weights a range holds: the canonical arena's and the native projections'
         uint64_t canon_all = 0;
         if (!strata::core::WeightTable::pool_bytes(o.pack, canon_all, err, skip.empty() ? nullptr : &skip)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         std::vector<uint64_t> canon_layer((size_t) L, 0);
@@ -3569,7 +3569,7 @@ int main(int argc, char** argv) {
         uint64_t nat_shared = 0, nat_all = 0;
         if (!o.native_dense_gguf.empty() &&
             !strata::core::NativeDense::layer_bytes(o.native_dense_gguf, o.native_ple_key, L, nat_layer, nat_shared, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         nat_layer.resize((size_t) L, 0);
@@ -3585,7 +3585,7 @@ int main(int argc, char** argv) {
                     head_bytes = nq ? nq->bytes : strata::tensor_payload_bytes(*t);
                 }
             } catch (const std::exception& e) {
-                std::fprintf(stderr, "xestrata generate: layer split auto: %s (the head left out of the sizes)\n", e.what());
+                std::fprintf(stderr, "icarus generate: layer split auto: %s (the head left out of the sizes)\n", e.what());
             }
         }
         // the drafter on the last stage, not loaded yet: its files (the layer as it loads) and at most a head's bytes
@@ -3660,10 +3660,10 @@ int main(int argc, char** argv) {
                 const double f = p != nullptr ? std::strtod(p, nullptr) : 0.0;
                 if (f > 0.0) bw[(size_t) i] *= f;
             }
-            std::fprintf(stderr, "xestrata generate: layer split auto: CUDA%d reads %.0f GB/s, %.2f GiB free\n",
+            std::fprintf(stderr, "icarus generate: layer split auto: CUDA%d reads %.0f GB/s, %.2f GiB free\n",
                          dev_of_stage(i), bw[(size_t) i] / 1e6, (double) free0[(size_t) i] / 1073741824.0);
         }
-        std::fprintf(stderr, "xestrata generate: layer split auto: the CPU experts read RAM at %.0f GB/s\n", cpu_bw / 1e6);
+        std::fprintf(stderr, "icarus generate: layer split auto: the CPU experts read RAM at %.0f GB/s\n", cpu_bw / 1e6);
         // The CPU's misses at the pool's own rate on this pack's experts where that is below the RAM's read rate
         // (split_miss_rate, the plain engine's too): the time one more expert takes a pool like the run's, on stand-ins
         // of the middle layer's experts, nothing being loaded yet.  i7-14700, 13 workers, 2026-11-22: Sync's R1Q2
@@ -3679,11 +3679,11 @@ int main(int argc, char** argv) {
             const strata::core::MissRate miss =
                 strata::core::split_miss_rate(facts, {o.pool_workers, !o.no_host_worker, o.pool_tasks}, cpu_bw);
             if (miss.expert_ms > 0.0)
-                std::fprintf(stderr, "xestrata generate: layer split auto: the CPU pool computes an expert of this pack "
+                std::fprintf(stderr, "icarus generate: layer split auto: the CPU pool computes an expert of this pack "
                                      "in %.3f ms (%.0f GB/s)%s\n", miss.expert_ms, miss.expert_rate / 1e6,
                              miss.rate < cpu_bw ? ": the misses are priced by it" : "");
             else
-                std::fprintf(stderr, "xestrata generate: layer split auto: the CPU pool's time an expert is not "
+                std::fprintf(stderr, "icarus generate: layer split auto: the CPU pool's time an expert is not "
                                      "measured (%s): the RAM's read rate prices the misses\n", miss.why.c_str());
             cpu_bw = miss.rate;
         }
@@ -3708,7 +3708,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < ns; ++i) {
             const double lbw = link_gbps[(size_t) i];
             if (link_abs) link_scale[(size_t) i] = lbw > 0.0 ? std::clamp(20.0 / lbw, 1.0, 64.0) : 1.0;
-            std::fprintf(stderr, "xestrata generate: layer split auto: CUDA%d link %.1f GB/s (a 64 KiB copy %.3f ms) -> "
+            std::fprintf(stderr, "icarus generate: layer split auto: CUDA%d link %.1f GB/s (a 64 KiB copy %.3f ms) -> "
                                  "miss cost x%.2f\n",
                          dev_of_stage(i), lbw, copy_ms[(size_t) i], link_scale[(size_t) i]);
         }
@@ -3790,7 +3790,7 @@ int main(int argc, char** argv) {
             const double one = predict({}, hm, held);
             alone_ms = startable ? one : 1e30;
             alone_holds_all = startable && held == (int64_t) prof.size();
-            std::fprintf(stderr, "xestrata generate: layer split auto: CUDA0 alone would take %.1f ms per window (its "
+            std::fprintf(stderr, "icarus generate: layer split auto: CUDA0 alone would take %.1f ms per window (its "
                                  "cache holds %lld of %zu profiled pairs, ~%.1f%% of the routed mass%s)\n", one,
                          (long long) held, prof.size(), 100.0 * hm, alone_holds_all ? ": every pair" : "");
         }
@@ -3873,7 +3873,7 @@ int main(int argc, char** argv) {
                 if (const double m = run_order(c); m < pick_ms) { pick_ms = m; pick = c; }
             if (pick_ms >= given_ms * 0.98) pick = given;
             else
-                std::fprintf(stderr, "xestrata generate: layer split auto: stage order %s (%.1f ms per decode window, "
+                std::fprintf(stderr, "icarus generate: layer split auto: stage order %s (%.1f ms per decode window, "
                                      "%.1f in the given order %s; --split-order as-given keeps that)\n",
                              order_text(pick).c_str(), pick_ms, given_ms, order_text(given).c_str());
             // another GPU first: predicted only (up to four GPUs), the later ones by bandwidth
@@ -3891,7 +3891,7 @@ int main(int argc, char** argv) {
                     std::string pcis;
                     for (const int d : first_best)
                         pcis += (pcis.empty() ? "" : ",") + strata::core::device_info(dev_of_stage(d)).pci;
-                    std::fprintf(stderr, "xestrata generate: layer split auto: with %s first the window is predicted at "
+                    std::fprintf(stderr, "icarus generate: layer split auto: with %s first the window is predicted at "
                                          "%.1f ms: setup --gpus in that order (the cards %s) would be faster\n",
                                  order_text(first_best).c_str(), first_ms, pcis.c_str());
                 }
@@ -3936,7 +3936,7 @@ int main(int argc, char** argv) {
                     stage_floors.clear();
                     share_pick = !best.empty();
                     if (share_pick)
-                        std::fprintf(stderr, "xestrata generate: layer split auto: K=%s would give a stage fewer than "
+                        std::fprintf(stderr, "icarus generate: layer split auto: K=%s would give a stage fewer than "
                                              "%lld layers (a tiny expert cache there clamps the prompt chunk of every "
                                              "card) and leave that card idle; chose K=%s instead, which gives each card "
                                              "at least its share of the layers by its room for experts (%.1f ms per "
@@ -3955,12 +3955,12 @@ int main(int argc, char** argv) {
                     best = first; best_ms = first_ms; best_mass = first_mass;
                     best_held = first_held; best_room = first_room;
                     priced = std::move(first_priced);
-                    std::fprintf(stderr, "xestrata generate: layer split auto: K=%s gives a stage fewer than %lld "
+                    std::fprintf(stderr, "icarus generate: layer split auto: K=%s gives a stage fewer than %lld "
                                          "layers (a tiny expert cache clamps the prompt chunk), but no placement with "
                                          "at least that many layers can start; keeping it\n", fmt(first).c_str(),
                                  (long long) strata::program::split_rules::kMinStageLayers);
                 } else {
-                    std::fprintf(stderr, "xestrata generate: layer split auto: K=%s would give a stage fewer than %lld "
+                    std::fprintf(stderr, "icarus generate: layer split auto: K=%s would give a stage fewer than %lld "
                                          "layers (a tiny expert cache there clamps the prompt chunk of every card); "
                                          "chose K=%s instead (%.1f ms per decode window, not %.1f)\n",
                                  fmt(first).c_str(), (long long) strata::program::split_rules::kMinStageLayers,
@@ -3971,7 +3971,7 @@ int main(int argc, char** argv) {
         if (best.empty()) {   // no placement can start on paper: the choice without the gate, and what is short
             gate = false;
             search();
-            std::fprintf(stderr, "xestrata generate: layer split auto: WARNING: no placement leaves every card room for the "
+            std::fprintf(stderr, "icarus generate: layer split auto: WARNING: no placement leaves every card room for the "
                                  "prompt path's buffers (%lld MiB a stage%s); the engine may run out of VRAM at start: a "
                                  "smaller --max-context, a smaller --prefill chunk or a smaller --vram-reserve-mib leaves "
                                  "more\n",
@@ -4001,7 +4001,7 @@ int main(int argc, char** argv) {
                     for (const int64_t k : v) str += (str.empty() ? "" : ",") + std::to_string(k);
                     return str;
                 };
-                std::fprintf(stderr, "xestrata generate: layer split auto: K=%s instead of K=%s (%.1f against %.1f ms per "
+                std::fprintf(stderr, "icarus generate: layer split auto: K=%s instead of K=%s (%.1f against %.1f ms per "
                                      "decode window, its fullest card keeps %lld MiB, not %lld; #1440, "
                                      "XESTRATA_SPLIT_HEADROOM=0 keeps K=%s)\n",
                              fmt(cand[i].cuts).c_str(), fmt(best).c_str(), cand[i].ms, best_ms,
@@ -4019,7 +4019,7 @@ int main(int argc, char** argv) {
         split_auto = false;   // from here on, as an explicit --layer-split
         std::string ks;
         for (const int64_t k : split_at) ks += (ks.empty() ? "" : ",") + std::to_string(k);
-        std::fprintf(stderr, "xestrata generate: layer split auto: K=%s - predicted %.1f ms per decode window%s; the caches "
+        std::fprintf(stderr, "icarus generate: layer split auto: K=%s - predicted %.1f ms per decode window%s; the caches "
                              "hold %lld of %zu profiled pairs (~%.1f%% of the routed mass)\n", ks.c_str(), best_ms,
                      pipelined ? " (--pipeline-windows 2: its slowest stage)" : "", (long long) best_held, prof.size(),
                      100.0 * best_mass);
@@ -4047,7 +4047,7 @@ int main(int argc, char** argv) {
             if (alt != nullptr) {
                 std::string as;
                 for (const int64_t k : *alt) as += (as.empty() ? "" : ",") + std::to_string(k);
-                std::fprintf(stderr, "xestrata generate: layer split auto: NEAR TIE - K=%s is predicted %.1f ms per "
+                std::fprintf(stderr, "icarus generate: layer split auto: NEAR TIE - K=%s is predicted %.1f ms per "
                                      "decode window, within %.1f%% of K=%s (%.1f ms); the cards differ, so the "
                                      "prediction may not rank them (it prices decode, not the prompt).  To try the "
                                      "other: --layer-split %s\n",
@@ -4077,13 +4077,13 @@ int main(int argc, char** argv) {
         const bool latent_layout = split_layout.native && !split_layout.fmt.empty() &&
                                    split_layout.fmt[0].n_embd != (int64_t) ga.n_embd;
         if (latent_layout && (role == "helper" || o.split_roles_helper)) {
-            std::fprintf(stderr, "xestrata generate: the latent MoE cannot use a helper GPU; use a layer split instead\n");
+            std::fprintf(stderr, "icarus generate: the latent MoE cannot use a helper GPU; use a layer split instead\n");
             return 1;
         }
         std::string helper_why;   // a pack whose experts a helper does not compute (RemoteExperts::computes_layout)
         const bool helper_takes = strata::core::RemoteExperts::computes_layout(helper_why);
         if (!helper_takes && (role == "helper" || o.split_roles_helper)) {
-            std::fprintf(stderr, "xestrata generate: %s; use a layer split instead\n", helper_why.c_str());
+            std::fprintf(stderr, "icarus generate: %s; use a layer split instead\n", helper_why.c_str());
             return 1;
         }
         const bool helper_eligible = !latent_layout && helper_takes && ns == 2 && !o.no_pool && o.pipeline_windows <= 0 &&
@@ -4106,7 +4106,7 @@ int main(int argc, char** argv) {
                 submit_ms = 0.0;
             }
             const double rt = layer_ms + (link_gbps[(size_t) h] > 0.0 ? 2.0 * hand_bytes / (link_gbps[(size_t) h] * 1e6) : 0.0);
-            std::fprintf(stderr, "xestrata generate: layer split auto: CUDA%d as a helper: %.3f ms a layer it computes in "
+            std::fprintf(stderr, "icarus generate: layer split auto: CUDA%d as a helper: %.3f ms a layer it computes in "
                                  "(%.3f ms of it the host's submissions)\n", dev_of_stage(h), rt, submit_ms);
             strata::core::HelperCacheInputs hi;
             hi.layers = L;
@@ -4152,7 +4152,7 @@ int main(int argc, char** argv) {
         ri.role = role;
         const strata::core::SplitRoleChoice choice = strata::core::choose_split_role(ri);
         if (helper_eligible && !skip_fits) {
-            std::fprintf(stderr, "xestrata generate: layer split auto: CUDA%d as a helper expert cache instead: %.1f ms per "
+            std::fprintf(stderr, "icarus generate: layer split auto: CUDA%d as a helper expert cache instead: %.1f ms per "
                                  "decode window (%lld more experts there, ~%.1f%% of the routed mass on the GPUs) "
                                  "against %.1f split at K=%s -> %s%s\n",
                          dev_of_stage(h), hc.ms, (long long) hc.held, 100.0 * hc.kept_mass, best_ms, ks.c_str(),
@@ -4167,7 +4167,7 @@ int main(int argc, char** argv) {
             // upstream 18ad40c0d: every profiled pair in CUDA0's cache beside its session, drafter and reserve (the
             // room predict() gives a lone CUDA0); a split would only add hand-offs.  Two R9700-class cards, upstream:
             // 4K 1,244 -> 1,776 tok/s, decode 51 -> 60, 16K prompts 5% slower.
-            std::fprintf(stderr, "xestrata generate: layer split skipped (--split-skip-if-fits): CUDA0 holds every one of "
+            std::fprintf(stderr, "icarus generate: layer split skipped (--split-skip-if-fits): CUDA0 holds every one of "
                                  "the %zu profiled pairs with the session, the drafter and the reserve - one GPU\n",
                          prof.size());
             split_devs.clear();
@@ -4193,7 +4193,7 @@ int main(int argc, char** argv) {
                                      : o.split_roles_helper ? "none" : "the split at K=" + ks;
             char cms[32] = "no other role";
             if (choice.ms < 1e29) std::snprintf(cms, sizeof cms, "%.1f ms", choice.ms);
-            std::fprintf(stderr, "xestrata generate: layer split auto: CUDA0 alone (%.1f ms per decode window) - %s is not "
+            std::fprintf(stderr, "icarus generate: layer split auto: CUDA0 alone (%.1f ms per decode window) - %s is not "
                                  "predicted %.0f%% shorter (%s; XESTRATA_SPLIT_GAIN_PCT, XESTRATA_SPLIT_ROLE)\n", alone_ms,
                          chosen.c_str(), 100.0 * gain, cms);
             split_devs.clear();
@@ -4229,7 +4229,7 @@ int main(int argc, char** argv) {
     if (stage_trim) {
         add_foreign(0, split_at[0], skip, o.mmap_experts);
         strata::core::NativeDense::set_layer_range(0, (int) split_at[0]);
-        std::fprintf(stderr, "xestrata generate: layer split: CUDA0 loads the dense weights of layers 0-%lld only\n",
+        std::fprintf(stderr, "icarus generate: layer split: CUDA0 loads the dense weights of layers 0-%lld only\n",
                      (long long) split_at[0] - 1);
     }
     // STRATA_HC_Q8 (upstream b60aab1b, one GPU): the layers' hyper-connection down / up projections are left out of
@@ -4243,7 +4243,7 @@ int main(int argc, char** argv) {
     if (hc_side_on) skip.insert(hc_side.begin(), hc_side.end());
     uint64_t pool_bytes = 0;
     if (!strata::core::WeightTable::pool_bytes(o.pack, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
-        std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+        std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
         return 1;
     }
     void* arena = nullptr;
@@ -4252,7 +4252,7 @@ int main(int argc, char** argv) {
         // context, so what is missing is held by something else: say how much was free
         size_t free_b = 0, total_b = 0;
         strata::gpu::mem_info(&free_b, &total_b);
-        std::fprintf(stderr, "xestrata generate: device allocation of %llu bytes for the weight arena failed (%s): %llu "
+        std::fprintf(stderr, "icarus generate: device allocation of %llu bytes for the weight arena failed (%s): %llu "
                              "MiB of %llu MiB VRAM free on this GPU. The arena is allocated first, before the KV and "
                              "expert caches: another program (or an engine that is still exiting) holds the rest\n",
                      (unsigned long long) pool_bytes, strata::gpu::last_error(), (unsigned long long) (free_b >> 20),
@@ -4269,10 +4269,10 @@ int main(int argc, char** argv) {
     };
     strata::core::WeightTable wt;
     if (!wt.load(o.pack, arena, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
-        std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+        std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
         return 1;
     }
-    std::fprintf(stderr, "xestrata generate: %llu MiB of weights loaded from %s in %.1f s (%zu canonical tensors "
+    std::fprintf(stderr, "icarus generate: %llu MiB of weights loaded from %s in %.1f s (%zu canonical tensors "
                          "skipped: served natively)\n",
                  (unsigned long long) (pool_bytes >> 20), o.pack.c_str(), load_s(), skip.size());
     mem_mark("the pack weights");
@@ -4283,7 +4283,7 @@ int main(int argc, char** argv) {
         if (!strata::core::WeightTable::pool_bytes(o.pack, hc_bytes, err, &hc_others) ||
             !strata::gpu::alloc_device(&hc_arena, hc_bytes) ||
             !hc_wt.load(o.pack, hc_arena, hc_bytes, err, &hc_others)) {
-            std::fprintf(stderr, "xestrata generate: the hyper-connection projections: %s\n",
+            std::fprintf(stderr, "icarus generate: the hyper-connection projections: %s\n",
                          err.empty() ? strata::gpu::last_error() : err.c_str());
             return 1;
         }
@@ -4294,20 +4294,20 @@ int main(int argc, char** argv) {
     if (!o.native_dense_gguf.empty()) {
         native_dense.set_hc_side(hc_side_on);
         if (!native_dense.load(o.native_dense_gguf, wt, err, o.native_ple_key)) {
-            std::fprintf(stderr, "xestrata generate: native dense projections: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: native dense projections: %s\n", err.c_str());
             return 1;
         }
         if (hc_side_on && native_dense.hc_q8_chosen()) {
             if (!native_dense.drop_hc_bf16(wt, err)) {
-                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                 return 1;
             }
             strata::gpu::free(hc_arena);
             hc_arena = nullptr;
-            std::fprintf(stderr, "xestrata generate: XESTRATA_HC_Q8: the BF16 hyper-connection projections freed (%.2f "
+            std::fprintf(stderr, "icarus generate: XESTRATA_HC_Q8: the BF16 hyper-connection projections freed (%.2f "
                                  "GiB back to the expert cache)\n", (double) hc_wt.report().arena_bytes / 1073741824.0);
         }
-        std::fprintf(stderr, "xestrata generate: %zu native projection matrices, %.2f MiB of weights, in %.1f s\n",
+        std::fprintf(stderr, "icarus generate: %zu native projection matrices, %.2f MiB of weights, in %.1f s\n",
                      native_dense.tensor_count(), (double) native_dense.weight_bytes() / (1024.0 * 1024.0), load_s());
     }
 
@@ -4330,7 +4330,7 @@ int main(int argc, char** argv) {
             mrope_host[(size_t) c * 3] = mrope_host[(size_t) c * 3 + 1] = mrope_host[(size_t) c * 3 + 2] = (int32_t) c;
         if (!strata::gpu::alloc_device(&d_mrope, mrope_host.size() * sizeof(int32_t)) ||
             !strata::gpu::copy(d_mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t))) {
-            std::fprintf(stderr, "xestrata generate: cannot allocate the image position table\n");
+            std::fprintf(stderr, "icarus generate: cannot allocate the image position table\n");
             return 1;
         }
         strata::kernels::mrope_table_set(d_mrope);
@@ -4348,7 +4348,7 @@ int main(int argc, char** argv) {
             strata::ModelSpec spec;
             std::string err;
             if (!strata::read_model_spec(model_gguf, spec, err) || !strata::core::geometry_from_spec(spec, g, err)) {
-                std::fprintf(stderr, "xestrata generate: %s: %s\n", o.native_preset.c_str(), err.c_str());
+                std::fprintf(stderr, "icarus generate: %s: %s\n", o.native_preset.c_str(), err.c_str());
                 return 1;
             }
             K = spec.n_expert_used;
@@ -4357,7 +4357,7 @@ int main(int argc, char** argv) {
             gguf_rope_factor = spec.rope_scaling_factor;
             gguf_rope_orig_ctx = spec.rope_scaling_orig_ctx;
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "xestrata generate: reading the model's expert shape from %s: %s\n",
+            std::fprintf(stderr, "icarus generate: reading the model's expert shape from %s: %s\n",
                          o.native_preset.c_str(), e.what());
             return 1;
         }
@@ -4372,7 +4372,7 @@ int main(int argc, char** argv) {
             if (gguf_rope_type == "linear") rope_cfg.type = RST::Linear;
             else if (gguf_rope_type == "yarn") rope_cfg.type = RST::YaRN;
             else if (gguf_rope_type != "none") {
-                std::fprintf(stderr, "xestrata generate: %s carries rope.scaling.type '%s' - none, linear or yarn only\n",
+                std::fprintf(stderr, "icarus generate: %s carries rope.scaling.type '%s' - none, linear or yarn only\n",
                              o.native_preset.c_str(), gguf_rope_type.c_str());
                 return 2;
             }
@@ -4396,11 +4396,11 @@ int main(int argc, char** argv) {
             rope_cfg = strata::kernels::RopeScaling{};
             rope_cfg.freq_base = base;
             if (knobs)
-                std::fprintf(stderr, "xestrata generate: note: no rope scaling is active (none), so --rope-scale, "
+                std::fprintf(stderr, "icarus generate: note: no rope scaling is active (none), so --rope-scale, "
                                      "--rope-freq-scale and the --yarn-* knobs have no effect\n");
         }
         if (const char* why = strata::kernels::rope_scaling_invalid(rope_cfg)) {
-            std::fprintf(stderr, "xestrata generate: invalid rope scaling configuration: %s (factor %g, freq_scale %g, "
+            std::fprintf(stderr, "icarus generate: invalid rope scaling configuration: %s (factor %g, freq_scale %g, "
                                  "base %g, original context %g)\n",
                          why, rope_cfg.factor, rope_cfg.freq_scale(), rope_cfg.freq_base, rope_cfg.orig_ctx);
             return 2;
@@ -4408,12 +4408,12 @@ int main(int argc, char** argv) {
         strata::kernels::rope_scaling_set(rope_cfg);
         if (rope_cfg.type != RST::None) {
             std::fprintf(stderr,
-                         "xestrata generate: rope scaling %s, factor %.6g (freq_scale %.6g, base %.6g, mscale %.6f), "
+                         "icarus generate: rope scaling %s, factor %.6g (freq_scale %.6g, base %.6g, mscale %.6f), "
                          "--max-context %lld against a trained context of %.0f\n",
                          rope_cfg.type == RST::YaRN ? "yarn" : "linear", rope_cfg.factor, rope_cfg.freq_scale(),
                          rope_cfg.freq_base, rope_cfg.mscale(), (long long) o.max_context, rope_cfg.orig_ctx);
             if ((double) o.max_context <= rope_cfg.orig_ctx)
-                std::fprintf(stderr, "xestrata generate: note: the context is within the trained %.0f - no position "
+                std::fprintf(stderr, "icarus generate: note: the context is within the trained %.0f - no position "
                                      "needs the extension, and the scaling still applies to every angle\n",
                              rope_cfg.orig_ctx);
         }
@@ -4424,12 +4424,12 @@ int main(int argc, char** argv) {
     if (!o.cvec_files.empty()) {
         std::string ce;
         if (!load_control_vectors(o, g, cvec_summary, cvec_digest, ce)) {
-            std::fprintf(stderr, "xestrata generate: control vector: %s\n", ce.c_str());
+            std::fprintf(stderr, "icarus generate: control vector: %s\n", ce.c_str());
             return 2;
         }
     }
     if (o.max_context < (int64_t) o.tokens.size() + o.max_new) {
-        std::fprintf(stderr, "xestrata generate: --max-context %lld cannot hold %zu prompt + %lld new tokens\n",
+        std::fprintf(stderr, "icarus generate: --max-context %lld cannot hold %zu prompt + %lld new tokens\n",
                      (long long) o.max_context, o.tokens.size(), (long long) o.max_new);
         return 2;
     }
@@ -4451,7 +4451,7 @@ int main(int argc, char** argv) {
                         // the batch slots carve their own K/V and --vram-elastic's cache is not one VMM range
                         o.batch == 0 && !o.vram_elastic;
         if (want > 0 && !on)
-            std::fprintf(stderr, "xestrata generate: --kv-grow is off (one GPU with virtual memory, a profile, the whole "
+            std::fprintf(stderr, "icarus generate: --kv-grow is off (one GPU with virtual memory, a profile, the whole "
                                  "K/V in VRAM, every expert in RAM, no --batch or --vram-elastic)\n");
         const char* iv = strata::env_get("KV_GROW_INIT");
         const long long init = iv != nullptr ? std::strtoll(iv, nullptr, 10) : 0;
@@ -4486,8 +4486,8 @@ int main(int argc, char** argv) {
                         later += nq ? nq->bytes : strata::tensor_payload_bytes(*t);
                     }
                 } catch (const std::exception&) {
-                    std::fprintf(stderr, "xestrata generate: cannot estimate the later head allocation\n");
-                    std::fprintf(stderr, "xestrata generate: session state allocation failed\n");
+                    std::fprintf(stderr, "icarus generate: cannot estimate the later head allocation\n");
+                    std::fprintf(stderr, "icarus generate: session state allocation failed\n");
                     return 1;
                 }
             }
@@ -4503,17 +4503,17 @@ int main(int argc, char** argv) {
                 o.max_context, room,
                 [&](int64_t cells) { return strata::core::session_bytes(g, cells, K, 0, hi0); });
             if (fit.cells > 0)
-                std::fprintf(stderr, "xestrata generate: a context of %lld tokens does not fit on this graphics card: its "
+                std::fprintf(stderr, "icarus generate: a context of %lld tokens does not fit on this graphics card: its "
                                      "session needs %.2f GiB and %.2f GiB remains after later allocations; try a context of %lld tokens\n",
                              (long long) o.max_context, (double) fit.need / 1073741824.0,
                              (double) fit.room / 1073741824.0, (long long) fit.cells);
             else
-                std::fprintf(stderr, "xestrata generate: a context of %lld tokens does not fit on this graphics card: its "
+                std::fprintf(stderr, "icarus generate: a context of %lld tokens does not fit on this graphics card: its "
                                      "session needs %.2f GiB and %.2f GiB remains after later allocations (not even 1024 tokens fit)\n",
                              (long long) o.max_context, (double) fit.need / 1073741824.0,
                              (double) fit.room / 1073741824.0);
         }
-        std::fprintf(stderr, "xestrata generate: session state allocation failed\n");
+        std::fprintf(stderr, "icarus generate: session state allocation failed\n");
         return 1;
     }
     strata::core::SessionState ss;
@@ -4525,12 +4525,12 @@ int main(int argc, char** argv) {
     // 0.805 us inside a graph.  **That is an ~8x penalty on every launch in the engine.**
     strata::gpu::Stream main_stream = strata::gpu::stream_create();
     if (!main_stream) {
-        std::fprintf(stderr, "xestrata generate: cannot create the main stream\n");
+        std::fprintf(stderr, "icarus generate: cannot create the main stream\n");
         return 1;
     }
     void* const main_cs = (void*) main_stream;
     if (strata::core::session_init(g, o.max_context, K, sbuf, ss, 0, hi0) == 0) {
-        std::fprintf(stderr, "xestrata generate: session_init failed\n");
+        std::fprintf(stderr, "icarus generate: session_init failed\n");
         return 1;
     }
     // The session state starts zeroed for every pack (upstream 853aa46, ec64796): a native pack, and a canonical one
@@ -4538,7 +4538,7 @@ int main(int argc, char** argv) {
     // and a reused allocation then held overflow/NaN that saturated the layer stack.  --serve zeroes it per request.
     strata::core::session_zero(ss, g, nullptr, main_cs);
     if (!strata::gpu::stream_sync(main_cs)) {
-        std::fprintf(stderr, "xestrata generate: zeroing the session state failed\n");
+        std::fprintf(stderr, "icarus generate: zeroing the session state failed\n");
         return 1;
     }
     // --serve: the checkpoint at a chat's turn boundary, which the next request of the chat resumes from, goes into
@@ -4558,7 +4558,7 @@ int main(int argc, char** argv) {
         }
     }
     if (g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1)
-        std::fprintf(stderr, "xestrata generate: KV streaming: %lld of %lld cells per QSA layer in VRAM, the K/V in "
+        std::fprintf(stderr, "icarus generate: KV streaming: %lld of %lld cells per QSA layer in VRAM, the K/V in "
                              "%.2f GiB of pinned RAM\n", (long long) ss.qsa_states[ss.qsa_primary()].n_slots * 4,
                      (long long) o.max_context, (double) strata::core::qsa_kv_host_bytes() / 1073741824.0);
 
@@ -4577,12 +4577,12 @@ int main(int argc, char** argv) {
         half_dump_file.reset(std::fopen(o.dump_halves.c_str(), "wb"));
         half_dump = half_dump_file.get();
         if (half_dump == nullptr) {
-            std::fprintf(stderr, "xestrata generate: cannot write %s\n", o.dump_halves.c_str());
+            std::fprintf(stderr, "icarus generate: cannot write %s\n", o.dump_halves.c_str());
             return 1;
         }
         const size_t n = (size_t) g.n_layers * (size_t) half_stride;
         if (!strata::gpu::alloc_host((void**) &half_stage, n * sizeof(float))) {
-            std::fprintf(stderr, "xestrata generate: cannot pin the half-dump staging buffer\n");
+            std::fprintf(stderr, "icarus generate: cannot pin the half-dump staging buffer\n");
             return 1;
         }
         ss.block.dump = half_stage;
@@ -4590,7 +4590,7 @@ int main(int argc, char** argv) {
 
     strata::core::Doorbell db;
     if (strata::core::doorbell_init(g, K, db) == 0) {
-        std::fprintf(stderr, "xestrata generate: doorbell_init failed\n");
+        std::fprintf(stderr, "icarus generate: doorbell_init failed\n");
         return 1;
     }
     ss.db = &db;
@@ -4626,7 +4626,7 @@ int main(int argc, char** argv) {
             if (pio.mode != strata::kernels::PleIo::Direct || !pio.io_thread) pio.keepalive_ms = 0;
         }
         if (!ple_table.open(o.ple_gguf, err, pio)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         // Keep the table resident in RAM when the PC can afford it (upstream 3b34b6c7b, 472de9cda): a prompt token's
@@ -4658,17 +4658,17 @@ int main(int argc, char** argv) {
                 if (ple_table.open(o.ple_gguf, ram_err, pio)) {
                     ple_auto_ram = true;
                     ple_lock_by_policy = ple_table.locked();
-                    std::fprintf(stderr, "xestrata generate: --ple-io ram chosen by the residency policy (the table is %.1f "
+                    std::fprintf(stderr, "icarus generate: --ple-io ram chosen by the residency policy (the table is %.1f "
                                          "GiB, the expert arena %.1f GiB and %.1f GiB of RAM is available; "
                                          "XESTRATA_PLE_AUTO_RAM=1 asked for it)\n",
                                  (double) need / (1ull << 30), (double) experts_ram / (1ull << 30),
                                  (double) *available / (1ull << 30));
                 } else {   // back to what was asked for: a table that cannot be mapped must not stop the engine
-                    std::fprintf(stderr, "xestrata generate: resident PLE table failed (%s); keeping direct reads\n",
+                    std::fprintf(stderr, "icarus generate: resident PLE table failed (%s); keeping direct reads\n",
                                  ram_err.c_str());
                     pio = direct_pio;
                     if (!ple_table.open(o.ple_gguf, err, pio)) {
-                        std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                        std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                         return 1;
                     }
                 }
@@ -4684,7 +4684,7 @@ int main(int argc, char** argv) {
             constexpr double kSlowRowsPerS = 15000.0;   // ~60 MB/s of 4 KiB pages; a healthy NVMe is >100k
             const double rps = ple_direct_rows_per_s(ple_table);
             if (rps >= kSlowRowsPerS)
-                std::fprintf(stderr, "xestrata generate: PLE direct read probe: %.0f rows/s (fine)\n", rps);
+                std::fprintf(stderr, "icarus generate: PLE direct read probe: %.0f rows/s (fine)\n", rps);
             static const int auto_mmap = [] {
                 const char* v = strata::env_get("PLE_AUTO_MMAP");
                 if (v == nullptr || *v == '\0' || std::strcmp(v, "auto") == 0) return -1;   // measure both
@@ -4694,7 +4694,7 @@ int main(int argc, char** argv) {
                 bool use_mmap = false;
                 double mmap_rps = 0;
                 if (auto_mmap == 0) {
-                    std::fprintf(stderr, "xestrata generate: WARNING: --ple-io direct measures slow here (%.0f rows/s, about %.0f "
+                    std::fprintf(stderr, "icarus generate: WARNING: --ple-io direct measures slow here (%.0f rows/s, about %.0f "
                                          "MB/s of random 4 KiB reads): a prompt can spend minutes reading layer 1 and trip the "
                                          "stall watchdog (#1425, #1629). XESTRATA_PLE_AUTO_MMAP=0 keeps it; leave it unset "
                                          "to measure the mapped reads instead, or pass --ple-io mmap / --ple-io ram\n",
@@ -4710,14 +4710,14 @@ int main(int argc, char** argv) {
                             mmap_rps = ple_direct_rows_per_s(ple_table);
                             use_mmap = mmap_rps > rps * 1.05;   // a clear win, not run-to-run noise
                         } else {
-                            std::fprintf(stderr, "xestrata generate: the mapped reads cannot open the table (%s); "
+                            std::fprintf(stderr, "icarus generate: the mapped reads cannot open the table (%s); "
                                                  "direct stays\n", mmap_err.c_str());
                         }
                         if (!use_mmap) {   // back to the reads that were there: mmap must beat direct clearly
                             ple_table.close();
                             pio.mode = strata::kernels::PleIo::Direct;
                             if (!ple_table.open(o.ple_gguf, err, pio)) {
-                                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                                 return 1;
                             }
                         }
@@ -4730,24 +4730,24 @@ int main(int argc, char** argv) {
                             pio.mode = strata::kernels::PleIo::Mmap;
                             pio.keepalive_ms = 0;
                             if (!ple_table.open(o.ple_gguf, err, pio)) {
-                                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                                 return 1;
                             }
                         }
                         if (mmap_rps > 0)
-                            std::fprintf(stderr, "xestrata generate: --ple-io direct measures slow here (%.0f rows/s, about %.0f "
+                            std::fprintf(stderr, "icarus generate: --ple-io direct measures slow here (%.0f rows/s, about %.0f "
                                                  "MB/s of random 4 KiB reads), the mapped reads %.0f rows/s: using --ple-io "
                                                  "mmap (the OS file cache holds the pages; --ple-io direct forces the old "
                                                  "mode, --ple-io ram keeps the table in RAM)\n",
                                          rps, rps * 4096.0 / 1e6, mmap_rps);
                         else
-                            std::fprintf(stderr, "xestrata generate: --ple-io direct measures slow here (%.0f rows/s, about %.0f "
+                            std::fprintf(stderr, "icarus generate: --ple-io direct measures slow here (%.0f rows/s, about %.0f "
                                                  "MB/s of random 4 KiB reads): using --ple-io mmap (XESTRATA_PLE_AUTO_MMAP=1; "
                                                  "the OS file cache holds the pages, --ple-io direct forces the old mode, "
                                                  "--ple-io ram keeps the table in RAM)\n",
                                          rps, rps * 4096.0 / 1e6);
                     } else {
-                        std::fprintf(stderr, "xestrata generate: WARNING: --ple-io direct measures slow here (%.0f rows/s, about %.0f "
+                        std::fprintf(stderr, "icarus generate: WARNING: --ple-io direct measures slow here (%.0f rows/s, about %.0f "
                                              "MB/s of random 4 KiB reads): a prompt can spend minutes reading layer 1 and trip the "
                                              "stall watchdog (#1425, #1629); the mapped reads measured %.0f rows/s here, so "
                                              "direct stays. --ple-io ram needs the RAM for the table\n",
@@ -4763,7 +4763,7 @@ int main(int argc, char** argv) {
             // forced.  (WSL's virtual disk says rotational: not there.)
             std::string dev;
             if (!strata::platform::under_wsl() && on_rotational_disk(o.ple_gguf, dev) == 1)
-                std::fprintf(stderr, "xestrata generate: WARNING: the n-gram table (%s) is on a rotational disk (%s): "
+                std::fprintf(stderr, "icarus generate: WARNING: the n-gram table (%s) is on a rotational disk (%s): "
                                      "--ple-io direct reads it at random and can stall a prompt for minutes (#605). "
                                      "--ple-io ram (it then needs RAM for the table) or the model on an SSD is "
                                      "recommended\n", o.ple_gguf.c_str(), dev.c_str());
@@ -4772,13 +4772,13 @@ int main(int argc, char** argv) {
         // the memory guard credits the process's own mapped file pages back only when they are not locked (conversation_memory.hpp)
         strata::core::set_locked_own_file_bytes(ple_table.locked() ? ple_table.table_bytes() : 0);
         if (pio.lock)
-            std::fprintf(stderr, "xestrata generate: PLE table %s (%s) in %.1f s\n",
+            std::fprintf(stderr, "icarus generate: PLE table %s (%s) in %.1f s\n",
                          ple_table.locked() ? "locked in RAM" : "loaded (not locked)",
                          ple_auto_ram ? "--ple-io ram chosen by the residency policy" : "--ple-io ram",
                          std::chrono::duration<double>(Clock::now() - tpl).count());
-        std::fprintf(stderr, "xestrata generate: PLE table format %s\n", ple_table.format());
+        std::fprintf(stderr, "icarus generate: PLE table format %s\n", ple_table.format());
         if (pio.keepalive_ms > 0)
-            std::fprintf(stderr, "xestrata generate: the SSD is kept awake while rows are read: one page of the table after "
+            std::fprintf(stderr, "icarus generate: the SSD is kept awake while rows are read: one page of the table after "
                                  "%.0f ms without a read, until %.0f s after the last request "
                                  "(XESTRATA_SSD_KEEPALIVE=0 turns it off)\n", pio.keepalive_ms, pio.keepalive_window_s);
         const strata::core::WeightRef* wk = wt.find("blk.1.ple_key.weight");
@@ -4788,7 +4788,7 @@ int main(int argc, char** argv) {
         const strata::core::WeightRef* wnc = wt.find("blk.1.ple_norm_conv.weight");
         const strata::core::WeightRef* wc = wt.find("blk.1.ple_conv1d.weight");
         if (!wk || !wv || !wnk || !wnq || !wnc || !wc) {
-            std::fprintf(stderr, "xestrata generate: the pack has no blk.1.ple_* tensors, so the PLE cannot be "
+            std::fprintf(stderr, "icarus generate: the pack has no blk.1.ple_* tensors, so the PLE cannot be "
                                  "wired - and running without it is a DIFFERENT MODEL (LEDGER L123)\n");
             return 1;
         }
@@ -4800,7 +4800,7 @@ int main(int argc, char** argv) {
         const bool conv_f16 = wc->kind == strata::core::WeightKind::F16InF32 ||
                               (wc->kind == strata::core::WeightKind::Verbatim && wc->code_bits == 0);
         if (!conv_f16 || wc->bytes != (uint64_t) wc->elements * 2) {
-            std::fprintf(stderr, "xestrata generate: blk.1.ple_conv1d.weight is not stored as F16 (pack index kind %d, "
+            std::fprintf(stderr, "icarus generate: blk.1.ple_conv1d.weight is not stored as F16 (pack index kind %d, "
                                  "%llu B for %lld values); the PLE conv1d kernel reads F16 - repack with "
                                  "tools/iq_pack.py\n",
                          (int) wc->kind, (unsigned long long) wc->bytes, (long long) wc->elements);
@@ -4821,7 +4821,7 @@ int main(int argc, char** argv) {
             if (!wk->native_data || (wk->native_type != 42 && wk->native_type != 18 && wk->native_type != 23 &&
                                      wk->native_type != 8 && wk->native_type != strata::kernels::kNativeQ8Rows) ||
                 !wk->native_q8_1) {
-                std::fprintf(stderr, "xestrata generate: native PLE key is absent or incompatible\n");
+                std::fprintf(stderr, "icarus generate: native PLE key is absent or incompatible\n");
                 return 1;
             }
             ss.ple.w.key_native_data = wk->native_data;
@@ -4842,20 +4842,20 @@ int main(int argc, char** argv) {
         ss.ple.emb_host = ple_emb_host.data();
         if (!strata::gpu::alloc_device((void**) &ple_emb_dev, (size_t) strata::kernels::NG_N_EMBD * 4) ||
             !strata::gpu::alloc_device((void**) &ple_scratch, strata::core::ple_run_scratch_bytes())) {
-            std::fprintf(stderr, "xestrata generate: the PLE buffers failed\n");
+            std::fprintf(stderr, "icarus generate: the PLE buffers failed\n");
             return 1;
         }
         ss.ple.emb_dev = ple_emb_dev;
         ss.ple.scratch = ple_scratch;
         if (!ss.ple.ready()) {
-            std::fprintf(stderr, "xestrata generate: the PLE run is not ready after construction\n");
+            std::fprintf(stderr, "icarus generate: the PLE run is not ready after construction\n");
             return 1;
         }
-        std::fprintf(stderr, "xestrata generate: PLE on, table %llu rows of %s\n",
+        std::fprintf(stderr, "icarus generate: PLE on, table %llu rows of %s\n",
                      (unsigned long long) ple_table.rows(), o.ple_gguf.c_str());
     } else {
         std::fprintf(stderr,
-                     "xestrata generate: PLE OFF by explicit --no-ple diagnostic request.\n"
+                     "icarus generate: PLE OFF by explicit --no-ple diagnostic request.\n"
                      "  The tokens below are NOT this model's; this is only useful for A/B measurement.\n");
     }
     mem_mark("the session (KV, GDN state, PLE history)");
@@ -4863,7 +4863,7 @@ int main(int argc, char** argv) {
     float* d_parts = nullptr;
     if (!strata::gpu::alloc_device(&d_parts, (size_t) K * g.n_embd * 4) ||
         !strata::gpu::memset(d_parts, 0, (size_t) K * g.n_embd * 4)) {
-        std::fprintf(stderr, "xestrata generate: the parts buffer failed\n");
+        std::fprintf(stderr, "icarus generate: the parts buffer failed\n");
         return 1;
     }
 
@@ -4878,7 +4878,7 @@ int main(int argc, char** argv) {
         const bool last = i + 1 == split_devs.size();
         double free_gib = 0;
         if (!strata::core::RemoteExperts::preflight(st.dev, free_gib, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         const strata::core::OnDevice on(st.dev);
@@ -4890,22 +4890,22 @@ int main(int argc, char** argv) {
             add_foreign(lb, le, skip_s, false);
             strata::core::NativeDense::set_layer_range((int) lb, (int) le);
             if (!strata::core::WeightTable::pool_bytes(o.pack, pool_s, err, &skip_s)) {
-                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                 return 1;
             }
             std::fprintf(stderr,
-                         "xestrata generate: layer split: CUDA%d loads the dense weights of layers %lld-%lld only\n",
+                         "icarus generate: layer split: CUDA%d loads the dense weights of layers %lld-%lld only\n",
                          st.dev, (long long) lb, (long long) le - 1);
         }
         void* arena_s = nullptr;
         if (!strata::gpu::alloc_device(&arena_s, pool_s) ||
             !st.wt.load(o.pack, arena_s, pool_s, err, skip_s.empty() ? nullptr : &skip_s)) {
-            std::fprintf(stderr, "xestrata generate: layer split, CUDA%d weights: %s\n", st.dev,
+            std::fprintf(stderr, "icarus generate: layer split, CUDA%d weights: %s\n", st.dev,
                          err.empty() ? "the weight arena does not fit" : err.c_str());
             return 1;
         }
         if (!o.native_dense_gguf.empty() && !st.dense.load(o.native_dense_gguf, st.wt, err, o.native_ple_key)) {
-            std::fprintf(stderr, "xestrata generate: layer split, CUDA%d native dense projections: %s\n", st.dev,
+            std::fprintf(stderr, "icarus generate: layer split, CUDA%d native dense projections: %s\n", st.dev,
                          err.c_str());
             return 1;
         }
@@ -4917,20 +4917,20 @@ int main(int argc, char** argv) {
         if (session_ok) st.stream = strata::gpu::stream_create();
         if (session_ok && st.stream) st.adapt_stream = strata::gpu::stream_create();
         if (!session_ok || !st.stream || !st.adapt_stream || !strata::gpu::event_create(&st.adapt_ev)) {
-            std::fprintf(stderr, "xestrata generate: layer split, CUDA%d: the session state failed\n", st.dev);
+            std::fprintf(stderr, "icarus generate: layer split, CUDA%d: the session state failed\n", st.dev);
             return 1;
         }
         const strata::core::WeightRef* wo_s = st.wt.find("output.weight");
         if (wo_s == nullptr ||
             (last && !o.native_head_gguf.empty() && !st.head.load(o.native_head_gguf, g.n_embd, wo_s->ne1, err))) {
-            std::fprintf(stderr, "xestrata generate: layer split, CUDA%d head: %s%s\n", st.dev,
+            std::fprintf(stderr, "icarus generate: layer split, CUDA%d head: %s%s\n", st.dev,
                          wo_s == nullptr ? "output.weight is missing" : err.c_str(),
                          wo_s == nullptr ? "" : vram_free_note().c_str());
             return 1;
         }
         // a control vector (the speed projection): its tables on this device too - the stage's layers apply it here
         if (!strata::kernels::cvec_replicate(err)) {
-            std::fprintf(stderr, "xestrata generate: layer split, CUDA%d: %s\n", st.dev, err.c_str());
+            std::fprintf(stderr, "icarus generate: layer split, CUDA%d: %s\n", st.dev, err.c_str());
             return 1;
         }
         // --vision: this device's image-position table (the identity until a picture request), read by every rope
@@ -4938,7 +4938,7 @@ int main(int argc, char** argv) {
         if (o.vision) {
             if (!strata::gpu::alloc_device(&st.mrope, mrope_host.size() * sizeof(int32_t)) ||
                 !strata::gpu::copy(st.mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t))) {
-                std::fprintf(stderr, "xestrata generate: layer split, CUDA%d: the image position table failed\n", st.dev);
+                std::fprintf(stderr, "icarus generate: layer split, CUDA%d: the image position table failed\n", st.dev);
                 return 1;
             }
             strata::kernels::mrope_table_set(st.mrope);
@@ -4949,12 +4949,12 @@ int main(int argc, char** argv) {
             std::string bursts;
             const double bw = probe_pcie_h2d_gbps(&bursts);
             if (bw > 0.0) st.pcie_frac = pcie_frac_for_gbps(bw, 0.55);
-            std::fprintf(stderr, "xestrata generate: layer split: CUDA%d PCIe probe %.1f GB/s (best of %s) -> pcie_frac "
+            std::fprintf(stderr, "icarus generate: layer split: CUDA%d PCIe probe %.1f GB/s (best of %s) -> pcie_frac "
                                  "%.2f\n", st.dev, bw, bursts.c_str(), st.pcie_frac);
         }
         size_t fb = 0, tb = 0;
         strata::gpu::mem_info(&fb, &tb);
-        std::fprintf(stderr, "xestrata generate: layer split: CUDA%d holds its weights, session%s; %.2f GiB free\n",
+        std::fprintf(stderr, "icarus generate: layer split: CUDA%d holds its weights, session%s; %.2f GiB free\n",
                      st.dev, last ? " and head" : "", (double) fb / 1073741824.0);
     }
     GpuStage* const last_st = stages.empty() ? nullptr : stages.back().get();
@@ -5019,7 +5019,7 @@ int main(int argc, char** argv) {
                             ? "it is not run with helper expert caches on a layer split"
                         : !o.serve ? "it needs --serve" : nullptr;
         if (why != nullptr) {
-            if (want_batch_mtp > 0) std::fprintf(stderr, "xestrata generate: WARNING: --batch-mtp is off: %s\n", why);
+            if (want_batch_mtp > 0) std::fprintf(stderr, "icarus generate: WARNING: --batch-mtp is off: %s\n", why);
             batch_mtp = false;
         }
     }
@@ -5047,7 +5047,7 @@ int main(int argc, char** argv) {
             if (multi_gpu) ke.blocked = "a layer split across GPUs";
             else if (o.batch > 0) ke.blocked = "batch slots (--batch)";
             if (!ke.blocked.empty())
-                std::fprintf(stderr, "xestrata generate: KVA (the approximate late-layer prompt read) is off here: %s\n",
+                std::fprintf(stderr, "icarus generate: KVA (the approximate late-layer prompt read) is off here: %s\n",
                              ke.blocked.c_str());
         }
     }
@@ -5055,7 +5055,7 @@ int main(int argc, char** argv) {
     // batch slots or pipelined windows keep the MTP.
     bool want_df2 = (o.draft == "dflash2" || o.draft == "auto") && !o.draft_model.empty();
     if (want_df2 && (multi_gpu || !stages.empty() || o.batch > 0 || o.pipeline_windows >= 2)) {
-        std::fprintf(stderr, "xestrata generate: DFlash2 runs on one card, one request at a time: %s keeps the MTP\n",
+        std::fprintf(stderr, "icarus generate: DFlash2 runs on one card, one request at a time: %s keeps the MTP\n",
                      (multi_gpu || !stages.empty()) ? "a layer split" : o.batch > 0 ? "batch slots" : "pipelined windows");
         want_df2 = false;
         if (o.draft == "dflash2") o.draft = "mtp";
@@ -5069,7 +5069,7 @@ int main(int argc, char** argv) {
                                   ? strata::kernels::kWindowMaxT : strata::kernels::kVerifyNarrowT);
     // auto without --serve: the MTP (the start's measurement runs in --serve, before its first request)
     if (want_df2 && o.draft == "auto" && !o.serve && !o.mtp.empty()) {
-        std::fprintf(stderr, "xestrata generate: --draft auto without --serve: the MTP drafts (--serve measures the "
+        std::fprintf(stderr, "icarus generate: --draft auto without --serve: the MTP drafts (--serve measures the "
                              "drafters at its start; --draft dflash2 takes DFlash2)\n");
         want_df2 = false;
     }
@@ -5083,7 +5083,7 @@ int main(int argc, char** argv) {
     strata::core::Dflash2Drafter::PackShape df2_shape;
     if (want_df2 && o.draft == "auto" && probe_ok && !o.mtp.empty()) {
         if (!strata::core::Dflash2Drafter::read_shape(o.draft_model, df2_shape, err)) {
-            std::fprintf(stderr, "xestrata generate: DFlash2 not used (%s): the MTP continues\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: DFlash2 not used (%s): the MTP continues\n", err.c_str());
             want_df2 = false;
         } else {
             df2_deferred = true;
@@ -5092,12 +5092,12 @@ int main(int argc, char** argv) {
     // off, or DFlash2 alone: no MTP layer loaded
     if (o.draft == "off" || (o.draft == "dflash2" && o.draft_fallback != "mtp")) o.mtp.clear();
     if (o.draft == "dflash2" && !want_df2 && o.mtp.empty()) {
-        std::fprintf(stderr, "xestrata generate: --draft dflash2 needs --draft-model PACK (tools/dflash2_pack.py)\n");
+        std::fprintf(stderr, "icarus generate: --draft dflash2 needs --draft-model PACK (tools/dflash2_pack.py)\n");
         return 2;
     }
     if (!o.mtp.empty()) {
         if (o.spec < 2) {
-            std::fprintf(stderr, "xestrata generate: --mtp is ignored without --spec T (T >= 2)\n");
+            std::fprintf(stderr, "icarus generate: --mtp is ignored without --spec T (T >= 2)\n");
             o.mtp.clear();
         }
         if (!o.mtp.empty()) mtp.set_prompt_len((int64_t) o.tokens.size());
@@ -5109,15 +5109,15 @@ int main(int argc, char** argv) {
         const int mtp_t = o.pipeline_windows >= 2 ? strata::kernels::kVerifyNarrowT
                                                   : std::min(o.spec, (int) strata::kernels::kVerifyNarrowT);
         if (o.pipeline_windows >= 2) mtp.set_force_capture(true);
-        if (!o.mtp.empty() && !mtp.load(o.mtp, draft_geometry, last_st ? last_st->ss : ss, mtp_t, err, o.mtp_window)) { std::fprintf(stderr, "xestrata generate: %s%s\n", err.c_str(), vram_free_note().c_str()); return 1; }
+        if (!o.mtp.empty() && !mtp.load(o.mtp, draft_geometry, last_st ? last_st->ss : ss, mtp_t, err, o.mtp_window)) { std::fprintf(stderr, "icarus generate: %s%s\n", err.c_str(), vram_free_note().c_str()); return 1; }
     }
     if (want_df2 && !df2_deferred) {
         const strata::core::OnDevice on_df2(0);
         if (!df2.load(o.draft_model, 0, err)) {
             if (o.draft == "auto") {
-                std::fprintf(stderr, "xestrata generate: DFlash2 not loaded (%s): the MTP continues\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: DFlash2 not loaded (%s): the MTP continues\n", err.c_str());
             } else {
-                std::fprintf(stderr, "xestrata generate: %s%s\n", err.c_str(), vram_free_note().c_str());
+                std::fprintf(stderr, "icarus generate: %s%s\n", err.c_str(), vram_free_note().c_str());
                 return 1;
             }
         } else {
@@ -5132,7 +5132,7 @@ int main(int argc, char** argv) {
     // arena registers tens of GiB of host pages, like the drafter above (on Windows the driver then refused the
     // head's allocation with GiBs free).
     const strata::core::WeightRef* wo = wt.find("output.weight");
-    if (wo == nullptr) { std::fprintf(stderr, "xestrata generate: output.weight is missing\n"); return 1; }
+    if (wo == nullptr) { std::fprintf(stderr, "icarus generate: output.weight is missing\n"); return 1; }
     const int64_t n_vocab = wo->ne1;
     strata::spec::StaticDrafter static_drafter;
     const int static_mode = static_drafter.configure((int32_t) n_vocab);
@@ -5142,10 +5142,10 @@ int main(int argc, char** argv) {
     if (!o.native_head_gguf.empty() && !multi_gpu) {   // a layer split's head is on its last stage
         const auto head_t0 = std::chrono::steady_clock::now();
         if (!native_head.load(o.native_head_gguf, g.n_embd, n_vocab, err)) {
-            std::fprintf(stderr, "xestrata generate: %s%s\n", err.c_str(), vram_free_note().c_str());
+            std::fprintf(stderr, "icarus generate: %s%s\n", err.c_str(), vram_free_note().c_str());
             return 1;
         }
-        std::fprintf(stderr, "xestrata generate: experimental native Q5_K head, %llu bytes, in %.1f s\n",
+        std::fprintf(stderr, "icarus generate: experimental native Q5_K head, %llu bytes, in %.1f s\n",
                      (unsigned long long) native_head.weight_bytes(),
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - head_t0).count());
     }
@@ -5153,7 +5153,7 @@ int main(int argc, char** argv) {
     mem_mark("the native head");
     float* d_logits = nullptr;
     if (!strata::gpu::alloc_device(&d_logits, (size_t) n_vocab * 4)) {
-        std::fprintf(stderr, "xestrata generate: the logits buffer failed%s\n", vram_free_note().c_str());
+        std::fprintf(stderr, "icarus generate: the logits buffer failed%s\n", vram_free_note().c_str());
         return 1;
     }
     std::vector<std::unique_ptr<strata::core::SessionState>> bslot_ss;
@@ -5187,11 +5187,11 @@ int main(int argc, char** argv) {
         if (o.batch_groups > 1 && (keep == 0 || keep % o.batch_groups != 0)) o.batch_groups = 1;
         if (!say) return;
         if (keep > 0)
-            std::fprintf(stderr, "xestrata generate: --batch %d: %d slots run - more leave %s no VRAM on this GPU "
+            std::fprintf(stderr, "icarus generate: --batch %d: %d slots run - more leave %s no VRAM on this GPU "
                                  "(fewer requests at once: the config's \"parallel\", --batch)\n", batch_asked, keep,
                          beside);
         else
-            std::fprintf(stderr, "xestrata generate: --batch is off: two slots leave %s no VRAM on this GPU\n", beside);
+            std::fprintf(stderr, "icarus generate: --batch is off: two slots leave %s no VRAM on this GPU\n", beside);
     };
     // a batch window's rows: 16 where it has more than 8 slots and the wide windows are not off (window_rows.hpp)
     const int batch_rows = strata::core::window_rows_for(o.batch > (int) strata::kernels::kVerifyNarrowT);
@@ -5200,12 +5200,12 @@ int main(int argc, char** argv) {
                         : o.batch < 2 ? "it needs at least 2 slots"
                         : nullptr;
         if (o.batch > batch_rows && !batch_mtp) {   // --batch-mtp: the slots rotate through the windows
-            std::fprintf(stderr, "xestrata generate: --batch %d: a window holds %d rows, so %d slots\n", o.batch,
+            std::fprintf(stderr, "icarus generate: --batch %d: a window holds %d rows, so %d slots\n", o.batch,
                          batch_rows, batch_rows);
             o.batch = batch_rows;
         }
         if (why != nullptr) {
-            std::fprintf(stderr, "xestrata generate: --batch is off: %s\n", why);
+            std::fprintf(stderr, "icarus generate: --batch is off: %s\n", why);
             o.batch = 0;
         }
         const uint64_t bytes = strata::core::session_bytes(g, o.max_context, K, 0, hi0);
@@ -5215,7 +5215,7 @@ int main(int argc, char** argv) {
             if (!strata::gpu::alloc_device(&buf, bytes) ||
                 strata::core::session_init(g, o.max_context, K, buf, *u, 0, hi0) == 0) {
                 if (buf) strata::gpu::free(buf);
-                std::fprintf(stderr, "xestrata generate: --batch: slot %d's session does not fit (%.2f GiB each)\n", b,
+                std::fprintf(stderr, "icarus generate: --batch: slot %d's session does not fit (%.2f GiB each)\n", b,
                              (double) bytes / 1073741824.0);
                 break;
             }
@@ -5236,7 +5236,7 @@ int main(int argc, char** argv) {
                 if (!strata::gpu::alloc_device(&buf, sbytes) ||
                     strata::core::session_init(g, o.max_context, K, buf, *u, st.ss.layer_lo, st.ss.layer_hi) == 0) {
                     if (buf) strata::gpu::free(buf);
-                    std::fprintf(stderr, "xestrata generate: --batch: CUDA%d holds %zu slot sessions\n", st.dev,
+                    std::fprintf(stderr, "icarus generate: --batch: CUDA%d holds %zu slot sessions\n", st.dev,
                                  st.bslots.size());
                     break;
                 }
@@ -5258,7 +5258,7 @@ int main(int argc, char** argv) {
                 stp->bslots.pop_back();
             }
         if (o.batch > 0 && bslot_ss.size() < 2) {
-            std::fprintf(stderr, "xestrata generate: --batch is off: not two slot sessions fit\n");
+            std::fprintf(stderr, "icarus generate: --batch is off: not two slot sessions fit\n");
             for (void* b : bslot_buf) strata::gpu::free(b);
             bslot_ss.clear();
             bslot_buf.clear();
@@ -5300,19 +5300,19 @@ int main(int argc, char** argv) {
             if (r.from_auto) {
                 o.batch_groups = r.groups;
                 if (r.serial == strata::program::batch_groups::Serial::TwoCardsSerialFaster)
-                    std::fprintf(stderr, "xestrata generate: --batch-groups auto: 1 group of %d slots - %s; --batch-groups "
+                    std::fprintf(stderr, "icarus generate: --batch-groups auto: 1 group of %d slots - %s; --batch-groups "
                                          "%d asks for the pipelined groups\n", o.batch,
                                  strata::program::batch_groups::serial_what(r.serial), r.would_be);
                 else if (r.serial != strata::program::batch_groups::Serial::None)
-                    std::fprintf(stderr, "xestrata generate: --batch-groups auto: 1 group of %d slots - %s does not run "
+                    std::fprintf(stderr, "icarus generate: --batch-groups auto: 1 group of %d slots - %s does not run "
                                          "in pipelined groups; --batch-groups %d would pipeline them and turn it off\n",
                                  o.batch, strata::program::batch_groups::serial_what(r.serial), r.would_be);
                 else
-                    std::fprintf(stderr, "xestrata generate: --batch-groups auto: %d group%s of %d slot%s\n", r.groups,
+                    std::fprintf(stderr, "icarus generate: --batch-groups auto: %d group%s of %d slot%s\n", r.groups,
                                  r.groups == 1 ? "" : "s", o.batch / r.groups, o.batch / r.groups == 1 ? "" : "s");
             }
             if (o.batch_groups > 1 && (stages.empty() || o.batch % o.batch_groups != 0)) {
-                std::fprintf(stderr, "xestrata generate: --batch-groups %d is off: it needs a layer split over GPUs of "
+                std::fprintf(stderr, "icarus generate: --batch-groups %d is off: it needs a layer split over GPUs of "
                                      "their own and to divide --batch %d\n", o.batch_groups, o.batch);
                 o.batch_groups = 1;
             }
@@ -5338,15 +5338,15 @@ int main(int argc, char** argv) {
                 why = buf;
             }
             if (why != nullptr) {
-                std::fprintf(stderr, "xestrata generate: WARNING: XESTRATA_PIPED_MTP is off: %s\n", why);
+                std::fprintf(stderr, "icarus generate: WARNING: XESTRATA_PIPED_MTP is off: %s\n", why);
                 if (o.batch_groups > 1) {   // the pipelined groups run no drafts without it
-                    std::fprintf(stderr, "xestrata generate: WARNING: --batch-mtp is off: the pipelined groups run no slot "
+                    std::fprintf(stderr, "icarus generate: WARNING: --batch-mtp is off: the pipelined groups run no slot "
                                          "drafts without XESTRATA_PIPED_MTP\n");
                     batch_mtp = false;
                 }
             } else {
                 piped_mtp = true;
-                std::fprintf(stderr, "xestrata generate: XESTRATA_PIPED_MTP: %d pipelined group%s of %d slot%s draft up to %d "
+                std::fprintf(stderr, "icarus generate: XESTRATA_PIPED_MTP: %d pipelined group%s of %d slot%s draft up to %d "
                                      "MTP proposal%s per slot each window\n", o.batch_groups, o.batch_groups == 1 ? "" : "s",
                              o.batch / o.batch_groups, o.batch / o.batch_groups == 1 ? "" : "s", pm_drafts,
                              pm_drafts > 1 ? "s" : "");
@@ -5356,7 +5356,7 @@ int main(int argc, char** argv) {
             strata::gpu::stream_sync(main_cs);
             size_t fb = 0, tb = 0;
             strata::gpu::mem_info(&fb, &tb);
-            std::fprintf(stderr, "xestrata generate: --batch: %d slot sessions (%.2f GiB each); %.2f GiB free\n", o.batch,
+            std::fprintf(stderr, "icarus generate: --batch: %d slot sessions (%.2f GiB each); %.2f GiB free\n", o.batch,
                          (double) bytes / 1073741824.0, (double) fb / 1073741824.0);
         }
     }
@@ -5374,7 +5374,7 @@ int main(int argc, char** argv) {
             if (piped_mtp) d->set_force_capture(true);
             if (!d->load(o.mtp, draft_geometry, slot_ss, o.spec, err, o.mtp_window, &mtp)) {
                 // the slot sessions took what VRAM they could: this slot and the ones after it are given back
-                std::fprintf(stderr, "xestrata generate: --batch: slot %d's drafter does not fit (%s)%s\n", b,
+                std::fprintf(stderr, "icarus generate: --batch: slot %d's drafter does not fit (%s)%s\n", b,
                              err.c_str(), vram_free_note().c_str());
                 drop_slots(b, "their drafters", true);
                 break;
@@ -5385,7 +5385,7 @@ int main(int argc, char** argv) {
         // the drafters that did not fit gave slots back: one group left runs the serial windows, one proposal a slot
         if (piped_mtp && (!batch_mtp || o.batch_groups <= 1)) {
             if (batch_mtp)
-                std::fprintf(stderr, "xestrata generate: WARNING: XESTRATA_PIPED_MTP is off: %d slots in one group are left\n",
+                std::fprintf(stderr, "icarus generate: WARNING: XESTRATA_PIPED_MTP is off: %d slots in one group are left\n",
                              o.batch);
             piped_mtp = false;
             for (auto& d : slot_mtp) d->set_max_drafts(1);
@@ -5396,10 +5396,10 @@ int main(int argc, char** argv) {
     for (int r = 1; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0) {
         double free_gib = 0;
         if (!strata::core::RemoteExperts::preflight(remote_dev[r], free_gib, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "xestrata generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
+        std::fprintf(stderr, "icarus generate: CUDA%d context ready, %.2f GiB free before expert arena registration\n",
                      remote_dev[r], free_gib);
     }
 
@@ -5460,7 +5460,7 @@ int main(int argc, char** argv) {
                                    : 0;
         const bool room_short = avail > 0 && !strata::core::detail::resident_pin_fits(need, 0, headroom, avail, why);
         if (!(keep != nullptr && std::strcmp(keep, "keep") == 0) && room_short) {
-            std::fprintf(stderr, "xestrata generate: the expert arena needs %.2f GiB of RAM and %.0f GiB beside it, but "
+            std::fprintf(stderr, "icarus generate: the expert arena needs %.2f GiB of RAM and %.0f GiB beside it, but "
                                  "%.2f GiB is available: starting as with --resident-experts (the experts the GPU does "
                                  "not hold in RAM as far as it has room, the rest from the model files; "
                                  "XESTRATA_ARENA_LOW_RAM=keep loads the whole arena anyway)\n",
@@ -5468,7 +5468,7 @@ int main(int argc, char** argv) {
             o.mmap_experts = o.resident_pin = true;
             o.resident_gib = -1;
             if (!o.shared_expert_arena.empty())
-                std::fprintf(stderr, "xestrata generate: the shared expert arena is not used (it needs the room)\n");
+                std::fprintf(stderr, "icarus generate: the shared expert arena is not used (it needs the room)\n");
             o.shared_expert_arena.clear();
         } else if (room_short && ple_lock_by_policy && ple_table.locked()) {
             // #4846 (upstream eb8917247): the arena is loaded anyway (XESTRATA_ARENA_LOW_RAM=keep, or a shared arena
@@ -5485,7 +5485,7 @@ int main(int argc, char** argv) {
                     std::snprintf(b, sizeof b, " (%.2f GiB available now)", (double) after.available / 1073741824.0);
                     now = b;
                 }
-                std::fprintf(stderr, "xestrata generate: the RAM is short for the expert arena; the PLE table's lock "
+                std::fprintf(stderr, "icarus generate: the RAM is short for the expert arena; the PLE table's lock "
                                      "(%.2f GiB) is given back before the arena is loaded%s\n",
                              (double) table_b / 1073741824.0, now.c_str());
             }
@@ -5500,17 +5500,17 @@ int main(int argc, char** argv) {
         // upstream 3889344): each blob assembled from its gate, up and down slices when it is needed.
         if (native_pack && !std::ifstream(o.pack + (strata::kernels::cpu::expert_layout().mixed() ? "/experts.v2.bin" : "/experts.bin"), std::ios::binary)) {
             if (o.native_preset.empty()) {
-                std::fprintf(stderr, "xestrata generate: --mmap-experts on the native pack %s without experts.bin needs "
+                std::fprintf(stderr, "icarus generate: --mmap-experts on the native pack %s without experts.bin needs "
                                      "--native (the experts are read from the GGUF files)\n", o.pack.c_str());
                 return 2;
             }
             src.set_gguf(o.native_preset);
         }
         if (!src.open(o.pack, g.n_layers, g.n_expert, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "xestrata generate: experts via mmap (--mmap-experts: %s, through the OS file cache)\n",
+        std::fprintf(stderr, "icarus generate: experts via mmap (--mmap-experts: %s, through the OS file cache)\n",
                      src.gguf_mode() ? "the GGUF files in place" : "experts.bin");
         if (const char* v = strata::env_get("FETCH_THREADS")) {
             const long threads = std::strtol(v, nullptr, 10);
@@ -5530,7 +5530,7 @@ int main(int argc, char** argv) {
             const char* cv = strata::env_get("COLD_OVERLAP");
             const bool zc = cv != nullptr && cv[0] != '\0' ? std::strtol(cv, nullptr, 10) == 4 : src.gguf_mode();
             if (src.io_prefetch())
-                std::fprintf(stderr, "xestrata generate: file tier (Linux%s): %s, io prefetch with whole-blob preads on %s I/O "
+                std::fprintf(stderr, "icarus generate: file tier (Linux%s): %s, io prefetch with whole-blob preads on %s I/O "
                                      "threads, the decode's read-ahead %s; off: XESTRATA_COLD_OVERLAP=0, "
                                      "XESTRATA_IO_PREFETCH=0, XESTRATA_IO_PF_GATE=0\n",
                              io_pf_default ? " defaults" : ", XESTRATA_IO_PREFETCH=1",
@@ -5540,7 +5540,7 @@ int main(int argc, char** argv) {
                              th != nullptr ? th : "8",
                              src.gate_on() ? "only while the page cache has room for it and it pays" : "always (XESTRATA_IO_PF_GATE=0)");
             else if (!io_pf_default)
-                std::fprintf(stderr, "xestrata generate: XESTRATA_IO_PREFETCH=1 is not available here (the Linux mapped file "
+                std::fprintf(stderr, "icarus generate: XESTRATA_IO_PREFETCH=1 is not available here (the Linux mapped file "
                                      "tier only); the file tier reads as before\n");
         } else if (const char* sv = strata::env_get("IO_STATS"); sv != nullptr && std::strtol(sv, nullptr, 10) != 0) {
             src.set_io_stats(true);
@@ -5553,13 +5553,13 @@ int main(int argc, char** argv) {
         const bool arena_ok = arena_src.open(o.pack, g.n_layers, g.n_expert, /*threads=*/6, err, o.shared_expert_arena);
         strata::gpu::pin_reserve_release_soft();
         if (!arena_ok) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         if (!arena_src.ram_warning().empty())   // #633: said before the load's numbers, which it explains
-            std::fprintf(stderr, "xestrata generate: WARNING: %s\n", arena_src.ram_warning().c_str());
-        std::fprintf(stderr, "xestrata generate: expert arena: %s\n", arena_src.note().c_str());
-        std::fprintf(stderr, "xestrata generate: loaded %.2f GiB at %.2f GiB/s\n",
+            std::fprintf(stderr, "icarus generate: WARNING: %s\n", arena_src.ram_warning().c_str());
+        std::fprintf(stderr, "icarus generate: expert arena: %s\n", arena_src.note().c_str());
+        std::fprintf(stderr, "icarus generate: loaded %.2f GiB at %.2f GiB/s\n",
                      (double) strata::kernels::cpu::expert_layout().total / (1024.0 * 1024 * 1024),
                      arena_src.load_gib_per_second());
         srcp = &arena_src;
@@ -5569,7 +5569,7 @@ int main(int argc, char** argv) {
     const bool cpu_split = o.batch_cpu_split[0] > 0 && multi_gpu && split_devs.size() == 1 && o.batch_groups > 1 &&
                            o.batch > 0;
     if (o.batch_cpu_split[0] > 0 && !cpu_split)
-        std::fprintf(stderr, "xestrata generate: --batch-cpu-split is off: it needs --batch with --batch-groups over a "
+        std::fprintf(stderr, "icarus generate: --batch-cpu-split is off: it needs --batch with --batch-groups over a "
                              "layer split on two GPUs\n");
     const int pipe_n0 = cpu_split ? o.batch_cpu_split[0] : 0, pipe_n1 = cpu_split ? o.batch_cpu_split[1] : 0;
     {   // --aux-cpus / STRATA_AUX_CPUS: read the CPUs this process may use now, before any thread is pinned; the plan
@@ -5579,13 +5579,13 @@ int main(int argc, char** argv) {
             if (const char* e = strata::env_get("AUX_CPUS")) ac = e;
         std::string aerr;
         if (!strata::aux_cpus::configure(ac, aerr)) {
-            std::fprintf(stderr, "xestrata generate: XESTRATA_AUX_CPUS: %s\n", aerr.c_str());
+            std::fprintf(stderr, "icarus generate: XESTRATA_AUX_CPUS: %s\n", aerr.c_str());
             return 2;
         }
     }
     strata::kernels::cpu::ExpertPool pool(pipe_n0 > 0 ? pipe_n0 : o.pool_workers, /*pin=*/true,
                                           /*host_works=*/!o.no_host_worker, /*first_core=*/0, o.pool_tasks);
-    std::fprintf(stderr, "xestrata generate: CPU pool tasks/phase: %d%s, participating threads: %d\n",
+    std::fprintf(stderr, "icarus generate: CPU pool tasks/phase: %d%s, participating threads: %d\n",
                  o.pool_tasks ? o.pool_tasks : 3 * (pool.workers() + (pool.host_works() ? 1 : 0)),
                  o.pool_tasks ? " (capped by rows)" : " (automatic)",
                  pool.workers() + (pool.host_works() ? 1 : 0));
@@ -5593,7 +5593,7 @@ int main(int argc, char** argv) {
     if (pipe_n1 > 0) {
         pool1 = std::make_unique<strata::kernels::cpu::ExpertPool>(pipe_n1, true, !o.no_host_worker, pipe_n0,
                                                                    o.pool_tasks);
-        std::fprintf(stderr, "xestrata generate: --batch-cpu-split (experimental): CPU experts in two pools, %d + %d "
+        std::fprintf(stderr, "icarus generate: --batch-cpu-split (experimental): CPU experts in two pools, %d + %d "
                              "workers\n", pipe_n0, pipe_n1);
     }
     // ---- R4's slot storage.  Allocated AFTER the weights and the session, so `cudaMemGetInfo` inside `open`
@@ -5612,7 +5612,7 @@ int main(int argc, char** argv) {
                         : o.vram_segment_mib < 64 ? "--vram-segment-mib is below 64"
                         : !strata::gpu::vmem_usable() ? "this GPU's runtime has no virtual memory it can use" : nullptr;
         if (why != nullptr) {
-            std::fprintf(stderr, "xestrata generate: --vram-elastic is off: %s\n", why);
+            std::fprintf(stderr, "icarus generate: --vram-elastic is off: %s\n", why);
             o.vram_elastic = false;
         } else {
             xcache.set_segment_bytes(o.vram_segment_mib << 20);
@@ -5622,12 +5622,12 @@ int main(int argc, char** argv) {
     if (!o.expert_profile.empty()) {
         int64_t pslots = 0;
         if (!strata::core::read_expert_profile(o.expert_profile, g.n_layers, g.n_expert, profile, pslots, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         // A profile ranks every pair, so it no longer carries a slot count to use when --expert-cache is 0.
         // 0 is an explicit off (the same in the plain engine); auto is -1, and is what the default asks for.
-        std::fprintf(stderr, "xestrata generate: profile %s: %zu ranked pairs, built for %lld slots\n",
+        std::fprintf(stderr, "icarus generate: profile %s: %zu ranked pairs, built for %lld slots\n",
                      o.expert_profile.c_str(), profile.size(), (long long) pslots);
     }
     // #477: the whole ranking as loaded, the prior of --expert-profile-save's order (a layer split keeps only
@@ -5662,7 +5662,7 @@ int main(int argc, char** argv) {
         const strata::core::OnDevice on(dev);
         size_t fb = 0, tb = 0;
         if (const bool e = strata::gpu::mem_info(&fb, &tb); !e)
-            std::fprintf(stderr, "xestrata generate: layer split: CUDA%d free memory: %s\n", dev < 0 ? 0 : dev,
+            std::fprintf(stderr, "icarus generate: layer split: CUDA%d free memory: %s\n", dev < 0 ? 0 : dev,
                          strata::gpu::last_error());
         const bool own = o.no_prefill_borrow || o.expert_profile.empty();
         const int64_t pf = o.prefill_chunk > 0 && own
@@ -5676,7 +5676,7 @@ int main(int argc, char** argv) {
     };
     for (size_t i = 0; i < split_at.size(); ++i)
         if (split_at[i] >= g.n_layers) {
-            std::fprintf(stderr, "xestrata generate: --layer-split: layer %lld is past the last (%lld)\n",
+            std::fprintf(stderr, "icarus generate: --layer-split: layer %lld is past the last (%lld)\n",
                          (long long) split_at[i], (long long) (g.n_layers - 1));
             return 2;
         }
@@ -5706,11 +5706,11 @@ int main(int argc, char** argv) {
     {
         std::string le;
         if (!lat_tab.open(g, le)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", le.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", le.c_str());
             return 1;
         }
         if (lat_tab.latent && o.expert_cache_remote[0] > 0) {
-            std::fprintf(stderr, "xestrata generate: the latent MoE does not support helper GPUs (--expert-cache-remote)\n");
+            std::fprintf(stderr, "icarus generate: the latent MoE does not support helper GPUs (--expert-cache-remote)\n");
             return 1;
         }
         if (lat_tab.latent) {
@@ -5727,7 +5727,7 @@ int main(int argc, char** argv) {
             if (!ok && can_stream && pick == strata::core::Pick::Auto)
                 ok = lat_tab.stream(0, 0, le0, le0, le);
             if (!ok) {
-                std::fprintf(stderr, "xestrata generate: %s\n", le.c_str());
+                std::fprintf(stderr, "icarus generate: %s\n", le.c_str());
                 return 1;
             }
         }
@@ -5738,7 +5738,7 @@ int main(int argc, char** argv) {
     const int64_t pipe_first = o.pipeline_windows <= 0 ? 0
         : (kPipeWindowMib << 20) + (o.pipeline_windows >= 2 ? 2 * (int64_t) gdn_snapshot_bytes(ss) : 0);
     if (pipe_first > 0)
-        std::fprintf(stderr, "xestrata generate: --pipeline-windows %d: %lld MiB of CUDA0 kept out of the expert cache "
+        std::fprintf(stderr, "icarus generate: --pipeline-windows %d: %lld MiB of CUDA0 kept out of the expert cache "
                              "(the second verifier%s)\n", o.pipeline_windows, (long long) (pipe_first >> 20),
                      o.pipeline_windows >= 2 ? ", the GDN snapshots" : "");
     if (o.expert_cache < 0) {
@@ -5846,12 +5846,12 @@ int main(int argc, char** argv) {
                               : slots * 5 < slots_q4 * 4 ? "leaves the expert cache under four fifths of Q4_0's slots"
                                                          : nullptr;
             if (why != nullptr) {
-                std::fprintf(stderr, "xestrata generate: latent D/U: Q8_0 %s (%s, chunk %lld; Q4_0 %s, chunk %lld)\n",
+                std::fprintf(stderr, "icarus generate: latent D/U: Q8_0 %s (%s, chunk %lld; Q4_0 %s, chunk %lld)\n",
                              why, slots_text(slots).c_str(), (long long) c8, slots_text(slots_q4).c_str(),
                              (long long) c4);
                 std::string le;
                 if (!lat_tab.to_q4(0, 0, multi_gpu ? split_at[0] : g.n_layers, le)) {
-                    std::fprintf(stderr, "xestrata generate: %s\n", le.c_str());
+                    std::fprintf(stderr, "icarus generate: %s\n", le.c_str());
                     return 1;
                 }
                 size_cache();
@@ -5863,15 +5863,15 @@ int main(int argc, char** argv) {
                 size_cache();
             }
             if (o.batch > 0)
-                std::fprintf(stderr, "xestrata generate: --batch %d: %d slots run - more leave the expert cache fewer "
+                std::fprintf(stderr, "icarus generate: --batch %d: %d slots run - more leave the expert cache fewer "
                                      "than the %lld slots it needs (fewer requests at once: the config's "
                                      "\"parallel\", --batch)\n", batch_asked, o.batch, (long long) min_slots);
             else
-                std::fprintf(stderr, "xestrata generate: --batch is off: two slots leave the expert cache fewer than the "
+                std::fprintf(stderr, "icarus generate: --batch is off: two slots leave the expert cache fewer than the "
                                      "%lld slots it needs\n", (long long) min_slots);
         }
         o.expert_cache = (int) std::max<int64_t>(slots, 0);
-        std::fprintf(stderr, "xestrata generate: expert cache auto: %.2f GiB free, %d MiB reserved (+%lld MiB for the "
+        std::fprintf(stderr, "icarus generate: expert cache auto: %.2f GiB free, %d MiB reserved (+%lld MiB for the "
                              "draft head; %lld MiB of it the matrix library's) -> %d slots\n",
                      (double) free_b / 1073741824.0, o.vram_reserve_mib, (long long) (mtp_bind >> 20),
                      (long long) (blas_bytes >> 20), o.expert_cache);
@@ -5902,7 +5902,7 @@ int main(int argc, char** argv) {
                     // not below the slots a working cache needs (s2 >= min_slots: r leaves them)
                     s2 = std::max<int64_t>(min_slots, s2);
                     if (!profile.empty()) s2 = std::min<int64_t>(s2, (int64_t) profile.size());
-                    std::fprintf(stderr, "xestrata generate: expert cache auto: the %d MiB reserve leaves too few "
+                    std::fprintf(stderr, "icarus generate: expert cache auto: the %d MiB reserve leaves too few "
                                          "slots on this card (a working cache needs %lld): a %d MiB reserve instead -> "
                                          "%lld slots\n", o.vram_reserve_mib, (long long) min_slots, r, (long long) s2);
                     o.vram_reserve_mib = r;
@@ -5927,12 +5927,12 @@ int main(int argc, char** argv) {
                 std::string me;
                 const int64_t before = slots;
                 if (!mtp.experts_to_host(me)) {
-                    std::fprintf(stderr, "xestrata generate: the drafter's experts stay on the device: %s\n",
+                    std::fprintf(stderr, "icarus generate: the drafter's experts stay on the device: %s\n",
                                  me.c_str());
                 } else {
                     for (auto& d : slot_mtp) d->share_experts(mtp);
                     size_cache();
-                    std::fprintf(stderr, "xestrata generate: the drafter's routed experts in pinned memory, read in "
+                    std::fprintf(stderr, "icarus generate: the drafter's routed experts in pinned memory, read in "
                                          "place (XESTRATA_MTP_EXPERTS_HOST=0 keeps them on the device): the expert "
                                          "cache %s in place of %s\n", slots_text(slots).c_str(),
                                  slots_text(before).c_str());
@@ -5960,12 +5960,12 @@ int main(int argc, char** argv) {
                 if (L > 0 && k > 0) {
                     const int64_t before = slots;
                     if (!lat_tab.stream(0, 0, nl, k, le)) {
-                        std::fprintf(stderr, "xestrata generate: %s\n", le.c_str());
+                        std::fprintf(stderr, "icarus generate: %s\n", le.c_str());
                         return 1;
                     }
                     min_slots = min_slots_now();   // the prompt path's ring is in its buffers now
                     size_cache();
-                    std::fprintf(stderr, "xestrata generate: latent D/U: %lld layers streamed "
+                    std::fprintf(stderr, "icarus generate: latent D/U: %lld layers streamed "
                                          "(XESTRATA_LATENT_STREAM=0 keeps them on the device): the expert cache %lld "
                                          "slots in place of %lld, %lld needed\n", (long long) k, (long long) slots,
                                  (long long) before, (long long) min_slots);
@@ -5983,11 +5983,11 @@ int main(int argc, char** argv) {
                 const int64_t before = slots;
                 const uint64_t hb = native_dense.hc_q8_device_bytes();
                 if (!native_dense.hc_q8_to_host(wt, he)) {
-                    std::fprintf(stderr, "xestrata generate: %s: they stay on the device\n", he.c_str());
+                    std::fprintf(stderr, "icarus generate: %s: they stay on the device\n", he.c_str());
                 } else {
                     small_card_final = true;
                     size_cache();
-                    std::fprintf(stderr, "xestrata generate: the hyper-connection projections (%llu MiB) in pinned "
+                    std::fprintf(stderr, "icarus generate: the hyper-connection projections (%llu MiB) in pinned "
                                          "memory, read in place (XESTRATA_HC_HOST=0 keeps them on the device): the "
                                          "expert cache %s in place of %s\n", (unsigned long long) (hb >> 20),
                                  slots_text(slots).c_str(), slots_text(before).c_str());
@@ -6000,7 +6000,7 @@ int main(int argc, char** argv) {
                 if (mtp.use_vocab_file("draft_vocab_en.bin")) {
                     small_card_final = true;
                     size_cache();
-                    std::fprintf(stderr, "xestrata generate: the drafter's head on the English subset "
+                    std::fprintf(stderr, "icarus generate: the drafter's head on the English subset "
                                          "(draft_vocab_en.bin; XESTRATA_MTP_VOCAB_EN=0 keeps %s): the expert cache %s in "
                                          "place of %s\n", "draft_vocab.bin", slots_text(slots).c_str(),
                                  slots_text(before).c_str());
@@ -6037,7 +6037,7 @@ int main(int argc, char** argv) {
                     const size_t i = cand[(size_t) j];
                     const uint64_t b = native_dense.block_device_bytes(i);
                     if (!native_dense.block_to_host(wt, i, de)) {
-                        std::fprintf(stderr, "xestrata generate: %s\n", de.c_str());
+                        std::fprintf(stderr, "icarus generate: %s\n", de.c_str());
                         return 1;
                     }
                     moved += b;
@@ -6046,7 +6046,7 @@ int main(int argc, char** argv) {
                 if (moved > 0) {
                     small_card_final = true;
                     size_cache();
-                    std::fprintf(stderr, "xestrata generate: %d layers' projections (%llu MiB, %lld of %lld blocks) in "
+                    std::fprintf(stderr, "icarus generate: %d layers' projections (%llu MiB, %lld of %lld blocks) in "
                                          "pinned memory, read in place (XESTRATA_DENSE_HOST=0 keeps them on the device): "
                                          "the expert cache %s in place of %s\n", layers, (unsigned long long) (moved >> 20),
                                  (long long) k, (long long) nb, slots_text(slots).c_str(), slots_text(before).c_str());
@@ -6072,7 +6072,7 @@ int main(int argc, char** argv) {
                           std::to_string(small_reserve_mib) + " is enough on a small card)"
                     : std::string();
             const char* batch_tip = o.batch > 1 ? "fewer simultaneous requests (--batch / parallel), " : "";
-            std::fprintf(stderr, "xestrata generate: no VRAM is left for the expert cache: it needs at least %lld slots "
+            std::fprintf(stderr, "icarus generate: no VRAM is left for the expert cache: it needs at least %lld slots "
                                  "(%lld MiB), about %lld MiB more than this card has free. To make room: %sa smaller "
                                  "--max-context (the session, mostly its KV cache, takes %lld MiB at %lld tokens), "
                                  "--kv q4_0, the English draft subset (setup --draft-vocab en; the draft head takes "
@@ -6091,7 +6091,7 @@ int main(int argc, char** argv) {
         const int64_t reserve = (((int64_t) o.vram_reserve_mib + prefill_mib) << 20) + pipe_first;
         const int64_t fit = std::max<int64_t>(((int64_t) free_b - reserve) / (int64_t) strata::kernels::cpu::expert_layout().max_blob, 0);
         if (o.expert_cache > fit) {
-            std::fprintf(stderr, "xestrata generate: layer split: --expert-cache %d leaves no room for the prompt path's "
+            std::fprintf(stderr, "icarus generate: layer split: --expert-cache %d leaves no room for the prompt path's "
                                  "buffers (%lld MiB) on CUDA0: %lld slots\n", o.expert_cache, (long long) prefill_mib,
                          (long long) fit);
             o.expert_cache = (int) fit;
@@ -6100,7 +6100,7 @@ int main(int argc, char** argv) {
     // the speculative loop and the serve path read the residency table, which an empty cache does not have: say so now,
     // before a long prompt is read for nothing (an 8 GB card at a 262K context, its KV cache in VRAM: four minutes)
     if (o.spec > 0 && o.expert_cache == 0) {
-        std::fprintf(stderr, "xestrata generate: --spec %d needs an expert cache, and this card has no VRAM left for one "
+        std::fprintf(stderr, "icarus generate: --spec %d needs an expert cache, and this card has no VRAM left for one "
                              "(see above): stopping before the prompt\n", o.spec);
         return 2;
     }
@@ -6131,7 +6131,7 @@ int main(int argc, char** argv) {
             for (int64_t l = 0; l < g.n_layers; ++l)
                 for (int64_t k = 0; k < q; ++k) sized_slots.push_back((int64_t) lay.blob_bytes(l));
             o.expert_cache = (int) sized_slots.size();
-            std::fprintf(stderr, "xestrata generate: per-layer slots use each layer's blob: %d uniform slots "
+            std::fprintf(stderr, "icarus generate: per-layer slots use each layer's blob: %d uniform slots "
                                  "(%.2f GiB) -> %d slots, %lld per layer (%.2f GiB)\n",
                          asked, (double) budget / 1073741824.0, o.expert_cache, (long long) q,
                          (double) ((uint64_t) q * per_layer_bytes) / 1073741824.0);
@@ -6154,7 +6154,7 @@ int main(int argc, char** argv) {
         // upstream #831: the sized-slots loop walks the profile's pairs, so the profile's length is the ceiling; an
         // explicit --expert-cache above it used to be cut with no word.  A warning only (the allocation is the same).
         if (!auto_cache && o.expert_cache > 0 && sized_slots.size() == profile.size() && (size_t) o.expert_cache > profile.size())
-            std::fprintf(stderr, "xestrata generate: WARNING: --expert-cache %d is more than the %zu pairs of the profile %s: "
+            std::fprintf(stderr, "icarus generate: WARNING: --expert-cache %d is more than the %zu pairs of the profile %s: "
                                  "%zu slots (the profile is the ceiling on a native pack; a profile that ranks every "
                                  "(layer, expert) pair lifts it - tools/make_profile.py)\n", o.expert_cache,
                          profile.size(), o.expert_profile.c_str(), profile.size());
@@ -6226,11 +6226,11 @@ int main(int argc, char** argv) {
                     from = std::min<int64_t>(from, (int64_t) fb - (((int64_t) o.vram_reserve_mib << 20) + (64ll << 20)));
                 if (auto_cache && failed < 8 && shrink_to(from)) {
                     ++failed;
-                    std::fprintf(stderr, "xestrata generate: %s; trying a smaller expert cache: %d slots\n", err.c_str(),
+                    std::fprintf(stderr, "icarus generate: %s; trying a smaller expert cache: %d slots\n", err.c_str(),
                                  o.expert_cache);
                     continue;
                 }
-                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                 return 1;
             }
             if (!auto_cache || attempt - failed >= 6) break;
@@ -6244,23 +6244,23 @@ int main(int argc, char** argv) {
             int64_t give = want - (int64_t) free_b + (64ll << 20);
             if (free_b < ((size_t) 16 << 20)) give = std::max<int64_t>(give, xcache.bytes() / 4);
             const int64_t keep_bytes = xcache.bytes() - give;
-            std::fprintf(stderr, "xestrata generate: only %lld MiB free once the slots are written (reserve %d MiB); "
+            std::fprintf(stderr, "icarus generate: only %lld MiB free once the slots are written (reserve %d MiB); "
                                  "shrinking the expert cache\n", (long long) (free_b >> 20), o.vram_reserve_mib);
             xcache.close();
             if (!shrink_to(keep_bytes)) break;
         }
         if (failed > 0 && o.expert_cache > 0)
-            std::fprintf(stderr, "xestrata generate: expert cache: %d slots (%.2f GiB) after %d smaller tries - a bigger "
+            std::fprintf(stderr, "icarus generate: expert cache: %d slots (%.2f GiB) after %d smaller tries - a bigger "
                                  "page file lets it use more of the free VRAM\n",
                          o.expert_cache, (double) xcache.bytes() / 1073741824.0, failed);
     }
     if (o.expert_cache > 0) {
-        std::fprintf(stderr, "xestrata generate: expert cache %lld slots, %.2f GiB of VRAM; policy is\n",
+        std::fprintf(stderr, "icarus generate: expert cache %lld slots, %.2f GiB of VRAM; policy is\n",
                      (long long) xcache.slots(), xcache.gib());
         // STRATA_ROUTE_PRIOR swaps missed experts for ones the router did not pick (verify.cpp, router.cpp): RTX 4070, IQ3_XXS,
         // 15% cached, 2026-10-30: teacher-forced NLL +8.2%, two broken tool names in 23 agent turns
         if (const char* rp = strata::env_get("ROUTE_PRIOR"); rp != nullptr && std::strtod(rp, nullptr) > 0.0)
-            std::fprintf(stderr, "xestrata generate: info: XESTRATA_ROUTE_PRIOR=%s is on: the answers' quality drops (it uses "
+            std::fprintf(stderr, "icarus generate: info: XESTRATA_ROUTE_PRIOR=%s is on: the answers' quality drops (it uses "
                                  "experts the router did not pick; in long agent sessions it can break tool calls); "
                                  "XESTRATA_ROUTE_PRIOR=0 turns it off\n", rp);
         // Residency-biased routing (STRATA_ROUTE_PRIOR) is not turned on here: XeStrata set 1.5 by itself on one GPU whose
@@ -6276,7 +6276,7 @@ int main(int argc, char** argv) {
         // forced on 2,557 tokens (bench/results/2026-09-27-cache-parity): 95-98% same top-1, and perplexity equal
         // (on - off = -0.005 +- 0.005 nats). Neither output is more correct than the other.
         std::fprintf(stderr,
-                     "xestrata generate: the GPU computes the experts in the cache; it rounds differently from the CPU,\n"
+                     "icarus generate: the GPU computes the experts in the cache; it rounds differently from the CPU,\n"
                      "                 so a reply can differ slightly from a run without the cache (same quality:\n"
                      "                 Strata's bench/results/2026-09-27-cache-parity).\n");
         if (o.expert_cache_per_layer) {
@@ -6310,7 +6310,7 @@ int main(int argc, char** argv) {
             const char* v = strata::env_get("FILL_AHEAD");
             fill_ahead = v == nullptr ? 256 : std::max<int64_t>(0, std::strtol(v, nullptr, 10));
             if (fill_ahead > 0 && !src.advise_pairs(profile_order.data(), std::min<int64_t>(fill_ahead, want))) fill_ahead = 0;
-            std::fprintf(stderr, "xestrata generate: the profile fill asks for %lld pairs ahead (XESTRATA_FILL_AHEAD)\n",
+            std::fprintf(stderr, "icarus generate: the profile fill asks for %lld pairs ahead (XESTRATA_FILL_AHEAD)\n",
                          (long long) fill_ahead);
         }
         const auto fill_t0 = std::chrono::steady_clock::now();
@@ -6322,7 +6322,7 @@ int main(int argc, char** argv) {
             const uint8_t* b = blob_to_copy(srcp, profile_order[(size_t) i].first, profile_order[(size_t) i].second, fill_tmp, in_tmp);
             if (b == nullptr || !xcache.fill_slot_blocking(slot, b, err,
                     (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(profile_order[(size_t) i].first, profile_order[(size_t) i].second))) {
-                std::fprintf(stderr, "xestrata generate: the profile fill failed at pair %lld: %s\n",
+                std::fprintf(stderr, "icarus generate: the profile fill failed at pair %lld: %s\n",
                              (long long) i, err.c_str());
                 return 1;
             }
@@ -6336,11 +6336,11 @@ int main(int argc, char** argv) {
         if (prefilled > 0 && !xcache.verify_slot(xcache.slot_of(profile_order[0].first, profile_order[0].second),
                                 blob_to_copy(srcp, profile_order[0].first, profile_order[0].second, fill_tmp, in_tmp), err,
                                 (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(profile_order[0].first, profile_order[0].second))) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         mem_mark("the profile fill");
-        std::fprintf(stderr, "xestrata generate: pre-filled %lld of %lld slots from the profile in %.1f s (%.0f MB/s); "
+        std::fprintf(stderr, "icarus generate: pre-filled %lld of %lld slots from the profile in %.1f s (%.0f MB/s); "
                              "slot 0 verified\n",
                      (long long) prefilled, (long long) want, fill_s,
                      fill_s > 0 ? (double) fill_bytes / 1e6 / fill_s : 0.0);
@@ -6358,7 +6358,7 @@ int main(int argc, char** argv) {
         if (lat_tab.latent) {   // this stage's layers' D/U onto its device, before its cache is sized
             std::string le;
             if (!lat_tab.upload(st.dev, st.lb, st.le, le)) {
-                std::fprintf(stderr, "xestrata generate: layer split, CUDA%d latent D/U: %s\n", st.dev, le.c_str());
+                std::fprintf(stderr, "icarus generate: layer split, CUDA%d latent D/U: %s\n", st.dev, le.c_str());
                 return 1;
             }
         }
@@ -6370,7 +6370,7 @@ int main(int argc, char** argv) {
         // kept for the run: where this GPU is of another runtime, the arena stays out of host USM (the PCIe share's
         // move would leave this GPU's copies pageable; PinnedArena::to_host_usm)
         if (st.dev != 0 && !srcp->register_on(st.dev, err))
-            std::fprintf(stderr, "xestrata generate: layer split, CUDA%d: %s; its copies from the arena are slower\n",
+            std::fprintf(stderr, "icarus generate: layer split, CUDA%d: %s; its copies from the arena are slower\n",
                          st.dev, err.c_str());
         else if (st.dev != 0)
             srcp->hold_registration(st.dev);
@@ -6404,14 +6404,14 @@ int main(int argc, char** argv) {
                                      : st.cache.open((int64_t) sized.size(), g.n_layers, g.n_expert, (int64_t) lay.max_blob, err);
             if (stage_open || attempt >= 3) break;
             const size_t keep = sized.size() * 9 / 10;
-            std::fprintf(stderr, "xestrata generate: layer split, CUDA%d expert cache: %s; trying %zu of %zu slots "
+            std::fprintf(stderr, "icarus generate: layer split, CUDA%d expert cache: %s; trying %zu of %zu slots "
                                  "(try %d of 3)\n", st.dev, err.c_str(), keep, sized.size(), attempt + 1);
             if (keep == 0) break;
             st.cache.close();
             sized.resize(keep);
         }
         if (!stage_open) {
-            std::fprintf(stderr, "xestrata generate: layer split, CUDA%d expert cache: %s\n", st.dev,
+            std::fprintf(stderr, "icarus generate: layer split, CUDA%d expert cache: %s\n", st.dev,
                          sized.empty() ? ("no room (" + std::to_string(room >> 20) + " MiB left after the reserve; on a "
                                           "GPU without memory of its own the RAM the expert arena holds is gone)")
                                              .c_str()
@@ -6425,7 +6425,7 @@ int main(int argc, char** argv) {
             if (slot == strata::core::kNotResident) break;
             const uint8_t* b = blob_to_copy(srcp, pr.first, pr.second, fill_tmp, in_tmp);
             if (b == nullptr || !st.cache.fill_slot_blocking(slot, b, err, (int64_t) lay.blob_bytes(pr.first, pr.second))) {
-                std::fprintf(stderr, "xestrata generate: layer split, CUDA%d profile fill failed at pair %lld: %s\n",
+                std::fprintf(stderr, "icarus generate: layer split, CUDA%d profile fill failed at pair %lld: %s\n",
                              st.dev, (long long) filled, err.c_str());
                 return 1;
             }
@@ -6435,17 +6435,17 @@ int main(int argc, char** argv) {
         if (filled == 0 || !st.cache.verify_slot(st.cache.slot_of(st.profile[0].first, st.profile[0].second),
                                                  blob_to_copy(srcp, st.profile[0].first, st.profile[0].second, fill_tmp, in_tmp), err,
                                                  (int64_t) lay.blob_bytes(st.profile[0].first, st.profile[0].second))) {
-            std::fprintf(stderr, "xestrata generate: layer split, CUDA%d expert cache: %s\n", st.dev,
+            std::fprintf(stderr, "icarus generate: layer split, CUDA%d expert cache: %s\n", st.dev,
                          filled == 0 ? "nothing filled" : err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "xestrata generate: layer split: CUDA%d runs layers %lld-%lld, expert cache %lld slots "
+        std::fprintf(stderr, "icarus generate: layer split: CUDA%d runs layers %lld-%lld, expert cache %lld slots "
                              "(%.2f GiB), %lld of its %zu profiled pairs; slot 0 verified\n",
                      st.dev, (long long) st.lb, (long long) (st.le - 1), (long long) st.cache.slots(), st.cache.gib(),
                      (long long) filled, st.profile.size());
     }
     if (multi_gpu)
-        std::fprintf(stderr, "xestrata generate: layer split: CUDA0 runs layers 0-%lld\n", (long long) (split_at[0] - 1));
+        std::fprintf(stderr, "icarus generate: layer split: CUDA0 runs layers 0-%lld\n", (long long) (split_at[0] - 1));
 
     std::array<strata::core::RemoteExperts, 3> remote_experts;
     const bool multi_remote = o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0;
@@ -6455,7 +6455,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> helper_claimed;
     if (o.expert_cache_remote[0] > 0) {
         if (o.expert_cache <= 0 || profile.empty() || o.no_pool) {
-            std::fprintf(stderr, "xestrata generate: remote experts need --expert-profile, "
+            std::fprintf(stderr, "icarus generate: remote experts need --expert-profile, "
                                  "a CUDA0 expert cache and the expert pool\n");
             return 2;
         }
@@ -6469,7 +6469,7 @@ int main(int argc, char** argv) {
             // the shipped frequency profile names only 8000 of 24576 experts: once it is exhausted the rest of the VRAM
             // fills from the unranked pairs, expert by expert across the layers (remote_ranking)
             ranked = strata::core::remote_ranking(ranked, g.n_layers, g.n_expert);
-            std::fprintf(stderr, "xestrata generate: remote ranking: %zu profiled pairs, "
+            std::fprintf(stderr, "icarus generate: remote ranking: %zu profiled pairs, "
                                  "%zu other pairs to fill CUDA1..3\n", profile.size(), ranked.size() - profile.size());
         }
         std::array<std::vector<std::pair<int32_t, int32_t>>, 3> by_device;
@@ -6478,7 +6478,7 @@ int main(int argc, char** argv) {
             by_device = strata::core::remote_placement(
                 ranked, g.n_layers, g.n_expert, o.expert_cache_remote, o.expert_cache_remote_placement == "layer",
                 [&](int32_t l, int32_t e) { return xcache.slot_of(l, e) >= 0; });
-            std::fprintf(stderr, "xestrata generate: remote ranks %s across %d CUDA devices\n",
+            std::fprintf(stderr, "icarus generate: remote ranks %s across %d CUDA devices\n",
                          o.expert_cache_remote_placement == "layer" ? "grouped by layer" : "striped", devices);
         } else {
             by_device[0] = std::move(ranked);
@@ -6495,10 +6495,10 @@ int main(int argc, char** argv) {
         for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0) {
             if (!remote_experts[(size_t) r].open(remote_dev[r], o.expert_cache_remote[(size_t) r],
                      g.n_layers, g.n_expert, by_device[(size_t) r], xcache, *srcp, claimed, err, remote_fit)) {
-                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                 return 1;
             }
-            std::fprintf(stderr, "xestrata generate: CUDA%d: %lld additional experts, %.2f GiB; "
+            std::fprintf(stderr, "icarus generate: CUDA%d: %lld additional experts, %.2f GiB; "
                                  "results return through pinned host rows\n", remote_dev[r],
                          (long long) remote_experts[(size_t) r].resident(), remote_experts[(size_t) r].gib());
         }
@@ -6510,20 +6510,20 @@ int main(int argc, char** argv) {
         const size_t colon = o.net_experts.rfind(':');
         const long port = colon == std::string::npos ? 0 : std::strtol(o.net_experts.c_str() + colon + 1, nullptr, 10);
         if (colon == std::string::npos || colon == 0 || port <= 0 || port > 65535) {
-            std::fprintf(stderr, "xestrata generate: --net-experts takes HOST:PORT, not '%s'\n", o.net_experts.c_str());
+            std::fprintf(stderr, "icarus generate: --net-experts takes HOST:PORT, not '%s'\n", o.net_experts.c_str());
             return 1;
         }
         if (multi_gpu) {
-            std::fprintf(stderr, "xestrata generate: --net-experts does not go with a layer split\n");
+            std::fprintf(stderr, "icarus generate: --net-experts does not go with a layer split\n");
             return 1;
         }
         std::string nerr;
         if (!net_experts.open(o.net_experts.substr(0, colon), (uint16_t) port, (uint32_t) g.n_embd, (uint32_t) g.n_layers,
                               (uint32_t) g.n_expert, !o.net_experts_fp32, nerr, o.net_experts_insecure)) {
-            std::fprintf(stderr, "xestrata generate: --net-experts %s: %s\n", o.net_experts.c_str(), nerr.c_str());
+            std::fprintf(stderr, "icarus generate: --net-experts %s: %s\n", o.net_experts.c_str(), nerr.c_str());
             return 1;
         }
-        if (net_experts.online()) std::fprintf(stderr, "xestrata generate: network worker %s connected (%u threads), rows as %s; its experts are "
+        if (net_experts.online()) std::fprintf(stderr, "icarus generate: network worker %s connected (%u threads), rows as %s; its experts are "
                              "named once this machine's tiers are filled\n",
                      o.net_experts.c_str(), net_experts.client().info().threads, o.net_experts_fp32 ? "FP32" : "FP16");
     }
@@ -6584,7 +6584,7 @@ int main(int argc, char** argv) {
         gpu_holds_all = gpu_held_now == g.n_layers * g.n_expert;
         if (gpu_holds_all && io_pf_by_default) {
             src.set_io_prefetch(false, 0);
-            std::fprintf(stderr, "xestrata generate: every expert is in the GPU caches (%lld of %lld): the file tier's "
+            std::fprintf(stderr, "icarus generate: every expert is in the GPU caches (%lld of %lld): the file tier's "
                                  "Linux defaults (io prefetch, the decode gate) are off; the decode reads nothing from "
                                  "it (XESTRATA_IO_PREFETCH=1 keeps them, XESTRATA_FILE_TIER_IDLE=0 this policy)\n",
                          (long long) gpu_held_now, (long long) g.n_layers * g.n_expert);
@@ -6610,7 +6610,7 @@ int main(int argc, char** argv) {
         const char* kv = strata::env_get("LOOKAHEAD_K");
         if (ok && lookahead.start(std::move(routers), g.n_embd, g.n_expert, kv ? (int) std::strtol(kv, nullptr, 10) : 10, &src, err)) {
             if (gpu_holds_all && !la_asked) {
-                std::fprintf(stderr, "xestrata generate: routing-aware prefetch off (every expert is in the GPU caches; "
+                std::fprintf(stderr, "icarus generate: routing-aware prefetch off (every expert is in the GPU caches; "
                                      "XESTRATA_LOOKAHEAD=1 runs it)\n");
             } else {
                 drive.d.lookahead = &lookahead;
@@ -6619,11 +6619,11 @@ int main(int argc, char** argv) {
                     lookahead.set_depth((int) std::strtol(dv, nullptr, 10));
                 else if (src.io_prefetch())
                     lookahead.set_depth(2);
-                std::fprintf(stderr, "xestrata generate: routing-aware prefetch of the file tier on (the next layer's "
+                std::fprintf(stderr, "icarus generate: routing-aware prefetch of the file tier on (the next layer's "
                                      "router)\n");
             }
         } else {
-            std::fprintf(stderr, "xestrata generate: routing-aware prefetch off (%s)\n",
+            std::fprintf(stderr, "icarus generate: routing-aware prefetch off (%s)\n",
                          ok ? err.c_str() : "the routers are not BF16 in the arena");
             err.clear();
         }
@@ -6648,7 +6648,7 @@ int main(int argc, char** argv) {
             // every chunk, and the reason enabling the cache changed the tokens.
             !strata::gpu::alloc_device((void**) &d_hit_q8_scale, (size_t) (g.n_embd / 32) * sizeof(float)) ||
             !strata::gpu::alloc_device((void**) &d_hit_out, (size_t) K * g.n_embd * 4)) {
-            std::fprintf(stderr, "xestrata generate: the R4 hit path could not allocate its device buffers\n");
+            std::fprintf(stderr, "icarus generate: the R4 hit path could not allocate its device buffers\n");
             return 1;
         }
         drive.d.cache = &xcache;
@@ -6668,14 +6668,14 @@ int main(int argc, char** argv) {
         drive.d.h_slot.resize((size_t) K);
         strata::gpu::Event* hit_done = nullptr;
         if (!strata::gpu::event_create(&hit_done)) {
-            std::fprintf(stderr, "xestrata generate: the hit path could not create its probe event\n");
+            std::fprintf(stderr, "icarus generate: the hit path could not create its probe event\n");
             return 1;
         }
         drive.d.hit_done = (void*) hit_done;
         drive.d.hit_poke = !o.no_hit_poke;
         drive.d.h_dst.resize((size_t) K);
         mem_mark("the R4 hit path");
-        std::fprintf(stderr, "xestrata generate: R4 hit path ON - resident experts are computed on the GPU\n");
+        std::fprintf(stderr, "icarus generate: R4 hit path ON - resident experts are computed on the GPU\n");
     }
     // ---- P0.S8: the routing trace.  Only meaningful with the pool running, because the ids arrive through
     // the doorbell that the pool consumes - so `--no-pool` is refused rather than silently producing an empty
@@ -6685,13 +6685,13 @@ int main(int argc, char** argv) {
     // "every stage is free".  Refusing is the fix.
     if (o.stage_timing) {
         if (!o.no_capture) {
-            std::fprintf(stderr, "xestrata generate: --stage-timing records CUDA events inside the layer path, "
+            std::fprintf(stderr, "icarus generate: --stage-timing records CUDA events inside the layer path, "
                                  "and an event record inside a stream capture is silently dropped. Pass "
                                  "--no-capture as well.\n");
             return 2;
         }
         if (!strata::core::stage_timing_enable()) {
-            std::fprintf(stderr, "xestrata generate: stage_timing_enable failed\n");
+            std::fprintf(stderr, "icarus generate: stage_timing_enable failed\n");
             return 1;
         }
         strata::core::stage_timing_name(0, "gr_read (attn)");
@@ -6716,13 +6716,13 @@ int main(int argc, char** argv) {
     std::FILE* routing = nullptr;
     if (!o.dump_routing.empty()) {
         if (o.no_pool) {
-            std::fprintf(stderr, "xestrata generate: --dump-routing needs the expert pool; the routed ids reach "
+            std::fprintf(stderr, "icarus generate: --dump-routing needs the expert pool; the routed ids reach "
                                  "the host through the doorbell the pool reads. Drop --no-pool.\n");
             return 2;
         }
         routing = std::fopen(o.dump_routing.c_str(), "wb");
         if (routing == nullptr) {
-            std::fprintf(stderr, "xestrata generate: cannot write %s\n", o.dump_routing.c_str());
+            std::fprintf(stderr, "icarus generate: cannot write %s\n", o.dump_routing.c_str());
             return 1;
         }
         drive.routing = routing;
@@ -6733,11 +6733,11 @@ int main(int argc, char** argv) {
     strata::core::HitFn hit_fn =
         (o.no_pool || o.expert_cache <= 0) ? nullptr : &strata::core::expert_hit_run;
     void* pool_user = o.no_pool ? nullptr : (void*) &drive;
-    std::fprintf(stderr, "xestrata generate: %d expert-pool workers%s%s\n", pool.workers(),
+    std::fprintf(stderr, "icarus generate: %d expert-pool workers%s%s\n", pool.workers(),
                  pool.host_works() ? " + the host thread" : "",
                  o.no_pool ? " (UNUSED: --no-pool)" : "");
     if (const std::string where = pool.placement_line(); !where.empty())
-        std::fprintf(stderr, "xestrata generate: %s\n", where.c_str());
+        std::fprintf(stderr, "icarus generate: %s\n", where.c_str());
     {   // --aux-cpus: the plan, now the workers' CPUs are known (the host takes the first physical core, as
         // SessionLoopScratch pins it); the threads that exist already (the GPU runtime's) move now when it is on, the
         // ones created later pin themselves (strata/platform/aux_cpus.hpp)
@@ -6765,7 +6765,7 @@ int main(int argc, char** argv) {
     strata::core::SessionGraphs gr;
     if (!o.no_capture && !native_pack) {   // plan v0.3 P6: a native pack runs verify windows only
         if (!strata::core::session_capture(wt, g, ss, d_parts, gr, err, /*split=*/o.gpu_stages)) {
-            std::fprintf(stderr, "xestrata generate: session_capture: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: session_capture: %s\n", err.c_str());
             return 1;
         }
     }
@@ -6781,7 +6781,7 @@ int main(int argc, char** argv) {
     // Refusing is the fix.  `--no-pool` is the explicit way to say "I want the GPU-only floor".
     if (o.no_capture && !o.no_pool) {
         std::fprintf(stderr,
-                     "xestrata generate: --no-capture runs `session_token`, which has NO CPU expert pool hook, so "
+                     "icarus generate: --no-capture runs `session_token`, which has NO CPU expert pool hook, so "
                      "the routed experts would silently contribute nothing. Pass --no-pool as well if the "
                      "GPU-only floor is what you want.\n");
         return 2;
@@ -6791,13 +6791,13 @@ int main(int argc, char** argv) {
     // than as a mistake.  `--no-capture` without `--no-pool` is already refused above, so this catches the pair.
     if (o.no_capture && !o.dump_layers.empty()) {
         std::fprintf(stderr,
-                     "xestrata generate: --dump-layers is written by `session_loop`; `--no-capture` runs "
+                     "icarus generate: --dump-layers is written by `session_loop`; `--no-capture` runs "
                      "`session_token` instead, which never fills the staging buffer. Drop one of the two.\n");
         return 2;
     }
     if (o.no_capture && !o.dump_halves.empty()) {
         std::fprintf(stderr,
-                     "xestrata generate: --dump-halves is CAPTURED into the layer graphs, so it needs the "
+                     "icarus generate: --dump-halves is CAPTURED into the layer graphs, so it needs the "
                      "captured path; `--no-capture` never records it. Drop one of the two.\n");
         return 2;
     }
@@ -6808,13 +6808,13 @@ int main(int argc, char** argv) {
         try {
             if (ts != nullptr) strata::core::Verifier::tune_device(g, ts);
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "xestrata generate: verify window tuning: %s\n", e.what());
+            std::fprintf(stderr, "icarus generate: verify window tuning: %s\n", e.what());
             strata::gpu::stream_destroy(ts);
             return 1;
         }
         if (ts != nullptr) strata::gpu::stream_destroy(ts);
     }
-    std::fprintf(stderr, "xestrata generate: session is up (engine %s)\n", STRATA_VERSION);
+    std::fprintf(stderr, "icarus generate: session is up (engine %s)\n", STRATA_VERSION);
     auto run_head = [&](void* stream) -> bool {
         if (!native_head.loaded())
             return strata::core::lm_head(wt, g, ss.block, d_logits, stream, err);
@@ -6823,7 +6823,7 @@ int main(int argc, char** argv) {
     };
     float* d_emb = nullptr;
     if (!strata::gpu::alloc_device(&d_emb, (size_t) g.n_embd * 4)) {
-        std::fprintf(stderr, "xestrata generate: the embedding buffer failed\n");
+        std::fprintf(stderr, "icarus generate: the embedding buffer failed\n");
         return 1;
     }
     // **`sample_tokens` TAKES DEVICE POINTERS.**  It is a kernel launch; `logits` and `out` are both read and
@@ -6832,7 +6832,7 @@ int main(int argc, char** argv) {
     // illegal access on a weight plane.  Nothing in the parameter names said device.
     int* d_next = nullptr;
     if (!strata::gpu::alloc_device(&d_next, sizeof(int))) {
-        std::fprintf(stderr, "xestrata generate: the sampler output buffer failed\n");
+        std::fprintf(stderr, "icarus generate: the sampler output buffer failed\n");
         return 1;
     }
 
@@ -6843,7 +6843,7 @@ int main(int argc, char** argv) {
     void* token_stream = o.stream_token ? main_cs : nullptr;
     auto put_input = [&](int64_t tok, int64_t pos) -> bool {
         if (!strata::core::embed_rows(wt, g, nullptr, tok, 1, d_emb, token_stream, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return false;
         }
         if (pos == 0) {
@@ -6851,7 +6851,7 @@ int main(int argc, char** argv) {
         } else {
             for (int64_t c = 0; c < g.hc; ++c)
                 if (!strata::gpu::copy_async(ss.R + (size_t) c * g.n_embd, d_emb, (size_t) g.n_embd * 4, token_stream)) {
-                    std::fprintf(stderr, "xestrata generate: the residual broadcast failed\n");
+                    std::fprintf(stderr, "icarus generate: the residual broadcast failed\n");
                     return false;
                 }
         }
@@ -6869,9 +6869,9 @@ int main(int argc, char** argv) {
     // per request instead
     if (!o.serve) {
         if (sp.greedy || sp.temperature <= 0.0f)
-            std::fprintf(stderr, "xestrata generate: sampling greedy\n");
+            std::fprintf(stderr, "icarus generate: sampling greedy\n");
         else
-            std::fprintf(stderr, "xestrata generate: sampling temperature=%g top_k=%d top_p=%g seed=%llu\n",
+            std::fprintf(stderr, "icarus generate: sampling temperature=%g top_k=%d top_p=%g seed=%llu\n",
                          (double) sp.temperature, sp.top_k > 0 && sp.top_k < 64 ? sp.top_k : 64, (double) sp.top_p,
                          (unsigned long long) sp.seed);
     }
@@ -6883,12 +6883,12 @@ int main(int argc, char** argv) {
     const int64_t dump_positions = (int64_t) o.tokens.size() - 1 - dump_first + o.max_new;
     if (!o.dump_logits.empty()) {
         if (dump_positions > INT32_MAX || n_vocab > INT32_MAX) {
-            std::fprintf(stderr, "xestrata generate: logits dump dimensions exceed int32\n");
+            std::fprintf(stderr, "icarus generate: logits dump dimensions exceed int32\n");
             return 2;
         }
         dump = std::fopen(o.dump_logits.c_str(), "wb");
         if (dump == nullptr) {
-            std::fprintf(stderr, "xestrata generate: cannot write %s\n", o.dump_logits.c_str());
+            std::fprintf(stderr, "icarus generate: cannot write %s\n", o.dump_logits.c_str());
             return 1;
         }
         // **THE COUNT IS `n_prompt - 1 + max_new`, NOT `n_prompt + max_new`.**  The loop writes one row per
@@ -6901,7 +6901,7 @@ int main(int argc, char** argv) {
         const int32_t n_rows = (int32_t) strata::program::logits_selection::row_count(dump_positions, o.logits_stride);
         const int32_t hdr[2] = {(int32_t) n_vocab, n_rows};
         if (std::fwrite(hdr, sizeof hdr, 1, dump) != 1) {
-            std::fprintf(stderr, "xestrata generate: cannot write logits header\n");
+            std::fprintf(stderr, "icarus generate: cannot write logits header\n");
             std::fclose(dump);
             return 1;
         }
@@ -6919,11 +6919,11 @@ int main(int argc, char** argv) {
         layer_dump_file.reset(std::fopen(o.dump_layers.c_str(), "wb"));
         layer_dump = layer_dump_file.get();
         if (layer_dump == nullptr) {
-            std::fprintf(stderr, "xestrata generate: cannot write %s\n", o.dump_layers.c_str());
+            std::fprintf(stderr, "icarus generate: cannot write %s\n", o.dump_layers.c_str());
             return 1;
         }
         if (!strata::gpu::alloc_host((void**) &layer_stage, layer_floats * sizeof(float))) {
-            std::fprintf(stderr, "xestrata generate: cannot pin the layer-dump staging buffer\n");
+            std::fprintf(stderr, "icarus generate: cannot pin the layer-dump staging buffer\n");
             return 1;
         }
     }
@@ -6962,14 +6962,14 @@ int main(int argc, char** argv) {
         strata::core::doorbell_reset(db);
         double mix = 0, ffn = 0, post = 0;
         if (!strata::core::session_replay_stages(g, 0, 0, ss, gr, main_cs, mix, ffn, post, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         const int reps = 20;
         double t_mix = 0, t_ffn = 0, t_post = 0;
         for (int r = 0; r < reps; ++r) {
             if (!strata::core::session_replay_stages(g, 0, 0, ss, gr, main_cs, mix, ffn, post, err)) {
-                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                 return 1;
             }
             t_mix += mix;
@@ -7000,7 +7000,7 @@ int main(int argc, char** argv) {
             double f2 = 0, p2 = 0;
             for (int r = 0; r < reps; ++r) {
                 if (!strata::core::session_replay_stages_per_layer(g, 0, 0, ss, gr, main_cs, per, f2, p2, err)) {
-                    std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                    std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                     return 1;
                 }
                 for (int64_t l = 0; l < g.n_layers; ++l) acc[(size_t) l] += per[(size_t) l];
@@ -7032,7 +7032,7 @@ int main(int argc, char** argv) {
             std::vector<double> acc5(5, 0.0), per, s5;
             for (int r = 0; r < reps; ++r) {
                 if (!strata::core::session_replay_stage_prefixes(g, 0, 0, ss, gr, main_cs, s5, per, err)) {
-                    std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                    std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                     return 1;
                 }
                 for (int k = 0; k < 5; ++k) acc5[(size_t) k] += s5[(size_t) k];
@@ -7073,7 +7073,7 @@ int main(int argc, char** argv) {
                     double acc = 0, one = 0;
                     for (int r = 0; r < reps; ++r) {
                         if (!strata::core::session_replay_stage_sweep(g, 0, 0, ss, gr, main_cs, k, one, err)) {
-                            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                             return 1;
                         }
                         acc += one;
@@ -7105,23 +7105,23 @@ int main(int argc, char** argv) {
         strata::core::doorbell_reset(db);
         // one warm pass so the first launch does not pay for page mapping
         if (!strata::core::session_replay(g, 0, 0, ss, gr, main_cs, err)) {
-            std::fprintf(stderr, "xestrata generate: session_replay warm: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: session_replay warm: %s\n", err.c_str());
             return 1;
         }
         if (!strata::gpu::device_sync()) {
-            std::fprintf(stderr, "xestrata generate: session_replay warm faulted\n");
+            std::fprintf(stderr, "icarus generate: session_replay warm faulted\n");
             return 1;
         }
         const int reps = 20;
         const Clock::time_point t0 = Clock::now();
         for (int r = 0; r < reps; ++r) {
             if (!strata::core::session_replay(g, 0, 0, ss, gr, main_cs, err)) {
-                std::fprintf(stderr, "xestrata generate: session_replay: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: session_replay: %s\n", err.c_str());
                 return 1;
             }
         }
         if (!strata::gpu::device_sync()) {
-            std::fprintf(stderr, "xestrata generate: session_replay faulted: %s\n", strata::gpu::last_error());
+            std::fprintf(stderr, "icarus generate: session_replay faulted: %s\n", strata::gpu::last_error());
             return 1;
         }
         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count() / (double) reps;
@@ -7148,22 +7148,22 @@ int main(int argc, char** argv) {
         for (int r = -1; r < reps; ++r) {          // r == -1 is the warm pass, not counted
             const Clock::time_point t0 = Clock::now();
             if (!strata::core::session_replay_full(g, 0, 0, ss, gr, main_cs, err)) {
-                std::fprintf(stderr, "xestrata generate: session_replay_full: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: session_replay_full: %s\n", err.c_str());
                 return 1;
             }
             // The sync is INSIDE the interval on purpose: it is the wait for the GPU, so t1 - t0 is GPU time.
             if (!strata::gpu::stream_sync(main_cs)) {
-                std::fprintf(stderr, "xestrata generate: gpu-only-full layers faulted: %s\n",
+                std::fprintf(stderr, "icarus generate: gpu-only-full layers faulted: %s\n",
                              strata::gpu::last_error());
                 return 1;
             }
             const Clock::time_point t1 = Clock::now();
             if (!run_head(main_cs)) {
-                std::fprintf(stderr, "xestrata generate: gpu-only-full lm_head: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: gpu-only-full lm_head: %s\n", err.c_str());
                 return 1;
             }
             if (!strata::gpu::stream_sync(main_cs)) {
-                std::fprintf(stderr, "xestrata generate: gpu-only-full head faulted: %s\n",
+                std::fprintf(stderr, "icarus generate: gpu-only-full head faulted: %s\n",
                              strata::gpu::last_error());
                 return 1;
             }
@@ -7198,7 +7198,7 @@ int main(int argc, char** argv) {
     // passing a default-constructed one is an error rather than a fallback.  (It was, and the guard caught it -
     // which is the point of the guard.)  One allocation at setup either way.
     if (!loop_scratch.init((size_t) K * g.n_embd * 4, err)) {
-        std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+        std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
         return 1;
     }
     // Plan v0.3 P3: the whole token as ONE graph whenever nothing needs a host step between the ring and post[l]
@@ -7241,7 +7241,7 @@ int main(int argc, char** argv) {
         // tests: the cache keeps this many slots (its size: the K/V grows into new VRAM only)
         if (const char* v = strata::env_get("KV_GROW_FLOOR"); v != nullptr && std::strtoll(v, nullptr, 10) > 0)
             kvg.floor = std::strtoll(v, nullptr, 10);
-        std::fprintf(stderr, "xestrata generate: elastic K/V: %lld of %lld cells in VRAM (%.2f of %.2f GiB); the expert "
+        std::fprintf(stderr, "icarus generate: elastic K/V: %lld of %lld cells in VRAM (%.2f of %.2f GiB); the expert "
                              "cache (%lld slots) gives the K/V room below slot %lld as the context grows; a parked "
                              "conversation's cells %s\n",
                      (long long) kvg.cells, (long long) o.max_context,
@@ -7317,7 +7317,7 @@ int main(int argc, char** argv) {
         }
         // the moves still read the slots given up, and a chunk unmapped under a copy would fault it
         if (gave > 0 && !strata::gpu::device_sync()) {
-            std::fprintf(stderr, "xestrata: moving experts for the K/V failed: %s\n", strata::gpu::last_error());
+            std::fprintf(stderr, "icarus: moving experts for the K/V failed: %s\n", strata::gpu::last_error());
             return false;
         }
         {
@@ -7328,7 +7328,7 @@ int main(int argc, char** argv) {
                     if (const strata::core::VmmChunk h = r.unmap(c)) kvg.spare.push_back(h);
         }
         if (gave > 0 && !strata::gpu::copy(d_res, host_res.data(), host_res.size() * sizeof(int32_t))) {
-            std::fprintf(stderr, "xestrata: the residency table upload failed: %s\n", strata::gpu::last_error());
+            std::fprintf(stderr, "icarus: the residency table upload failed: %s\n", strata::gpu::last_error());
             return false;
         }
         int64_t fresh = 0;
@@ -7345,14 +7345,14 @@ int main(int argc, char** argv) {
         kvg.fresh += fresh;
         kvg.cells = strata::core::qsa_kv_elastic_cells();
         ++kvg.grows;
-        std::fprintf(stderr, "xestrata: K/V grown to %lld cells (%.2f GiB); the expert cache gave %lld slots for it, "
+        std::fprintf(stderr, "icarus: K/V grown to %lld cells (%.2f GiB); the expert cache gave %lld slots for it, "
                              "%lld hotter experts moved to colder ones' slots (%lld of %lld slots hold experts)%s\n",
                      (long long) kvg.cells, (double) strata::core::qsa_kv_elastic_mapped_bytes() / 1073741824.0,
                      (long long) gave, (long long) moved, (long long) kvg.lo + (long long) (xcache.slots() - kvg.top),
                      (long long) xcache.slots(),
                      fresh > 0 ? " - and new VRAM, the cache being at its floor" : "");
         if (!ok)
-            std::fprintf(stderr, "xestrata: the K/V could not grow to %lld cells (%s)\n", (long long) target,
+            std::fprintf(stderr, "icarus: the K/V could not grow to %lld cells (%s)\n", (long long) target,
                          strata::gpu::last_error());
         return ok;
     };
@@ -7381,7 +7381,7 @@ int main(int argc, char** argv) {
                     kvg.spare.pop_back();
                     return h;
                 }))
-                std::fprintf(stderr, "xestrata: the expert cache could not take its VRAM back from the K/V\n");
+                std::fprintf(stderr, "icarus: the expert cache could not take its VRAM back from the K/V\n");
         }
         const int64_t lo0 = kvg.lo;
         while (kvg.lo < kvg.top) {   // a slot whose chunks are all mapped again holds an expert again
@@ -7412,7 +7412,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!strata::gpu::device_sync()) {
-            std::fprintf(stderr, "xestrata: refilling the expert cache failed: %s\n", strata::gpu::last_error());
+            std::fprintf(stderr, "icarus: refilling the expert cache failed: %s\n", strata::gpu::last_error());
             return false;
         }
         for (const auto& [i, s] : filled) host_res[i] = s;
@@ -7421,7 +7421,7 @@ int main(int argc, char** argv) {
         for (const strata::core::VmmChunk h : kvg.spare) strata::core::vmm_chunk_free(h);   // new ones, if any
         kvg.spare.clear();
         ++kvg.trims;
-        std::fprintf(stderr, "xestrata: K/V trimmed to %lld cells; %lld slots back to the expert cache, refilled from "
+        std::fprintf(stderr, "icarus: K/V trimmed to %lld cells; %lld slots back to the expert cache, refilled from "
                              "the profile\n", (long long) kvg.cells, (long long) (kvg.lo - lo0));
         return true;
     };
@@ -7440,7 +7440,7 @@ int main(int argc, char** argv) {
         if (!strata::gpu::alloc_device((void**) &d_res, host_res.size() * sizeof(int32_t)) ||
             !strata::gpu::alloc_device((void**) &d_hit_count, sizeof(int32_t)) ||
             !strata::gpu::copy(d_res, host_res.data(), host_res.size() * sizeof(int32_t))) {
-            std::fprintf(stderr, "xestrata generate: the device residency table could not be staged\n");
+            std::fprintf(stderr, "icarus generate: the device residency table could not be staged\n");
             return 1;
         }
         thits.d_res = d_res;
@@ -7457,7 +7457,7 @@ int main(int argc, char** argv) {
                     if (host_res[i] != strata::core::kNotResident)
                         released += srcp->release((int64_t) i / g.n_expert, (int64_t) i % g.n_expert);
             if (released > 0)
-                std::fprintf(stderr, "xestrata generate: expert arena: %.2f GiB of VRAM-held experts handed back to the OS\n",
+                std::fprintf(stderr, "icarus generate: expert arena: %.2f GiB of VRAM-held experts handed back to the OS\n",
                              (double) released / (1024.0 * 1024.0 * 1024.0));
             for (size_t i = 0; i < host_res.size(); ++i)
                 if (host_res[i] == strata::core::kNotResident)
@@ -7467,7 +7467,7 @@ int main(int argc, char** argv) {
             const strata::core::OnDevice on(st->dev);
             if (!strata::gpu::alloc_device((void**) &st->d_res, host_res.size() * sizeof(int32_t)) ||
                 !strata::gpu::copy(st->d_res, host_res.data(), host_res.size() * sizeof(int32_t))) {
-                std::fprintf(stderr, "xestrata generate: layer split: CUDA%d residency table failed\n", st->dev);
+                std::fprintf(stderr, "icarus generate: layer split: CUDA%d residency table failed\n", st->dev);
                 return 1;
             }
         }
@@ -7481,17 +7481,17 @@ int main(int argc, char** argv) {
         thits.scratch = drive.d.hit_scratch;
         thits.hit_out = drive.d.hit_out;
         drive.d.host_res = host_res.data();
-        std::fprintf(stderr, "xestrata generate: token graph hit path: %lld resident experts, decided on the device\n",
+        std::fprintf(stderr, "icarus generate: token graph hit path: %lld resident experts, decided on the device\n",
                      (long long) resident);
     }
     if (!o.no_capture && !o.no_token_graph && layer_dump == nullptr && half_dump == nullptr &&
         (hit_fn == nullptr || thits.on()) && !native_pack) {
         if (!strata::core::session_capture_token(wt, g, ss, d_parts, loop_scratch.y_miss, loop_scratch.parts_bytes,
                                                  tgraph, err, thits.on() ? &thits : nullptr)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
-        std::fprintf(stderr, "xestrata generate: token graph captured (48 layers, one launch per token)\n");
+        std::fprintf(stderr, "icarus generate: token graph captured (48 layers, one launch per token)\n");
     }
 
     // ================================ WHERE THE HOST TERM GOES, PER TOKEN ================================
@@ -7638,7 +7638,7 @@ int main(int argc, char** argv) {
                 if (src.complement_ready()) pin = pin > src.resident_bytes() ? pin - src.resident_bytes() : 0;
             }
             if (hm.available >= pin + extra + (6ull << 30)) return true;
-            std::fprintf(stderr, "xestrata generate: prompt chunks of %lld tokens not taken: they would hold %llu MiB more "
+            std::fprintf(stderr, "icarus generate: prompt chunks of %lld tokens not taken: they would hold %llu MiB more "
                                  "in RAM during a prompt, and %llu MiB is available for %llu MiB of resident experts plus "
                                  "that (#2090; XESTRATA_BIG_CHUNK=1 takes them anyway)\n", (long long) c,
                          (unsigned long long) (extra >> 20), (unsigned long long) (hm.available >> 20),
@@ -7672,7 +7672,7 @@ int main(int argc, char** argv) {
     // adapt_tick); STRATA_PIPELINE_ADAPT_ASYNC=0 keeps the blocking tier beside it instead (upstream 13eee452).
     auto adapt_async_off = [&](const char* why) {
         if (o.adapt_async > 0)
-            std::fprintf(stderr, "xestrata generate: --adapt-async 1 is off (%s): the blocking adaptive tier\n", why);
+            std::fprintf(stderr, "icarus generate: --adapt-async 1 is off (%s): the blocking adaptive tier\n", why);
         o.adapt_async = 0;
     };
     if (o.adapt_async) {
@@ -7698,7 +7698,7 @@ int main(int argc, char** argv) {
     if (o.serve && o.batch > 0 && o.batch_groups > 1 && multi_gpu) {
         const int every = strata::program::batch_groups::pipe_adapt_every(strata::env_get("PIPE_ADAPT_EVERY"));
         if (every > 0)
-            std::fprintf(stderr, "xestrata batch: XESTRATA_PIPE_ADAPT_EVERY=%d: the pipelined groups run an adaptive-tier round "
+            std::fprintf(stderr, "icarus batch: XESTRATA_PIPE_ADAPT_EVERY=%d: the pipelined groups run an adaptive-tier round "
                                  "every %d group windows (the pipeline empties for it)%s\n", every, every,
                          o.adapt_every <= 0 || o.adapt_swaps <= 0 ? " - but the adaptive tier is off" : "");
     }
@@ -7770,19 +7770,19 @@ int main(int argc, char** argv) {
             copy_headroom = net_experts.copy_headroom(outside, mem ? mem->available : 0,
                                                       budget == strata::core::FileExpertSource::kResidentWhatFits ? 0 : budget,
                                                       copy_headroom, why);
-            std::fprintf(stderr, "xestrata generate: the RAM copy beside the network worker: %s\n", why.c_str());
+            std::fprintf(stderr, "icarus generate: the RAM copy beside the network worker: %s\n", why.c_str());
         }
         if (!src.pin_cache_complement(xcache, err, pin, other_gpus, lend_from,
                                       strata::core::detail::ram_headroom(copy_headroom), budget,
                                       stages.empty() ? &profile : &profile_all)) {
             // upstream #403 / #467: a RAM copy that cannot be made is not a reason to stop - the experts it would have
             // held are read from the files like the ones outside it (pin_cache_complement leaves nothing half-built)
-            std::fprintf(stderr, "xestrata generate: WARNING: the resident RAM mode does not fit (%s); the experts the "
+            std::fprintf(stderr, "icarus generate: WARNING: the resident RAM mode does not fit (%s); the experts the "
                                  "GPU does not hold are read from the model files through the OS file cache "
                                  "(--mmap-experts), which is slower when the RAM cannot keep them\n", err.c_str());
         } else {
             if (o.adapt_every > 0 && o.adapt_swaps > 0 && !src.reserve_exchanges(o.adapt_swaps, err)) {
-                std::fprintf(stderr, "xestrata generate: CPU expert residency: %s\n", err.c_str()); return 1;
+                std::fprintf(stderr, "icarus generate: CPU expert residency: %s\n", err.c_str()); return 1;
             }
             // --adapt-async: twice the exchange buffers of a round (a_cap below) - the second half bounces the copies in
             // whose source is not page-locked (an asynchronous copy instead of the driver's staged, synchronous one);
@@ -7797,13 +7797,13 @@ int main(int argc, char** argv) {
             // Said, never capped: --prefill is the user's, and with the RAM for them it is the faster one (+21-35%).
             if (lend_from >= 0 && o.prefill_chunk > 8192 && xcache.slots() > lend_from &&
                 src.resident_lent_slots() < xcache.slots() - lend_from)
-                std::fprintf(stderr, "xestrata generate: WARNING: a prompt chunk of %lld tokens lends %lld cache slots to the "
+                std::fprintf(stderr, "icarus generate: WARNING: a prompt chunk of %lld tokens lends %lld cache slots to the "
                                      "prompt path, but only %lld of their experts fit in RAM: the others are read from the "
                                      "SSD on every chunk, and prompts can read ~3x slower than with --prefill auto (#669). "
                                      "A smaller --prefill, or auto, keeps them all in RAM\n",
                              (long long) o.prefill_chunk, (long long) (xcache.slots() - lend_from),
                              (long long) src.resident_lent_slots());
-            std::fprintf(stderr, "xestrata generate: resident CPU experts: %.2f GiB, %lld experts\n",
+            std::fprintf(stderr, "icarus generate: resident CPU experts: %.2f GiB, %lld experts\n",
                          (double) src.resident_bytes() / 1073741824.0, (long long) src.resident_count());
             mem_mark("the resident experts");
         }
@@ -7832,7 +7832,7 @@ int main(int argc, char** argv) {
                                             f[(size_t) (l * g.n_expert + e)] = net_experts.holds(l, (int32_t) e) ? 1 : 0;
                                     src.set_elsewhere(f);
                                 })) {
-            std::fprintf(stderr, "xestrata generate: --net-experts %s: %s\n", o.net_experts.c_str(), err.c_str());
+            std::fprintf(stderr, "icarus generate: --net-experts %s: %s\n", o.net_experts.c_str(), err.c_str());
             return 1;
         }
         std::vector<uint8_t> elsewhere((size_t) (g.n_layers * g.n_expert), 0);
@@ -7841,7 +7841,7 @@ int main(int argc, char** argv) {
                 elsewhere[(size_t) (l * g.n_expert + e)] = net_experts.holds(l, (int32_t) e) ? 1 : 0;
         if (!all_in_ram) src.set_elsewhere(elsewhere);
         const auto& hm = net_experts.client().held_memory();
-        if (net_experts.online()) std::fprintf(stderr, "xestrata generate: the network worker holds %lld of the experts this machine would read "
+        if (net_experts.online()) std::fprintf(stderr, "icarus generate: the network worker holds %lld of the experts this machine would read "
                              "from its files (loaded in %.1f s): %.2f GiB in its RAM and %.2f GiB in its VRAM, "
                              "%.2f GiB of RAM and %.2f GiB of VRAM left free there\n", (long long) held,
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
@@ -7865,7 +7865,7 @@ int main(int argc, char** argv) {
                               !net_experts.holds(l, (int32_t) e);
     if (!o.spec_window_given && o.spec_window == "auto" && from_files > 0) {
         o.spec_window = "min-p";
-        std::fprintf(stderr, "xestrata generate: the verify window takes the min-p rule (%lld experts are read from the "
+        std::fprintf(stderr, "icarus generate: the verify window takes the min-p rule (%lld experts are read from the "
                              "files; --spec-window auto keeps the measured costs)\n", (long long) from_files);
     }
     // (the arena mode has no RAM copy to exchange with: its experts are always in RAM, the tier only copies them in)
@@ -7877,7 +7877,7 @@ int main(int argc, char** argv) {
     if (o.serve) {
         if (o.spec < 2 || o.prefill_chunk <= 0 ||
             (graph_hits && (thits.d_res == nullptr || host_res.empty()))) {
-            std::fprintf(stderr, "xestrata serve: needs --spec T and --prefill CHUNK (and a fillable "
+            std::fprintf(stderr, "icarus serve: needs --spec T and --prefill CHUNK (and a fillable "
                                  "--expert-cache; the graphed hit path additionally needs --expert-profile P)\n");
             return 2;
         }
@@ -7886,7 +7886,7 @@ int main(int argc, char** argv) {
         // cache.  The parked and saved conversations carry the draft layer's K/V, so they are off without it.
         bool use_mtp = !o.mtp.empty();   // (the start's measurement may release it: before READY)
         if (!use_mtp && ((o.prompt_cache > 0 && o.conversation_cache_mib > 0) || !o.conversation_save.empty())) {
-            std::fprintf(stderr, "xestrata serve: without --mtp the conversation cache's parked conversations and "
+            std::fprintf(stderr, "icarus serve: without --mtp the conversation cache's parked conversations and "
                                  "--conversation-save are off (a parked conversation carries the draft layer's K/V)\n");
             o.conversation_save.clear();
         }
@@ -7912,7 +7912,7 @@ int main(int argc, char** argv) {
         if (take_helper) {
             prefill_helper_src = std::make_unique<strata::core::RemotePrefillSource>(*srcp, prefill_helpers);
             prefill_src = prefill_helper_src.get();
-            std::fprintf(stderr, "xestrata serve: the prompt path reads the experts a helper cache holds from that "
+            std::fprintf(stderr, "icarus serve: the prompt path reads the experts a helper cache holds from that "
                                  "cache (XESTRATA_PREFILL_HELPER_SOURCE)\n");
         }
         strata::prefill::Prefill sp;
@@ -7938,10 +7938,10 @@ int main(int argc, char** argv) {
             int64_t chunk = o.prefill_chunk;
             if (const int64_t k = plan_lend(chunk); k > 0) {
                 if (o.prefill_auto)
-                    std::fprintf(stderr, "xestrata serve: prompt chunk auto: %lld tokens%s\n", (long long) chunk,
+                    std::fprintf(stderr, "icarus serve: prompt chunk auto: %lld tokens%s\n", (long long) chunk,
                                  strata::prefill::Prefill::group_cap() ? " (the int8 group scratch holds one group's rows)" : "");
                 else if (chunk != o.prefill_chunk)
-                    std::fprintf(stderr, "xestrata serve: prompt chunk %lld -> %lld tokens so its buffers fit in the "
+                    std::fprintf(stderr, "icarus serve: prompt chunk %lld -> %lld tokens so its buffers fit in the "
                                          "expert cache\n", (long long) o.prefill_chunk, (long long) chunk);
                 o.prefill_chunk = chunk;
                 lend_first = (int32_t) (xcache.slots() - k);
@@ -7957,7 +7957,7 @@ int main(int argc, char** argv) {
                     if (kb + 128 <= ns && (!o.prefill_auto || kb * 100 <= lend_pct() * ns)) continue;
                     const std::string pct =
                         o.prefill_auto ? ", and lend at most " + std::to_string(lend_pct()) + "%" : "";
-                    std::fprintf(stderr, "xestrata serve: WARNING: prompt chunk %lld tokens, not %lld: CUDA%d (%s) has "
+                    std::fprintf(stderr, "icarus serve: WARNING: prompt chunk %lld tokens, not %lld: CUDA%d (%s) has "
                                          "%lld expert-cache slots, and a %lld-token chunk borrows %lld of them (it "
                                          "must keep 128%s) - prompts read slower than on CUDA0 alone (upstream "
                                          "#448)\n",
@@ -7972,10 +7972,10 @@ int main(int argc, char** argv) {
             o.prefill_chunk = 1024;       // #85: no expert cache at all (a full 8 GB card): small buffers of its own
         }
         if (borrow != nullptr)
-            std::fprintf(stderr, "xestrata serve: the prompt path borrows %lld cache slots (%.2f GiB)\n",
+            std::fprintf(stderr, "icarus serve: the prompt path borrows %lld cache slots (%.2f GiB)\n",
                          (long long) (xcache.slots() - lend_first), (double) borrow_bytes / 1073741824.0);
         else
-            std::fprintf(stderr, "xestrata serve: the prompt path allocates its own buffers (too few cache slots to borrow)\n");
+            std::fprintf(stderr, "icarus serve: the prompt path allocates its own buffers (too few cache slots to borrow)\n");
         // layer split across GPUs: a prompt path per stage, each handing its chunk's rows to the next; with CUDA0's
         // loan each borrows the chunk's buffers from the end of its own GPU's cache (plan_lend chose a chunk they fit)
         std::vector<int32_t> st_lend_first(stages.size(), -1), st_lend_first_now(stages.size(), -1);
@@ -7989,13 +7989,13 @@ int main(int argc, char** argv) {
                 st_lend_first[i] = st_lend_first_now[i] = (int32_t) (st.cache.slots() - k);
                 st_borrow = st.cache.device_slot(st_lend_first[i]);
                 st_borrow_bytes = lend_bytes_of(st.cache, st_lend_first[i]);
-                std::fprintf(stderr, "xestrata serve: layer split, CUDA%d: the prompt path borrows %lld cache slots "
+                std::fprintf(stderr, "icarus serve: layer split, CUDA%d: the prompt path borrows %lld cache slots "
                                      "(%.2f GiB)\n", st.dev, (long long) k, (double) st_borrow_bytes / 1073741824.0);
             }
             const strata::core::OnDevice on(st.dev);
             if (!st.sp.init(st.wt, g, st.ss, srcp, &st.cache, host_res.data(), o.prefill_chunk, (void*) st.stream, err,
                             st_borrow, st_borrow_bytes)) {
-                std::fprintf(stderr, "xestrata serve: layer split, CUDA%d prompt path: %s\n", st.dev, err.c_str());
+                std::fprintf(stderr, "icarus serve: layer split, CUDA%d prompt path: %s\n", st.dev, err.c_str());
                 return 1;
             }
         }
@@ -8005,7 +8005,7 @@ int main(int argc, char** argv) {
         // takes the share only while no slot decodes (set_share_blocked before each chunk of a batched read), since
         // the slots' windows use the pool
         if (prefill_cpu_share_batch() && o.batch > 0 && !o.no_pool)
-            std::fprintf(stderr, "xestrata serve: XESTRATA_PREFILL_CPU_SHARE_BATCH=1: the prompt path may use the CPU "
+            std::fprintf(stderr, "icarus serve: XESTRATA_PREFILL_CPU_SHARE_BATCH=1: the prompt path may use the CPU "
                                  "pool beside the %lld batch slots, for a read with no slot decoding\n", (long long) o.batch);
         if (!multi_gpu && (o.batch <= 0 || prefill_cpu_share_batch()) && !o.no_pool &&
             cpu_share_default_ok(g, xcache, srcp == &src ? &src : nullptr)) {
@@ -8018,9 +8018,9 @@ int main(int argc, char** argv) {
         // rows are taken only if it stays
         else if (df2_deferred) sp.set_taps(df2_shape.taps, 0, kProbeTapRows);
         if (!sp.init(wt, g, ss, prefill_src, &xcache, host_res.data(), o.prefill_chunk, main_cs, err, borrow, borrow_bytes)) {
-            std::fprintf(stderr, "xestrata serve: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus serve: %s\n", err.c_str());
             if (err.find("fit") != std::string::npos)   // #85: say what frees VRAM
-                std::fprintf(stderr, "xestrata serve: the GPU has too little free VRAM for the prompt path: turn images "
+                std::fprintf(stderr, "icarus serve: the GPU has too little free VRAM for the prompt path: turn images "
                                      "off (setup: --vision no), close other programs using the GPU, use a shorter "
                                      "context, or read prompts in smaller chunks (--prefill 512)\n");
             return 1;
@@ -8040,7 +8040,7 @@ int main(int argc, char** argv) {
                 return sl != strata::core::kNotResident && sl >= keep_from;
             });
             if (freed > 0)
-                std::fprintf(stderr, "xestrata serve: this GPU shares the system RAM and holds every expert: the model file's "
+                std::fprintf(stderr, "icarus serve: this GPU shares the system RAM and holds every expert: the model file's "
                                      "cached pages of %.2f GiB of experts are given back (%.1f ms; the experts the prompt path "
                                      "borrows keep theirs; XESTRATA_UMA_DROP_PAGES=0 keeps them)\n",
                              (double) freed / 1073741824.0, std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
@@ -8057,7 +8057,7 @@ int main(int argc, char** argv) {
         std::vector<int32_t> hist_stage(kHistSlots, -1);
         const int hist_dev = last_st ? last_st->dev : -1;   // with the head: the last stage's device
         if (const strata::core::OnDevice on_h(hist_dev); !strata::gpu::alloc_device(&d_hist, kHistSlots * sizeof(int32_t))) {
-            std::fprintf(stderr, "xestrata serve: the penalty-history allocation failed\n");
+            std::fprintf(stderr, "icarus serve: the penalty-history allocation failed\n");
             return 1;
         }
         strata::core::Verifier ver;
@@ -8104,7 +8104,7 @@ int main(int argc, char** argv) {
                 const strata::core::OnDevice on(stages[(size_t) st - 1]->dev);
                 ok_p = (pl_stream[(size_t) st] = strata::gpu::stream_create()) != nullptr;
             }
-            if (!ok_p) { std::fprintf(stderr, "xestrata serve: --pipeline-windows: stream creation failed\n"); return 1; }
+            if (!ok_p) { std::fprintf(stderr, "icarus serve: --pipeline-windows: stream creation failed\n"); return 1; }
             for (int st = 0; st < n_stages; ++st)
                 for (int par = 0; par < 2; ++par) {
                     stage_ver_p(st, par).set_stream(pl_stream[(size_t) st]);
@@ -8131,7 +8131,7 @@ int main(int argc, char** argv) {
                 hand_in[(size_t) st] =
                     dev_of(st + 1) == dev_of(st) ? hand_out[(size_t) st] : hand_alloc(dev_of(st + 1));
                 if (!hand_out[(size_t) st] || !hand_in[(size_t) st]) {
-                    std::fprintf(stderr, "xestrata serve: the layer-split hand-off allocation failed\n");
+                    std::fprintf(stderr, "icarus serve: the layer-split hand-off allocation failed\n");
                     return 1;
                 }
             }
@@ -8189,16 +8189,16 @@ int main(int argc, char** argv) {
                     const bool own_part = host_expert != nullptr && !strata::gpu::same_backend(0, gs.dev);
                     gs.pcie_reads = !own_part && (host_expert == nullptr || strata::gpu::kernels_read_host(host_expert) ||
                                                   (strata::gpu::kernels_read_registered() && registered));
-                    if (!reg_err.empty()) std::fprintf(stderr, "xestrata serve: layer split, CUDA%d: %s\n", gs.dev, reg_err.c_str());
+                    if (!reg_err.empty()) std::fprintf(stderr, "icarus serve: layer split, CUDA%d: %s\n", gs.dev, reg_err.c_str());
                     if (!gs.pcie_reads && gs.pcie_frac > 0.0)
-                        std::fprintf(stderr, "xestrata serve: layer split, CUDA%d: %s: the CPU takes its missed experts (no "
+                        std::fprintf(stderr, "icarus serve: layer split, CUDA%d: %s: the CPU takes its missed experts (no "
                                              "PCIe share)\n", gs.dev,
                                      own_part ? "another maker's GPU, its RAM copy in its own host memory"
                                               : "its kernels cannot read the experts in CUDA0's host memory");
                     split_drive.pcie_num[st] = gs.pcie_reads ? pcie_num_of(gs.pcie_frac) : 0;
                 }
                 if (!ok_s) {
-                    std::fprintf(stderr, "xestrata serve: layer split, stage %d: %s\n", st + 1, err.c_str());
+                    std::fprintf(stderr, "icarus serve: layer split, stage %d: %s\n", st + 1, err.c_str());
                     return 1;
                 }
             }
@@ -8207,7 +8207,7 @@ int main(int argc, char** argv) {
             for (int st = 1; st < n_stages; ++st)
                 plan_s += ", " + std::to_string(split_at[(size_t) st - 1]) + "-" + std::to_string(split_drive.end[st] - 1) +
                           " (CUDA" + std::to_string(split_same ? 0 : stages[(size_t) st - 1]->dev) + ")";
-            std::fprintf(stderr, "xestrata serve: layer split: layers %s, one hand-off per window\n", plan_s.c_str());
+            std::fprintf(stderr, "icarus serve: layer split: layers %s, one hand-off per window\n", plan_s.c_str());
         }
         // --pipeline-windows: the odd windows' verifiers and their hand-off (initialized before `ver`, which stays the
         // watchdog's verifier), and the drafter's own row buffer, which either parity's rows are copied into.  The
@@ -8230,7 +8230,7 @@ int main(int argc, char** argv) {
                 hand_out_b[(size_t) st] = hand_alloc(st == 0 ? 0 : stages[(size_t) st - 1]->dev);
                 hand_in_b[(size_t) st] = hand_alloc(stages[(size_t) st]->dev);
                 if (hand_out_b[(size_t) st] == nullptr || hand_in_b[(size_t) st] == nullptr) {
-                    std::fprintf(stderr, "xestrata serve: --pipeline-windows: the second hand-off allocation failed\n");
+                    std::fprintf(stderr, "icarus serve: --pipeline-windows: the second hand-off allocation failed\n");
                     return 1;
                 }
             }
@@ -8251,19 +8251,19 @@ int main(int argc, char** argv) {
                 vs.slot_off = gs.cache.slot_offsets();
                 vs.n_slots = gs.cache.slots();
                 if (!gs.ver_b.init(gs.wt, g, gs.ss, vs, gs.head.loaded() ? &gs.head : nullptr, o.spec, err)) {
-                    std::fprintf(stderr, "xestrata serve: --pipeline-windows: the second verifier on CUDA%d (stage %d): "
+                    std::fprintf(stderr, "icarus serve: --pipeline-windows: the second verifier on CUDA%d (stage %d): "
                                          "%s (raise --vram-reserve-later-mib by ~200, or --pipeline-windows 0)\n",
                                  gs.dev, st + 1, err.c_str());
                     return 1;
                 }
                 if (last && !strata::gpu::alloc_device(&pl_mtp_R, (size_t) win_rows *
                                                                       (size_t) (g.hc * g.n_embd) * sizeof(float))) {
-                    std::fprintf(stderr, "xestrata serve: --pipeline-windows: the drafter's row buffer does not fit\n");
+                    std::fprintf(stderr, "icarus serve: --pipeline-windows: the drafter's row buffer does not fit\n");
                     return 1;
                 }
             }
             if (!ver_b.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, o.spec, err)) {
-                std::fprintf(stderr, "xestrata serve: --pipeline-windows: the second verifier on CUDA0 (the first card): "
+                std::fprintf(stderr, "icarus serve: --pipeline-windows: the second verifier on CUDA0 (the first card): "
                                      "%s (raise --vram-reserve-mib by ~200, or --pipeline-windows 0)\n", err.c_str());
                 return 1;
             }
@@ -8305,7 +8305,7 @@ int main(int argc, char** argv) {
             (use_mtp &&
              !mtp.bind(last_st ? last_st->wt : wt, last_st ? &last_st->head : &native_head,
                        pipe ? pl_mtp_R : ver.final_R_all(), err))) {
-            std::fprintf(stderr, "xestrata serve: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus serve: %s\n", err.c_str());
             return 1;
         }
         double head_park_ms = 0.0;
@@ -8313,14 +8313,14 @@ int main(int argc, char** argv) {
             const auto t0 = Clock::now();
             bool back = false;   // the parked head's VRAM reached the device again: else parking makes no room
             if (!mtp.park_head(err, &back) || !mtp.restore_head(err)) {
-                std::fprintf(stderr, "xestrata serve: draft head parking: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus serve: draft head parking: %s\n", err.c_str());
                 return 1;
             }
             if (back) {
                 head_park_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-                std::fprintf(stderr, "xestrata serve: draft head parking and restore: %.1f ms\n", head_park_ms);
+                std::fprintf(stderr, "icarus serve: draft head parking and restore: %.1f ms\n", head_park_ms);
             } else {
-                std::fprintf(stderr, "xestrata serve: the draft head is not parked for a prompt: this GPU's runtime "
+                std::fprintf(stderr, "icarus serve: the draft head is not parked for a prompt: this GPU's runtime "
                                      "keeps the VRAM of an unmapped range in the process\n");
             }
         }
@@ -8331,12 +8331,12 @@ int main(int argc, char** argv) {
                 if (sh.rows != nullptr) df2.share_head({sh.rows, sh.vocab_dev, sh.n, sh.type});
             }
             if (!df2.bind(wt, g, &native_head, df2_vocab, err)) {
-                std::fprintf(stderr, "xestrata serve: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus serve: %s\n", err.c_str());
                 return 1;
             }
             df2.set_max_drafts(o.spec - 1);
             if (!df2.prepare(ver.tap_dev(), err)) {
-                std::fprintf(stderr, "xestrata serve: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus serve: %s\n", err.c_str());
                 return 1;
             }
         }
@@ -8353,19 +8353,19 @@ int main(int argc, char** argv) {
             const strata::core::OnDevice on_slot_mtp(mtp.device());
             float* r = nullptr;
             if (!strata::gpu::alloc_device(&r, (size_t) o.spec * (size_t) g.hc * (size_t) g.n_embd * sizeof(float))) {
-                std::fprintf(stderr, "xestrata serve: batch MTP slot %zu: the residual buffer does not fit%s\n", b,
+                std::fprintf(stderr, "icarus serve: batch MTP slot %zu: the residual buffer does not fit%s\n", b,
                              vram_free_note().c_str());
                 return 1;
             }
             slot_mtp_rows.push_back(r);
             if (!slot_mtp[b]->bind(last_st ? last_st->wt : wt, last_st ? &last_st->head : &native_head, r, err, &mtp) ||
                 (piped_mtp && !slot_mtp[b]->prepare_chain(err))) {   // STRATA_PIPED_MTP: the chain graphs
-                std::fprintf(stderr, "xestrata serve: batch MTP slot %zu: %s%s\n", b, err.c_str(), vram_free_note().c_str());
+                std::fprintf(stderr, "icarus serve: batch MTP slot %zu: %s%s\n", b, err.c_str(), vram_free_note().c_str());
                 return 1;
             }
         }
         if (batch_mtp && !piped_mtp)
-            std::fprintf(stderr, "xestrata serve: --batch-mtp: %d slots, each verifying one MTP proposal a window\n",
+            std::fprintf(stderr, "icarus serve: --batch-mtp: %d slots, each verifying one MTP proposal a window\n",
                          o.batch);
         if (o.batch > 0) {   // the verifier gets the slot sessions; one that cannot take them runs without slots
             std::vector<strata::core::SessionState*> ptrs;
@@ -8382,7 +8382,7 @@ int main(int argc, char** argv) {
                 slots_ok = stage_ver(st).init_slots(sp_ptrs, err);
             }
             if (!slots_ok) {
-                std::fprintf(stderr, "xestrata serve: --batch is off: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus serve: --batch is off: %s\n", err.c_str());
                 err.clear();
                 o.batch = 0;
             }
@@ -8390,7 +8390,7 @@ int main(int argc, char** argv) {
             for (int st = 0; slots_ok && piped_mtp && st < n_stages; ++st)
                 if (!stage_ver(st).init_deferred_commit(std::max<int>(win_rows, (1 + pm_drafts) * o.batch),
                                                         err)) {
-                    std::fprintf(stderr, "xestrata serve: XESTRATA_PIPED_MTP, stage %d: %s%s\n", st + 1, err.c_str(),
+                    std::fprintf(stderr, "icarus serve: XESTRATA_PIPED_MTP, stage %d: %s%s\n", st + 1, err.c_str(),
                                  vram_free_note().c_str());
                     return 1;
                 }
@@ -8457,7 +8457,7 @@ int main(int argc, char** argv) {
                 sn.state = (void*) sst.gdn_state;
                 const strata::core::OnDevice on(sn.dev);
                 if (sn.bytes > 0 && !strata::gpu::alloc_device(&sn.buf[0], sn.bytes)) {
-                    std::fprintf(stderr, "xestrata serve: --pipeline-windows 2: the GDN snapshot of stage %d (%.1f MiB) "
+                    std::fprintf(stderr, "icarus serve: --pipeline-windows 2: the GDN snapshot of stage %d (%.1f MiB) "
                                          "does not fit; the decode stays serial\n",
                                  st + 1, (double) sn.bytes / 1048576.0);
                     sn.buf[0] = nullptr;
@@ -8474,7 +8474,7 @@ int main(int argc, char** argv) {
             }
         }
         if (pipe)
-            std::fprintf(stderr, "xestrata serve: --pipeline-windows %d: two verifiers per stage, %d stages overlap "
+            std::fprintf(stderr, "icarus serve: --pipeline-windows %d: two verifiers per stage, %d stages overlap "
                                  "across windows%s\n", o.pipeline_windows, n_stages,
                          !pl_snap_ok ? "" : pl_snap_overlap ? " (decode too; the GDN snapshots beside the window)"
                                                             : " (decode too; the GDN snapshot on the critical path)");
@@ -8576,7 +8576,7 @@ int main(int argc, char** argv) {
                 if (ple_table.unlock()) {
                     strata::core::set_locked_own_file_bytes(0);
                     cache_room = strata::core::available_host_bytes();
-                    std::fprintf(stderr, "xestrata serve: PLE table lock given back: the lock left %.1f GiB of RAM for the "
+                    std::fprintf(stderr, "icarus serve: PLE table lock given back: the lock left %.1f GiB of RAM for the "
                                          "conversation cache, %.1f GiB without it (the table stays cached)\n",
                                  before ? (double) *before / (1ull << 30) : 0.0,
                                  cache_room ? (double) *cache_room / (1ull << 30) : 0.0);
@@ -8586,11 +8586,11 @@ int main(int argc, char** argv) {
                 ? strata::core::auto_conversation_cache_mib(cache_room, o.conversation_cache_min_free_mib)
                 : 0;
             if (o.serve && o.conversation_cache_mib > 0)
-                std::fprintf(stderr, "xestrata serve: conversation cache sized from the free RAM: %lld MiB for up to %d "
+                std::fprintf(stderr, "icarus serve: conversation cache sized from the free RAM: %lld MiB for up to %d "
                                      "parked conversations (--conversation-cache-mib N sets it, 0 turns it off)\n",
                              (long long) o.conversation_cache_mib, o.conversation_cache_slots);
             if (o.conversation_cache_mib == 0 && !o.conversation_save.empty()) {
-                std::fprintf(stderr, "xestrata serve: warning: --conversation-save needs conversation parking, and the free "
+                std::fprintf(stderr, "icarus serve: warning: --conversation-save needs conversation parking, and the free "
                                      "RAM leaves none (--conversation-cache-mib); not saving conversations\n");
                 o.conversation_save.clear();
             }
@@ -8657,11 +8657,11 @@ int main(int argc, char** argv) {
             dopt.stage_parts = multi_gpu ? stages.size() : 0;
             std::string de;
             if (disk.open(std::move(dopt), de))
-                std::fprintf(stderr, "xestrata serve: conversation save: %s holds %zu usable conversations (%zu MiB in "
+                std::fprintf(stderr, "icarus serve: conversation save: %s holds %zu usable conversations (%zu MiB in "
                                      "the folder)%s\n", o.conversation_save.c_str(), disk.size(),
                              disk.folder_bytes() >> 20, o.conversation_save_compress ? "; writing compressed" : "");
             else
-                std::fprintf(stderr, "xestrata serve: conversation save: off (%s)\n", de.c_str());
+                std::fprintf(stderr, "icarus serve: conversation save: off (%s)\n", de.c_str());
         }
         Clock::time_point disk_expired_at = Clock::now();
         // a failed write loses only the saved copy: the conversation is read again when it comes back
@@ -8673,12 +8673,12 @@ int main(int argc, char** argv) {
             size_t written = 0;
             std::string de;
             if (disk.save(image, written, de))
-                std::fprintf(stderr, "xestrata serve: conversation save: wrote %zu tokens (%s, %zu MiB) in %.1f ms; "
+                std::fprintf(stderr, "icarus serve: conversation save: wrote %zu tokens (%s, %zu MiB) in %.1f ms; "
                                      "files=%zu folder=%zu MiB\n", image.live.ids.size(), why, written >> 20,
                              std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), disk.size(),
                              disk.folder_bytes() >> 20);
             else
-                std::fprintf(stderr, "xestrata serve: conversation save: %zu tokens not written (%s)\n",
+                std::fprintf(stderr, "icarus serve: conversation save: %zu tokens not written (%s)\n",
                              image.live.ids.size(), de.c_str());
         };
         std::vector<strata::core::SavedConversation> evicted;   // what the RAM cache pushed out, until written
@@ -8785,7 +8785,7 @@ int main(int argc, char** argv) {
             // and, once the cache is full, evict the long conversation they were interleaved with (oldest first) - the
             // reuse it wanted.  Returning true is the same non-error skip the byte-budget and RAM-floor paths take.
             if (!conversations.wants((int64_t) src.ids.size())) {
-                std::fprintf(stderr, "xestrata serve: conversation cache: skip parking (%zu tokens, below the %lld "
+                std::fprintf(stderr, "icarus serve: conversation cache: skip parking (%zu tokens, below the %lld "
                                      "minimum; parked=%zu)\n",
                              src.ids.size(), (long long) o.conversation_cache_min_tokens, conversations.size());
                 return true;
@@ -8797,13 +8797,13 @@ int main(int argc, char** argv) {
             auto reuse = src.main ? conversations.take_reuse_for(src.ids)   // never another conversation's K/V
                                   : strata::core::ConversationKvReuse{};
             if (retained_n > 0 && reuse.unchanged_tokens < retained_n)
-                std::fprintf(stderr, "xestrata serve: conversation cache: retained K/V reused for %lld of its %lld tokens "
+                std::fprintf(stderr, "icarus serve: conversation cache: retained K/V reused for %lld of its %lld tokens "
                                      "(the rest is not this conversation's)\n", (long long) reuse.unchanged_tokens,
                              (long long) retained_n);
             size_t estimate = 0;
             if (src.main ? !snapshot_bytes(view, estimate, err)
                          : !strata::core::conversation_snapshot_bytes(view, src.session, g, src.draft, estimate, err)) {
-                std::fprintf(stderr, "xestrata serve: conversation cache: skip parking (%s)\n", err.c_str());
+                std::fprintf(stderr, "icarus serve: conversation cache: skip parking (%s)\n", err.c_str());
                 err.clear();   // a recoverable miss must not poison the batched draft prefill's error channel
                 return true;
             }
@@ -8820,12 +8820,12 @@ int main(int argc, char** argv) {
             // #342: before make_room evicts oldest-first, the copies of this conversation a turn back go (they hold
             // nothing the outgoing chain does not, apart from the tail this conversation rewrote)
             if (const size_t dropped = conversations.drop_superseded(src.ids, src.imgs, src.checks, src.cvec))
-                std::fprintf(stderr, "xestrata serve: conversation cache: dropped %zu superseded cop%s of this "
+                std::fprintf(stderr, "icarus serve: conversation cache: dropped %zu superseded cop%s of this "
                              "conversation; parked=%zu\n", dropped, dropped == 1 ? "y" : "ies", conversations.size());
             const bool room = conversations.make_room(estimate, held, disk.enabled() ? &evicted : nullptr);
             save_evicted();   // before the capture allocates: the pushed-out images are freed once written
             if (!room) {
-                std::fprintf(stderr, "xestrata serve: conversation cache: skip parking (snapshot %zu MiB exceeds available "
+                std::fprintf(stderr, "icarus serve: conversation cache: skip parking (snapshot %zu MiB exceeds available "
                                      "budget)\n", estimate >> 20);
                 return true;
             }
@@ -8860,14 +8860,14 @@ int main(int argc, char** argv) {
                     fits = admit();
                 }
                 if (!fits) {
-                    std::fprintf(stderr, "xestrata serve: conversation cache: skip parking (physical RAM admission; need "
+                    std::fprintf(stderr, "icarus serve: conversation cache: skip parking (physical RAM admission; need "
                                          "%zu MiB plus %lld MiB floor, %s; evicted %zu, %zu still parked)\n",
                                  additional >> 20, (long long) o.conversation_cache_min_free_mib, ram_note(mem).c_str(),
                                  freed, conversations.size());
                     return true;
                 }
                 if (freed)
-                    std::fprintf(stderr, "xestrata serve: conversation cache: evicted %zu parked conversation%s to admit "
+                    std::fprintf(stderr, "icarus serve: conversation cache: evicted %zu parked conversation%s to admit "
                                          "this snapshot (%zu MiB plus %lld MiB floor)\n",
                                  freed, freed == 1 ? "" : "s", additional >> 20,
                                  (long long) o.conversation_cache_min_free_mib);
@@ -8905,14 +8905,14 @@ int main(int argc, char** argv) {
                 const auto mem_after = strata::core::sample_host_memory();
                 if (!strata::core::conversation_memory_admit(
                         mem_after ? std::optional<uint64_t>(mem_after->available) : std::nullopt, 0, floor)) {
-                    std::fprintf(stderr, "xestrata serve: conversation cache: skip parking (RAM floor after capture: %lld "
+                    std::fprintf(stderr, "icarus serve: conversation cache: skip parking (RAM floor after capture: %lld "
                                          "MiB needed, %s)\n",
                                  (long long) o.conversation_cache_min_free_mib, ram_note(mem_after).c_str());
                     return true;
                 }
                 const size_t snapshot_bytes = image.bytes();
                 const bool stored = conversations.put(std::move(image), held, disk.enabled() ? &evicted : nullptr);
-                std::fprintf(stderr, "xestrata serve: conversation cache: %s %zu tokens%s in %.1f ms; parked=%zu "
+                std::fprintf(stderr, "icarus serve: conversation cache: %s %zu tokens%s in %.1f ms; parked=%zu "
                                      "bytes=%zu evictions=%zu snapshot_bytes=%zu reused_kv_bytes=%zu\n",
                              stored ? "parked" : "skipped", src.ids.size(), src.what,
                              std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
@@ -8922,7 +8922,7 @@ int main(int argc, char** argv) {
             } catch (const std::bad_alloc&) {
                 evicted.clear();
                 // the live session is untouched: read the prompt the ordinary way instead of ending the server
-                std::fprintf(stderr, "xestrata serve: conversation cache: allocation failed; skip parking\n");
+                std::fprintf(stderr, "icarus serve: conversation cache: allocation failed; skip parking\n");
             }
             return true;
         };
@@ -8942,7 +8942,7 @@ int main(int argc, char** argv) {
         auto nonfinite_hit = [&](const strata::core::Verifier& v, const char* what) -> bool {
             const int row = v.nonfinite_row();
             if (row < 0) return false;
-            std::fprintf(stderr, "xestrata serve: non-finite logits (#879) in a %s window at position %lld (row %d): its "
+            std::fprintf(stderr, "icarus serve: non-finite logits (#879) in a %s window at position %lld (row %d): its "
                                  "tokens are not emitted, the request ends (DONE nonfinite) and the next request reads "
                                  "its prompt from token 0\n", what, (long long) v.nonfinite_pos(), row);
             std::fflush(stderr);
@@ -9041,7 +9041,7 @@ int main(int argc, char** argv) {
                 std::string e;
                 if (!strata::gpu::device_sync() || !strata::core::conversation_checkpoint_stage(ckpt_staging, ckpt_stream, ss, g,
                                                                                              (size_t) L, e, &c.dev_tag)) {
-                    std::fprintf(stderr, "xestrata serve: checkpoint stage: %s\n", e.c_str());
+                    std::fprintf(stderr, "icarus serve: checkpoint stage: %s\n", e.c_str());
                     return false;
                 }
                 ckpt_staged = std::move(c);
@@ -9067,7 +9067,7 @@ int main(int argc, char** argv) {
             std::string e;
             const bool ok = strata::core::conversation_checkpoint_unstage(ckpt_staged, ckpt_staging, ss, g, e);
             if (ok) keep_checkpoint(std::move(ckpt_staged), ckpt_staged_len, ckpt_staged_tail);
-            else std::fprintf(stderr, "xestrata serve: checkpoint unstage: %s\n", e.c_str());
+            else std::fprintf(stderr, "icarus serve: checkpoint unstage: %s\n", e.c_str());
             ckpt_staged = ConvCheckpoint{};
             ckpt_staged_len = -1;
             return ok;
@@ -9101,10 +9101,10 @@ int main(int argc, char** argv) {
                     if (!said && (batched || (e.empty() && why != nullptr))) {
                         said = true;
                         if (batched)
-                            std::fprintf(stderr, "xestrata serve: draft layer prompt K/V batched on CUDA%d (E-9 on the "
+                            std::fprintf(stderr, "icarus serve: draft layer prompt K/V batched on CUDA%d (E-9 on the "
                                                  "layer split)\n", stages.back()->dev);
                         else
-                            std::fprintf(stderr, "xestrata serve: the batched draft layer prompt K/V declined, the "
+                            std::fprintf(stderr, "icarus serve: the batched draft layer prompt K/V declined, the "
                                                  "drafter's own pass runs: %s\n", why);
                     }
                 }
@@ -9155,7 +9155,7 @@ int main(int argc, char** argv) {
                     // a checkpoint is an optimization like parking (upstream f62589fdb, #3350): only a GPU that is
                     // unwell ends the request; a copy that ran out of memory skips this checkpoint
                     if (!strata::gpu::device_sync()) { e = "saving a conversation checkpoint failed"; return false; }
-                    std::fprintf(stderr, "xestrata serve: checkpoint at %lld skipped: its state could not be copied out (see "
+                    std::fprintf(stderr, "icarus serve: checkpoint at %lld skipped: its state could not be copied out (see "
                                          "above); the request goes on without it\n", (long long) done);
                 }
                 if (periodic_checkpoint) pp_next_check = done + o.prompt_cache_every;
@@ -9179,7 +9179,7 @@ int main(int argc, char** argv) {
                         // the copy ran out of memory (not the GPU): leave this part out (upstream f62589fdb).  The set
                         // at `done` is then incomplete and the checkpoint is skipped, as for a part never made
                         if (!strata::gpu::device_sync()) { e = "saving a checkpoint part failed"; return false; }
-                        std::fprintf(stderr, "xestrata serve: checkpoint at %lld skipped: stage %zu's state could not be "
+                        std::fprintf(stderr, "icarus serve: checkpoint at %lld skipped: stage %zu's state could not be "
                                              "copied out (see above); the request goes on without it\n", (long long) done, i);
                         std::lock_guard<std::mutex> lk(part_mu);
                         part_at[done].resize(stages.size() + 1);   // (marks the set as seen; its empty parts make it incomplete)
@@ -9224,21 +9224,21 @@ int main(int argc, char** argv) {
             const bool nearly_all_cached = !host_res.empty() && !all_experts_resident &&
                                            (double) cached_experts >= max_cached * (double) host_res.size();
             if (tail_auto && nearly_all_cached && o.batch <= 0)
-                std::fprintf(stderr, "xestrata serve: XESTRATA_ROUTE_TAIL_SKIP=auto leaves it off: %.1f%% of the experts are "
+                std::fprintf(stderr, "icarus serve: XESTRATA_ROUTE_TAIL_SKIP=auto leaves it off: %.1f%% of the experts are "
                                      "in the GPU cache, so few are missed and skipping them costs more draft acceptance "
                                      "than it saves; XESTRATA_ROUTE_TAIL_SKIP=7 turns it on\n",
                              100.0 * (double) cached_experts / (double) host_res.size());
             if (tail_auto && !all_experts_resident && !nearly_all_cached && o.batch <= 0)
                 strata::core::set_tail_skip_rank(7);
             if (strata::core::tail_skip_rank() > 0 && !all_experts_resident)
-                std::fprintf(stderr, "xestrata serve: XESTRATA_ROUTE_TAIL_SKIP=%d is ON%s: a missed expert a token routes at rank "
+                std::fprintf(stderr, "icarus serve: XESTRATA_ROUTE_TAIL_SKIP=%d is ON%s: a missed expert a token routes at rank "
                                      "%d or lower contributes zero to it (answers differ slightly); it is off when "
                                      "XESTRATA_ROUTE_TAIL_SKIP is not set or is 0\n", strata::core::tail_skip_rank(),
                              tail_auto ? " (auto)" : "", strata::core::tail_skip_rank());
             // ranks below 7 skip experts with larger weights: the answers drift further (rank 4 against 7,
             // IQ3_XXS, 2026-10-31: KL 0.0226 against 0.0066 on an RTX 4070, 0.0293 against 0.0072 on a B70 at 12 GiB)
             if (strata::core::tail_skip_rank() > 0 && strata::core::tail_skip_rank() < 7 && !all_experts_resident)
-                std::fprintf(stderr, "xestrata serve: info: XESTRATA_ROUTE_TAIL_SKIP=%d is below 7: the answers' "
+                std::fprintf(stderr, "icarus serve: info: XESTRATA_ROUTE_TAIL_SKIP=%d is below 7: the answers' "
                                      "quality drops (at rank 4 they drift 3 to 4 times as far as at 7)\n",
                              strata::core::tail_skip_rank());
         }
@@ -9248,7 +9248,7 @@ int main(int argc, char** argv) {
         std::vector<double> heat;
         if (!o.expert_profile_save.empty()) {
             if (drive.d.usage.empty() || host_res.empty())
-                std::fprintf(stderr, "xestrata serve: --expert-profile-save needs the adaptive tier (--adapt-every and "
+                std::fprintf(stderr, "icarus serve: --expert-profile-save needs the adaptive tier (--adapt-every and "
                                      "--adapt-swaps above 0) and --expert-profile: nothing will be saved\n");
             else
                 heat.assign(drive.d.usage.size(), 0.0);
@@ -9256,7 +9256,7 @@ int main(int argc, char** argv) {
         Clock::time_point profile_saved_at = Clock::now();
         strata::gpu::Stream adapt_stream = strata::gpu::stream_create();
         if (!adapt_stream) {
-            std::fprintf(stderr, "xestrata serve: cannot create the refill stream\n");
+            std::fprintf(stderr, "icarus serve: cannot create the refill stream\n");
             return 1;
         }
         // plan v0.3 P6: swaps in flight - (residency index, slot) admitted when adapt_ev has completed
@@ -9440,7 +9440,7 @@ int main(int argc, char** argv) {
                 ahomes.push_back({&st->cache, st->adapt_stream, st->adapt_ev, st->dev, false,
                                   !strata::gpu::same_backend(0, st->dev)});
             ajob = std::make_unique<JobThread>();
-            std::fprintf(stderr, "xestrata serve: adaptive tier asynchronous (--adapt-async 1): up to %lld swaps per round, "
+            std::fprintf(stderr, "icarus serve: adaptive tier asynchronous (--adapt-async 1): up to %lld swaps per round, "
                                  "a round every %d windows%s\n", (long long) a_cap, o.adapt_every,
                          a_arena ? " (arena: copy-in only)" : "");
         }
@@ -9495,7 +9495,7 @@ int main(int argc, char** argv) {
                     if (w.home != hi || !w.exchange) continue;
                     if (!strata::gpu::copy_async(src.exchange_buffer(w.j, w.layer), h.cache->device_slot(w.slot),
                                                  (size_t) strata::kernels::cpu::expert_layout().blob_bytes(w.layer, w.out), h.stream)) {
-                        std::fprintf(stderr, "xestrata serve: adaptive tier: copy back of layer %d slot %d (GPU %d) failed: %s\n",
+                        std::fprintf(stderr, "icarus serve: adaptive tier: copy back of layer %d slot %d (GPU %d) failed: %s\n",
                                      (int) w.layer, (int) w.slot, h.dev, strata::gpu::last_error());
                         a_err = true;
                     }
@@ -9508,7 +9508,7 @@ int main(int argc, char** argv) {
             if (a_arena) {   // the arena's blob, pinned or not (a pageable one blocks the job thread, not the host)
                 const uint8_t* b = arena_src.blob_at(w.layer, w.in);   // (blob() counts reads_: not from this thread)
                 if (b == nullptr) {
-                    std::fprintf(stderr, "xestrata serve: adaptive tier: layer %d expert %d is not in the arena\n",
+                    std::fprintf(stderr, "icarus serve: adaptive tier: layer %d expert %d is not in the arena\n",
                                  (int) w.layer, (int) w.in);
                     a_err = true;
                 }
@@ -9519,7 +9519,7 @@ int main(int argc, char** argv) {
             // pageable, or not in the RAM copy: through a bounce buffer (an async copy)
             uint8_t* bb = src.exchange_buffer(a_cap + w.j);
             if (bb == nullptr || !src.copy_blob(w.layer, w.in, bb)) {
-                std::fprintf(stderr, "xestrata serve: adaptive tier: layer %d expert %d could not be read\n", (int) w.layer,
+                std::fprintf(stderr, "icarus serve: adaptive tier: layer %d expert %d could not be read\n", (int) w.layer,
                              (int) w.in);
                 a_err = true;
                 return nullptr;
@@ -9531,12 +9531,12 @@ int main(int argc, char** argv) {
             const strata::core::OnDevice on(h.dev);
             if (!strata::gpu::copy_async(h.cache->device_slot(w.slot), b,
                                          (size_t) strata::kernels::cpu::expert_layout().blob_bytes(w.layer, w.in), h.stream)) {
-                std::fprintf(stderr, "xestrata serve: adaptive tier: copy of layer %d into slot %d (GPU %d) failed: %s\n",
+                std::fprintf(stderr, "icarus serve: adaptive tier: copy of layer %d into slot %d (GPU %d) failed: %s\n",
                              (int) w.layer, (int) w.slot, h.dev, strata::gpu::last_error());
                 a_err = true;
             }
             if (h.paced && !strata::gpu::stream_sync(h.stream)) {   // one at a time (AHome)
-                std::fprintf(stderr, "xestrata serve: adaptive tier: copy of layer %d into slot %d (GPU %d) failed: %s\n",
+                std::fprintf(stderr, "icarus serve: adaptive tier: copy of layer %d into slot %d (GPU %d) failed: %s\n",
                              (int) w.layer, (int) w.slot, h.dev, strata::gpu::last_error());
                 a_err = true;
             }
@@ -9663,7 +9663,7 @@ int main(int argc, char** argv) {
                         if (host_res[out] != w.slot) continue;   // the table moved since the snapshot: not this one
                         if (w.exchange && !src.stage_exchange(w.layer, w.in, w.out, w.j)) {
                             if (strata::kernels::cpu::expert_layout().mixed()) continue;   // no fitting RAM span
-                            std::fprintf(stderr, "xestrata serve: adaptive tier: stage_exchange refused layer %d in %d out %d\n",
+                            std::fprintf(stderr, "icarus serve: adaptive tier: stage_exchange refused layer %d in %d out %d\n",
                                          (int) w.layer, (int) w.in, (int) w.out);
                             return false;
                         }
@@ -9772,7 +9772,7 @@ int main(int argc, char** argv) {
                 for (int st = 0; st < (int) ahomes.size(); ++st) a_gap(st);
                 if (a_res_dirty) res_upload();
             } else {   // the loop did not drain (a window failed): the round cannot go on, the next tick says so
-                std::fprintf(stderr, "xestrata serve: adaptive tier: a window is still in flight after the pipelined loop\n");
+                std::fprintf(stderr, "icarus serve: adaptive tier: a window is still in flight after the pipelined loop\n");
                 a_err = true;
             }
             a_pl_idle = nullptr;
@@ -9791,10 +9791,10 @@ int main(int argc, char** argv) {
             const auto ranked = strata::core::rank_learned_profile(g.n_layers, g.n_expert, resident, heat,
                                                                    profile_loaded);
             if (strata::core::write_expert_profile(o.expert_profile_save, g.n_layers, g.n_expert, ranked, e))
-                std::fprintf(stderr, "xestrata serve: expert profile saved to %s (%s)\n", o.expert_profile_save.c_str(),
+                std::fprintf(stderr, "icarus serve: expert profile saved to %s (%s)\n", o.expert_profile_save.c_str(),
                              why);
             else
-                std::fprintf(stderr, "xestrata serve: the expert profile was not saved: %s\n", e.c_str());
+                std::fprintf(stderr, "icarus serve: the expert profile was not saved: %s\n", e.c_str());
             profile_saved_at = Clock::now();
         };
         // stdin is read on its own thread, so a STOP line reaches a request that is still running (the client went
@@ -9812,7 +9812,7 @@ int main(int argc, char** argv) {
             if (!trace) return;
             static const Clock::time_point t0 = Clock::now();   // process-wide: a split's stages run on other threads
             const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-            std::fprintf(stderr, "xestrata trace: %s %lld %lld %.1f ms\n", what, a, b, ms);   // (upstream 91d4d7ff8)
+            std::fprintf(stderr, "icarus trace: %s %lld %lld %.1f ms\n", what, a, b, ms);   // (upstream 91d4d7ff8)
             std::fflush(stderr);
         };
         {
@@ -9823,22 +9823,22 @@ int main(int argc, char** argv) {
             // the driver page GPU memory, and a verify graph spinning on a host flag then never finishes
             const int64_t free_mib = (int64_t) (free_b >> 20);
             if (free_mib >= 256) {
-                std::fprintf(stderr, "xestrata serve: %lld MiB of VRAM free with everything loaded\n", (long long) free_mib);
+                std::fprintf(stderr, "icarus serve: %lld MiB of VRAM free with everything loaded\n", (long long) free_mib);
             } else if (reserve_adapted) {
                 // #496: the reserve was already lowered to make the cache fit - a bigger one would leave it no room
-                std::fprintf(stderr, "xestrata serve: WARNING: %lld MiB of VRAM free with everything loaded - this card "
+                std::fprintf(stderr, "icarus serve: WARNING: %lld MiB of VRAM free with everything loaded - this card "
                                      "only just fits the model (the VRAM reserve was lowered to %d MiB so the expert "
                                      "cache fits): requests may stall. Close other programs that use the GPU, or lower "
                                      "--max-context\n", (long long) free_mib, o.vram_reserve_mib);
             } else {
-                std::fprintf(stderr, "xestrata serve: %lld MiB of VRAM free with everything loaded - LOW: requests may stall;"
+                std::fprintf(stderr, "icarus serve: %lld MiB of VRAM free with everything loaded - LOW: requests may stall;"
                                      " add --vram-reserve-mib %lld to the config's args (or lower --max-context)\n",
                              (long long) free_mib, (long long) (o.vram_reserve_mib + 512 - free_mib));
                 // #781 / #831: an explicit --expert-cache N is a byte budget that is not checked against the VRAM once
                 // the slots are written (auto is), so on a card it fills a smaller N is the cure: a few hundred slots
                 // can be the difference between 14 and 100 tok/s under WDDM.  Said, never changed.
                 if (!auto_cache)
-                    std::fprintf(stderr, "xestrata serve: the expert cache was set with --expert-cache (%lld slots): a "
+                    std::fprintf(stderr, "icarus serve: the expert cache was set with --expert-cache (%lld slots): a "
                                          "smaller one - or --expert-cache auto, which checks the free VRAM once the "
                                          "slots are written - leaves room; decode can be several times slower with the "
                                          "card this full\n", (long long) xcache.slots());
@@ -9853,10 +9853,10 @@ int main(int argc, char** argv) {
                 const int64_t sf_mib = (int64_t) (sf >> 20);
                 const int later_reserve = o.vram_reserve_later_mib >= 0 ? o.vram_reserve_later_mib : o.vram_reserve_mib;
                 if (sf_mib >= 512)
-                    std::fprintf(stderr, "xestrata serve: GPU %d: %lld MiB of VRAM free with everything loaded\n", stp->dev,
+                    std::fprintf(stderr, "icarus serve: GPU %d: %lld MiB of VRAM free with everything loaded\n", stp->dev,
                                  (long long) sf_mib);
                 else
-                    std::fprintf(stderr, "xestrata serve: GPU %d: %lld MiB of VRAM free with everything loaded - LOW: its "
+                    std::fprintf(stderr, "icarus serve: GPU %d: %lld MiB of VRAM free with everything loaded - LOW: its "
                                          "window graphs are captured on first use and need room too, and a full card can "
                                          "stall a request; add --vram-reserve-later-mib %lld to the config's args (or "
                                          "lower --max-context)\n",
@@ -9999,7 +9999,7 @@ int main(int argc, char** argv) {
             df2_deferred = false;
             ver.taps_off();
             sp.taps_off();
-            if (why != nullptr) std::fprintf(stderr, "xestrata serve: DFlash2 released: %s\n", why);
+            if (why != nullptr) std::fprintf(stderr, "icarus serve: DFlash2 released: %s\n", why);
         };
         // the arms' choice applied: the losers released, the window kept, the learning of the measurement's requests
         // forgotten
@@ -10012,7 +10012,7 @@ int main(int argc, char** argv) {
             const long long free_during = free_mib();
             const strata::spec::DraftProbe judge;
             const strata::spec::ProbeVerdict v = judge.decide(probe_arms, probe_runs, S_mtp);
-            std::fprintf(stderr, "xestrata serve: %s (%.1f s)\n", v.line.c_str(),
+            std::fprintf(stderr, "icarus serve: %s (%.1f s)\n", v.line.c_str(),
                          std::chrono::duration<double>(Clock::now() - probe_t0).count());
             if (v.measured) {
                 if (static_mode < 0) static_selected = v.df2_static;
@@ -10024,7 +10024,7 @@ int main(int argc, char** argv) {
                 // dropped, the run had no drafter at all (the plain engine's same rule, 2026-11-15)
                 if (keep == strata::spec::Drafter::Df2 && df2_deferred &&
                     free_during < (long long) o.vram_reserve_mib) {
-                    std::fprintf(stderr, "xestrata serve: DFlash2 is not kept: with it %lld MiB of VRAM stay free, less "
+                    std::fprintf(stderr, "icarus serve: DFlash2 is not kept: with it %lld MiB of VRAM stay free, less "
                                          "than the %d MiB reserve: the MTP drafts\n", free_during, o.vram_reserve_mib);
                     keep = use_mtp ? strata::spec::Drafter::Mtp : strata::spec::Drafter::None;
                 }
@@ -10037,7 +10037,7 @@ int main(int argc, char** argv) {
                         // a parked or saved conversation carries the draft layer's K/V: that part stays, the rest goes
                         const long long f0 = free_mib();
                         mtp.release_weights(df2_loaded && df2.head_shared());
-                        std::fprintf(stderr, "xestrata serve: the MTP layer's weights, head and buffers released (%lld "
+                        std::fprintf(stderr, "icarus serve: the MTP layer's weights, head and buffers released (%lld "
                                              "MiB of VRAM back); its K/V stays (saved sessions carry it)\n",
                                      free_mib() - f0);
                         if (keep == strata::spec::Drafter::Df2) o.draft_rule = "df2";   // every request: DFlash2
@@ -10048,7 +10048,7 @@ int main(int argc, char** argv) {
                             const bool rebound = df2.load(o.draft_model, 0, e) && df2.bind(wt, g, &native_head, df2_vocab, e);
                             if (rebound) df2.set_max_drafts(S - 1);
                             if (!rebound || !df2.prepare(ver.tap_dev(), e)) {
-                                std::fprintf(stderr, "xestrata serve: DFlash2 could not take its own head (%s): the MTP "
+                                std::fprintf(stderr, "icarus serve: DFlash2 could not take its own head (%s): the MTP "
                                                      "stays\n", e.c_str());
                                 df2_drop(nullptr);
                                 keep = strata::spec::Drafter::Mtp;
@@ -10065,7 +10065,7 @@ int main(int argc, char** argv) {
                 if (df2_loaded) {   // it stays: the prompt path's taps for the whole window
                     std::string e;
                     if (!sp.set_tap_rows(2048, e)) {
-                        std::fprintf(stderr, "xestrata serve: %s: DFlash2 released\n", e.c_str());
+                        std::fprintf(stderr, "icarus serve: %s: DFlash2 released\n", e.c_str());
                         df2_drop(nullptr);
                     }
                 }
@@ -10079,7 +10079,7 @@ int main(int argc, char** argv) {
             policy_is_df2 = df2_loaded;
             drafter_policy = strata::spec::DrafterPolicy();
             sfx.reset();
-            std::fprintf(stderr, "xestrata serve: drafting: %s%s%s; VRAM free %lld MiB before the measurement, %lld with "
+            std::fprintf(stderr, "icarus serve: drafting: %s%s%s; VRAM free %lld MiB before the measurement, %lld with "
                                  "every drafter loaded, %lld now\n",
                          df2_loaded ? "DFlash2"
                          : use_mtp && !drafting_off ? "the MTP"
@@ -10115,7 +10115,7 @@ int main(int argc, char** argv) {
                 if (!fits_model) {
                     df2_drop("its pack is another model's (hidden size, vocabulary or taps)");
                 } else if (left < (keep_free << 20)) {
-                    std::fprintf(stderr, "xestrata serve: DFlash2 is not measured: %lld MiB of VRAM free, it takes about "
+                    std::fprintf(stderr, "icarus serve: DFlash2 is not measured: %lld MiB of VRAM free, it takes about "
                                          "%llu and %lld must stay free (the reserve: it could not stay): the MTP drafts\n",
                                  (long long) (fb >> 20), (unsigned long long) ((df2_shape.bytes + bind) >> 20),
                                  (long long) keep_free);
@@ -10123,7 +10123,7 @@ int main(int argc, char** argv) {
                 } else {
                     const strata::core::OnDevice on_df2(0);
                     if (!df2.load(o.draft_model, 0, e)) {
-                        std::fprintf(stderr, "xestrata serve: DFlash2 not loaded (%s): the MTP drafts\n", e.c_str());
+                        std::fprintf(stderr, "icarus serve: DFlash2 not loaded (%s): the MTP drafts\n", e.c_str());
                         df2_drop(nullptr);
                     } else {
                         if (use_mtp && same_bytes(df2_vocab, o.mtp + "/" + mtp.vocab_file())) {
@@ -10132,14 +10132,14 @@ int main(int argc, char** argv) {
                         }
                         df2_loaded = true;
                         if (!df2.bind(wt, g, &native_head, df2_vocab, e)) {
-                            std::fprintf(stderr, "xestrata serve: DFlash2: %s: the MTP drafts\n", e.c_str());
+                            std::fprintf(stderr, "icarus serve: DFlash2: %s: the MTP drafts\n", e.c_str());
                             df2_drop(nullptr);
                         } else if (free_mib() < (long long) keep_free) {
                             df2_drop("less VRAM than the reserve is left free beside it: it could not stay");
                         } else {
                             df2.set_max_drafts(S - 1);
                             if (!df2.prepare(ver.tap_dev(), e)) {
-                                std::fprintf(stderr, "xestrata serve: DFlash2: %s: the MTP drafts\n", e.c_str());
+                                std::fprintf(stderr, "icarus serve: DFlash2: %s: the MTP drafts\n", e.c_str());
                                 df2_drop(nullptr);
                             } else if (free_mib() < (long long) kProbeFreeMib) {
                                 df2_drop("less VRAM is left free beside it than the measurement needs");
@@ -10163,10 +10163,10 @@ int main(int argc, char** argv) {
                     const strata::GgufFile vf(o.native_head_gguf);
                     prompt = strata::spec::probe_prompt(vf.string_array("tokenizer.ggml.tokens"));
                 } catch (const std::exception& ex) {
-                    std::fprintf(stderr, "xestrata serve: the drafters are not measured (the vocabulary: %s)\n", ex.what());
+                    std::fprintf(stderr, "icarus serve: the drafters are not measured (the vocabulary: %s)\n", ex.what());
                 }
                 if (prompt.empty())
-                    std::fprintf(stderr, "xestrata serve: the drafters are not measured: no prompt from the vocabulary\n");
+                    std::fprintf(stderr, "icarus serve: the drafters are not measured: no prompt from the vocabulary\n");
             }
             if (!prompt.empty()) {
                 std::string ids;
@@ -10189,7 +10189,7 @@ int main(int argc, char** argv) {
                 probe_running = true;
                 probe_t0 = Clock::now();
                 strata::core::window_choices_paused() = true;
-                std::fprintf(stderr, "xestrata serve: measuring the drafters: %zu runs of %d tokens on a %zu-token text "
+                std::fprintf(stderr, "icarus serve: measuring the drafters: %zu runs of %d tokens on a %zu-token text "
                                      "(%lld MiB of VRAM free with every drafter loaded)\n", plan.size(),
                              strata::spec::probe_tokens(), prompt.size(), free_mib());
                 std::fflush(stdout);
@@ -10299,7 +10299,7 @@ int main(int argc, char** argv) {
             }
             relend();
             strata::gpu::mem_info(&free_b, &total_b);
-            std::fprintf(stderr, "xestrata serve: VRAM %lld MiB kept free: the expert cache %lld -> %lld of %lld slots "
+            std::fprintf(stderr, "icarus serve: VRAM %lld MiB kept free: the expert cache %lld -> %lld of %lld slots "
                                  "(%.2f of %.2f GiB), %lld MiB free now, prompt chunk %lld, in %.0f ms%s\n",
                          reserve, (long long) before, (long long) xcache.slots(), (long long) xcache.full_slots(),
                          (double) xcache.mapped_bytes() / 1073741824.0, (double) xcache.full_bytes() / 1073741824.0,
@@ -10457,23 +10457,23 @@ int main(int argc, char** argv) {
             if (conversations.supersedes_richer(sl.ids, {}, sl.checks, sl.cvec)) {
                 // its park would drop the main session's copy of this conversation, and with it the checkpoints the slot does
                 // not hold (upstream c7a0cef13, #4420)
-                std::fprintf(stderr, "xestrata serve: conversation cache: slot %d not parked before its overwrite (a parked copy "
+                std::fprintf(stderr, "icarus serve: conversation cache: slot %d not parked before its overwrite (a parked copy "
                                      "of its conversation holds checkpoints the slot does not; it stays)\n", b);
                 return;
             }
             if (use_mtp && !batch_mtp) {   // no draft K/V of its own: an image without it would not restore beside the drafter
-                std::fprintf(stderr, "xestrata serve: conversation cache: slot %d not parked before its overwrite (its %zu "
+                std::fprintf(stderr, "icarus serve: conversation cache: slot %d not parked before its overwrite (its %zu "
                                      "tokens have no per-slot draft K/V without --batch-mtp)\n", b, sl.ids.size());
                 return;
             }
             if (!strata::gpu::device_sync()) {
-                std::fprintf(stderr, "xestrata serve: conversation cache: slot %d not parked before its overwrite (device "
+                std::fprintf(stderr, "icarus serve: conversation cache: slot %d not parked before its overwrite (device "
                                      "sync failed)\n", b);
                 return;
             }
             std::string why;
             if (batch_mtp && !slot_mtp[(size_t) b]->idle(why)) {
-                std::fprintf(stderr, "xestrata serve: conversation cache: slot %d not parked before its overwrite (%s)\n",
+                std::fprintf(stderr, "icarus serve: conversation cache: slot %d not parked before its overwrite (%s)\n",
                              b, why.c_str());
                 return;
             }
@@ -10484,11 +10484,11 @@ int main(int argc, char** argv) {
                                            batch_mtp ? slot_mtp[(size_t) b]->kv_state() : mtp.kv_state(), false,
                                            what.c_str()}, 0))
                     return;
-                std::fprintf(stderr, "xestrata serve: conversation cache: slot %d not parked before its overwrite (%s)\n",
+                std::fprintf(stderr, "icarus serve: conversation cache: slot %d not parked before its overwrite (%s)\n",
                              b, err.empty() ? "the snapshot failed" : err.c_str());
                 err.clear();
             } catch (const std::bad_alloc&) {
-                std::fprintf(stderr, "xestrata serve: conversation cache: allocation failed; skip parking slot %d\n", b);
+                std::fprintf(stderr, "icarus serve: conversation cache: allocation failed; skip parking slot %d\n", b);
             }
         };
         // one batch window over the active slots only (row t is the t-th active slot): an idle slot is not touched,
@@ -10564,7 +10564,7 @@ int main(int argc, char** argv) {
                 for (int a = 0; a < A; ++a) {
                     strata::core::Grammar& gr = bgram[(size_t) active[a]];
                     if (gr.active() && !gr.fill(tok + first[a], per, bgram_rows.data() + (size_t) first[a] * words)) {
-                        std::fprintf(stderr, "xestrata batch: slot %d: the grammar failed: the rest of its reply is not "
+                        std::fprintf(stderr, "icarus batch: slot %d: the grammar failed: the rest of its reply is not "
                                              "constrained\n", active[a]);
                         gr.stop();
                         std::fill_n(bgram_rows.begin() + (std::ptrdiff_t) ((size_t) first[a] * words),
@@ -10640,7 +10640,7 @@ int main(int argc, char** argv) {
                 bool nf = false;   // #879: a row of this slot held non-finite logits: the slot ends, nothing emitted
                 for (int r = first[a]; r < first[a] + (batch_mtp ? 2 : 1); ++r) nf = nf || ver.nonfinite_in(r);
                 if (nf) {
-                    std::fprintf(stderr, "xestrata batch: non-finite logits (#879) in slot %d at position %lld: it ends "
+                    std::fprintf(stderr, "icarus batch: non-finite logits (#879) in slot %d at position %lld: it ends "
                                          "(BDONE nonfinite) and the next request reads its prompt from token 0\n", b,
                                  (long long) pos[first[a]]);
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
@@ -10654,7 +10654,7 @@ int main(int argc, char** argv) {
                 }
                 strata::core::Grammar& gr = bgram[(size_t) b];
                 if (gr.active() && !gr.commit(outb + first[a], keep[(size_t) b])) {   // its masks made this impossible
-                    std::fprintf(stderr, "xestrata batch: slot %d: the grammar refused a token its mask allowed: the rest "
+                    std::fprintf(stderr, "icarus batch: slot %d: the grammar refused a token its mask allowed: the rest "
                                          "of its reply is not constrained\n", b);
                     gr.stop();
                 }
@@ -10716,7 +10716,7 @@ int main(int argc, char** argv) {
                 else if (!drive.d.usage.empty())
                     std::snprintf(adapt_txt, sizeof adapt_txt, "; adaptive tier: %lld rounds, %lld experts swapped in",
                                   (long long) bt_adapt_rounds, (long long) bt_adapt_swaps);
-                std::fprintf(stderr, "xestrata batch: %lld windows, avg %.2f rows, %.2f ms/window = run %.2f (GPU-reach wait "
+                std::fprintf(stderr, "icarus batch: %lld windows, avg %.2f rows, %.2f ms/window = run %.2f (GPU-reach wait "
                                      "%.2f + CPU experts %.2f) + commit %.2f + emit %.2f + adapt wait %.2f%s; "
                                      "%.1f rows/s over %.0f ms of wall time (admissions included)\n",
                              (long long) bt_windows, (double) bt_rows / w,
@@ -10725,7 +10725,7 @@ int main(int argc, char** argv) {
                              bt_adapt_wait / w, adapt_txt, 1000.0 * (double) bt_rows / std::max(wall, 1e-9), wall);
                 // each slot-window offers one proposal and yields 1 + (accepted) tokens (upstream 70fc0ba4)
                 if (batch_mtp)
-                    std::fprintf(stderr, "xestrata batch: MTP proposals accepted %lld of %lld (%.1f%%)\n",
+                    std::fprintf(stderr, "icarus batch: MTP proposals accepted %lld of %lld (%.1f%%)\n",
                                  (long long) bt_accepted, (long long) (bt_rows - bt_accepted),
                                  100.0 * (double) bt_accepted / (double) std::max<int64_t>(bt_rows - bt_accepted, 1));
                 bt_run = bt_commit = bt_emit = bt_adapt_wait = 0;
@@ -10810,7 +10810,7 @@ int main(int argc, char** argv) {
             return false;
         };
         if (piped)
-            std::fprintf(stderr, "xestrata serve: --batch %d in %d groups of %d, pipelined through %d GPUs\n", o.batch,
+            std::fprintf(stderr, "icarus serve: --batch %d in %d groups of %d, pipelined through %d GPUs\n", o.batch,
                          o.batch_groups, GS, n_pipe);
         // STRATA_PIPE_ADAPT_EVERY=N (opt-in, upstream a3bb38ec4; unset or 0: off, as before): the pipelined groups start
         // no adaptive-tier round of their own (batch_step starts one every --adapt-every windows; pump below never
@@ -10857,7 +10857,7 @@ int main(int argc, char** argv) {
             const strata::core::OnDevice on_last(stage_ver(n_pipe - 1).device());
             for (strata::gpu::Event*& e : pm_copied)
                 if (!strata::gpu::event_create(&e)) {
-                    std::fprintf(stderr, "xestrata serve: XESTRATA_PIPED_MTP: event creation failed\n");
+                    std::fprintf(stderr, "icarus serve: XESTRATA_PIPED_MTP: event creation failed\n");
                     return 1;
                 }
         }
@@ -10947,7 +10947,7 @@ int main(int argc, char** argv) {
                 if (vk.nonfinite_in(t) && bs[(size_t) G.rows[t]].active) {
                     const int b = G.rows[t];
                     BSlot& sl = bs[(size_t) b];
-                    std::fprintf(stderr, "xestrata batch: non-finite logits (#879) in slot %d at position %lld: it ends (BDONE "
+                    std::fprintf(stderr, "icarus batch: non-finite logits (#879) in slot %d at position %lld: it ends (BDONE "
                                          "nonfinite) and the next request reads its prompt from token 0\n", b, (long long) sl.p);
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                     std::printf("BDONE %d %lld nonfinite %.1f\n", b, (long long) sl.produced, ms);
@@ -11209,7 +11209,7 @@ int main(int argc, char** argv) {
                     std::snprintf(pm_txt, sizeof pm_txt, ", %lld of %lld MTP proposals kept", (long long) bt_accepted,
                                   (long long) pm_checked);
                 std::fprintf(stderr,
-                             "xestrata batch (pipelined, %d groups of %d): %lld group-steps, %lld rows in %.0f ms = %.1f "
+                             "icarus batch (pipelined, %d groups of %d): %lld group-steps, %lld rows in %.0f ms = %.1f "
                              "rows/s (admissions included)%s%s\n", o.batch_groups, GS, (long long) bt_windows,
                              (long long) bt_rows, wall, 1000.0 * (double) bt_rows / std::max(wall, 1e-9), pm_txt, pa_txt);
                 pa_rounds = pa_swaps = 0;
@@ -11218,7 +11218,7 @@ int main(int argc, char** argv) {
                 std::string pools;
                 for (int k = 0; k < n_pipe; ++k)
                     pools += " " + std::to_string((int) (stage_ver(k).ms_pool - pipe_pool0[(size_t) k])) + " ms";
-                std::fprintf(stderr, "xestrata batch (pipelined): CPU experts per stage:%s of %.0f ms\n", pools.c_str(),
+                std::fprintf(stderr, "icarus batch (pipelined): CPU experts per stage:%s of %.0f ms\n", pools.c_str(),
                              wall);
                 if (pipe_threads) {   // stage 1's routing counts go back to the one the adaptive tier reads
                     for (size_t i = 0; i < drive.d.usage.size() && i < drive1.d.usage.size(); ++i) {
@@ -11302,7 +11302,7 @@ int main(int argc, char** argv) {
             // --conversation-save: files past their age go between requests too, not only at the next start
             if (disk.enabled() && line != "QUIT" && Clock::now() - disk_expired_at >= std::chrono::minutes(10)) {
                 if (const size_t n = disk.expire())
-                    std::fprintf(stderr, "xestrata serve: conversation save: deleted %zu old file%s\n", n, n == 1 ? "" : "s");
+                    std::fprintf(stderr, "icarus serve: conversation save: deleted %zu old file%s\n", n, n == 1 ? "" : "s");
                 disk_expired_at = Clock::now();
             }
             if (line == "QUIT") break;
@@ -11364,7 +11364,7 @@ int main(int argc, char** argv) {
                         const strata::core::OnDevice od(remote_dev[0]);
                         (void) strata::gpu::mem_info(&hf, &ht);
                     }
-                    std::fprintf(stderr, "xestrata serve: helper GPU %s: %s in %.0f ms\n", on ? "on" : "off",
+                    std::fprintf(stderr, "icarus serve: helper GPU %s: %s in %.0f ms\n", on ? "on" : "off",
                                  on ? "its cache filled from the RAM copy" : "its cache closed",
                                  std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
                     // held_mib: the helper's cache on its card, what the server's VRAM ledger of that card enters
@@ -11398,7 +11398,7 @@ int main(int argc, char** argv) {
                 auto ms = [&] { return std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); };
                 auto refuse = [&](const std::string& why, strata::core::SessionError kind = strata::core::SessionError::invalid,
                                   bool published = false) {
-                    std::fprintf(stderr, "xestrata serve: session %s %s: %s\n", save ? "save" : "restore", path.c_str(),
+                    std::fprintf(stderr, "icarus serve: session %s %s: %s\n", save ? "save" : "restore", path.c_str(),
                                  why.c_str());
                     std::string one = why;   // one protocol line
                     for (char& c : one) if (c == '\n' || c == '\r') c = ' ';
@@ -11486,7 +11486,7 @@ int main(int argc, char** argv) {
                                 if (tail_ckpt_len >= 0 && std::none_of(checks.begin(), checks.end(), [&](const auto& c) {
                                         return int64_t(c.ids.size()) == tail_ckpt_len;
                                     })) tail_ckpt_len = -1;
-                                std::fprintf(stderr, "xestrata serve: save reclaimed %zu checkpoints, %zu parked, "
+                                std::fprintf(stderr, "icarus serve: save reclaimed %zu checkpoints, %zu parked, "
                                                      "%zu host bytes; checking RAM again\n",
                                              freed.checkpoints, freed.parked, freed.bytes);
                             }
@@ -11529,13 +11529,13 @@ int main(int argc, char** argv) {
                             continue;
                         }
                         if (st.dir_flush_unsupported)
-                            std::fprintf(stderr, "xestrata serve: session saved to %s; this filesystem cannot flush a "
+                            std::fprintf(stderr, "icarus serve: session saved to %s; this filesystem cannot flush a "
                                                  "folder, so the new name is not flushed\n", path.c_str());
                     } catch (const std::bad_alloc&) {
                         refuse("not enough RAM to save the session", strata::core::SessionError::memory);
                         continue;
                     }
-                    std::fprintf(stderr, "xestrata serve: session saved %zu tokens, %zu of %zu checkpoints, %zu bytes to %s "
+                    std::fprintf(stderr, "icarus serve: session saved %zu tokens, %zu of %zu checkpoints, %zu bytes to %s "
                                  "in %.1f ms (state %.1f ms)\n", live.size(), kept, checks.size(), bytes,
                                  path.c_str(), ms(), capture_ms);
                     std::printf("SAVED %zu %zu %.1f\n", live.size(), bytes, ms());
@@ -11595,7 +11595,7 @@ int main(int argc, char** argv) {
                         strata::core::ConversationRestore::restored) {
                         // validated above: a failure here is a transfer failure, after device writes began - never
                         // decode from a partial state; the server starts the engine again
-                        std::fprintf(stderr, "xestrata serve: session restore %s: transfer failed: %s\n", path.c_str(),
+                        std::fprintf(stderr, "icarus serve: session restore %s: transfer failed: %s\n", path.c_str(),
                                      err.c_str());
                         std::printf("FATAL restoring the session file failed after the device state was changed: %s\n",
                                     err.c_str());
@@ -11618,11 +11618,11 @@ int main(int argc, char** argv) {
                                 sl.partial = false;
                                 sl.checks.clear();
                             }
-                        std::fprintf(stderr, "xestrata serve: after non-finite logits (#879): the restored session "
+                        std::fprintf(stderr, "icarus serve: after non-finite logits (#879): the restored session "
                                              "replaces the live one; dropped %zu parked conversation%s\n", n_parked,
                                      n_parked == 1 ? "" : "s");
                     }
-                    std::fprintf(stderr, "xestrata serve: session restored %zu tokens, %zu checkpoints, %zu bytes from %s "
+                    std::fprintf(stderr, "icarus serve: session restored %zu tokens, %zu checkpoints, %zu bytes from %s "
                                  "in %.1f ms (read+check %.1f ms)\n", live.size(), checks.size(), bytes, path.c_str(),
                                  ms(), read_ms);
                     std::printf("RESTORED %zu %zu %.1f\n", live.size(), bytes, ms());
@@ -11764,9 +11764,9 @@ int main(int argc, char** argv) {
             if (!dc_tried && !probe_running) {
                 dc_tried = true;
                 if (df2_loaded && use_mtp && mtp.loaded())
-                    std::fprintf(stderr, "xestrata serve: draft costs: off, two drafters are kept (each request picks one)\n");
+                    std::fprintf(stderr, "icarus serve: draft costs: off, two drafters are kept (each request picks one)\n");
                 else
-                    std::fprintf(stderr, "xestrata serve: %s\n", dcosts.open(policy, o.draft_costs, strata::spec::draft_costs_key(
+                    std::fprintf(stderr, "icarus serve: %s\n", dcosts.open(policy, o.draft_costs, strata::spec::draft_costs_key(
                                      argc, argv, strata::core::devices_key_text(), o.draft_costs_key)).c_str());
             }
             dcosts.request_start();
@@ -11829,7 +11829,7 @@ int main(int argc, char** argv) {
                         if (got == 0) break;
                         if (got != 5 || hdr[0] != 0x31455653 || hdr[1] < 1 || hdr[2] < 1 || hdr[3] < 1 ||
                             (int64_t) hdr[2] * hdr[3] != hdr[1] || hdr[4] != (int32_t) g.n_embd) {
-                            ve = "bad embeddings file (expected xestrata-vision records of width " +
+                            ve = "bad embeddings file (expected icarus-vision records of width " +
                                  std::to_string((long long) g.n_embd) + ")";
                             break;
                         }
@@ -11968,7 +11968,7 @@ int main(int argc, char** argv) {
                         sl.checks.clear();
                         ++n_slots;
                     }
-                std::fprintf(stderr, "xestrata serve: after non-finite logits (#879): dropped the live session, %zu "
+                std::fprintf(stderr, "icarus serve: after non-finite logits (#879): dropped the live session, %zu "
                                      "checkpoint%s, %zu parked conversation%s and %zu idle slot%s (%zu running slot%s "
                                      "not kept after their reply); reading this prompt from token 0\n", n_checks,
                              n_checks == 1 ? "" : "s", n_parked, n_parked == 1 ? "" : "s", n_slots,
@@ -12053,7 +12053,7 @@ int main(int argc, char** argv) {
                     const std::vector<ImgKey> now = imgs_below(req_imgs, deep);
                     size_t k = 0;
                     while (k < now.size() && k < deep_imgs->size() && now[k] == (*deep_imgs)[k]) ++k;
-                    std::fprintf(stderr, "xestrata serve: conversation cache: the state at %lld tokens has this prompt's "
+                    std::fprintf(stderr, "icarus serve: conversation cache: the state at %lld tokens has this prompt's "
                                          "tokens but picture %zu (at token %lld) is not the same as when it was saved: it "
                                          "cannot be reused (#2228)\n", (long long) deep,
                                  k + 1, (long long) (k < now.size() ? now[k].start : -1));
@@ -12072,7 +12072,7 @@ int main(int argc, char** argv) {
                 const size_t need = disk.load_bytes(saved.index);
                 if (!strata::core::conversation_memory_admit(strata::core::available_host_bytes(), need,
                                                              floor)) {
-                    std::fprintf(stderr, "xestrata serve: conversation save: skip reading %zu MiB (physical RAM "
+                    std::fprintf(stderr, "icarus serve: conversation save: skip reading %zu MiB (physical RAM "
                                          "admission)\n", need >> 20);
                 } else {
                     const auto t0 = Clock::now();
@@ -12085,14 +12085,14 @@ int main(int argc, char** argv) {
                             in_tokens = saved.tokens;
                             in_live = saved.live;
                             in_source = "disk";
-                            std::fprintf(stderr, "xestrata serve: conversation save: read %zu MiB in %.1f ms\n",
+                            std::fprintf(stderr, "icarus serve: conversation save: read %zu MiB in %.1f ms\n",
                                          need >> 20,
                                          std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
                         } else {
-                            std::fprintf(stderr, "xestrata serve: conversation save: %s\n", de.c_str());
+                            std::fprintf(stderr, "icarus serve: conversation save: %s\n", de.c_str());
                         }
                     } catch (const std::bad_alloc&) {
-                        std::fprintf(stderr, "xestrata serve: conversation save: allocation failed; reading the prompt\n");
+                        std::fprintf(stderr, "icarus serve: conversation save: allocation failed; reading the prompt\n");
                     }
                 }
             }
@@ -12111,7 +12111,7 @@ int main(int argc, char** argv) {
             // the whole image is checked before the outgoing state is parked or overwritten: an invalid one is
             // dropped and the request falls back to the prefix it had
             if (incoming && !snapshot_validate(*incoming, err)) {
-                std::fprintf(stderr, "xestrata serve: conversation cache: discard invalid snapshot from %s (%s)\n",
+                std::fprintf(stderr, "icarus serve: conversation cache: discard invalid snapshot from %s (%s)\n",
                              in_source, err.c_str());
                 incoming.reset();
                 err.clear();
@@ -12119,7 +12119,7 @@ int main(int argc, char** argv) {
             if (borrow) {
                 const strata::core::SavedConversation* donor = conversations.find(parked.serial);
                 if (donor == nullptr || !snapshot_validate(*donor, err)) {
-                    std::fprintf(stderr, "xestrata serve: conversation cache: cannot borrow from a parked conversation "
+                    std::fprintf(stderr, "icarus serve: conversation cache: cannot borrow from a parked conversation "
                                          "(%s)\n", err.empty() ? "gone" : err.c_str());
                     borrow = false;
                     err.clear();
@@ -12171,7 +12171,7 @@ int main(int argc, char** argv) {
                 if (blocked) {
                     // the outgoing conversation fits only in the donor's room: it keeps its place, the donor is
                     // taken whole as before (it was validated above)
-                    std::fprintf(stderr, "xestrata serve: conversation cache: no room beside the parked conversation "
+                    std::fprintf(stderr, "icarus serve: conversation cache: no room beside the parked conversation "
                                          "this request starts with; taking it instead of borrowing\n");
                     borrow = false;
                     if (const size_t at = conversations.index_of(parked.serial); at != SIZE_MAX)
@@ -12193,7 +12193,7 @@ int main(int argc, char** argv) {
                 const auto t0 = Clock::now();
                 if (!copy_from_slot(slot_source, slot_ck, err)) {
                     // the main session may be half written: read this prompt from the start
-                    std::fprintf(stderr, "xestrata batch: restoring slot %d failed (%s); reading the prompt\n",
+                    std::fprintf(stderr, "icarus batch: restoring slot %d failed (%s); reading the prompt\n",
                                  slot_source, err.c_str());
                     err.clear();
                     live.clear();
@@ -12223,7 +12223,7 @@ int main(int argc, char** argv) {
                                 std::equal(c.ids.begin(), c.ids.end(), copied_back.begin()))
                                 checks.push_back(c);
                     } catch (const std::bad_alloc&) {
-                        std::fprintf(stderr, "xestrata batch: slot %d: its shorter checkpoints were not all copied (out of "
+                        std::fprintf(stderr, "icarus batch: slot %d: its shorter checkpoints were not all copied (out of "
                                              "memory); the rest are skipped\n", slot_source);
                     }
                     if (slot_ck != nullptr) {
@@ -12236,7 +12236,7 @@ int main(int argc, char** argv) {
                     live_imgs.clear();
                     resume = slot_tokens;
                     from_live = true;
-                    std::fprintf(stderr, "xestrata batch: slot %d gave back %lld tokens of this conversation (%s) in "
+                    std::fprintf(stderr, "icarus batch: slot %d gave back %lld tokens of this conversation (%s) in "
                                  "%.1f ms\n", slot_source, (long long) slot_tokens,
                                  slot_ck != nullptr ? "its turn checkpoint" : "all it holds",
                                  std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
@@ -12273,7 +12273,7 @@ int main(int argc, char** argv) {
                 resume = parked.tokens;
                 from_live = false;
                 conversations.count_borrow();
-                std::fprintf(stderr, "xestrata serve: conversation cache: borrowed %lld tokens from a parked "
+                std::fprintf(stderr, "icarus serve: conversation cache: borrowed %lld tokens from a parked "
                              "conversation, which stays parked, in %.1f ms; parked=%zu bytes=%zu borrowed=%zu\n",
                              (long long) resume, std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
                              conversations.size(), conversations.bytes(), conversations.borrowed());
@@ -12296,7 +12296,7 @@ int main(int argc, char** argv) {
                         std::printf("ERR verifying restored draft KV: %s\n", err.c_str());
                         return 1;
                     }
-                    std::fprintf(stderr, "xestrata serve: SNAPSHOT_VERIFY draft=%016llx cells=%lld mode=%d source=%s "
+                    std::fprintf(stderr, "icarus serve: SNAPSHOT_VERIFY draft=%016llx cells=%lld mode=%d source=%s "
                                          "resident=%lld\n",
                                  (unsigned long long) draft_hash, (long long) incoming->kv.back().cells,
                                  mtp.kv_state().kv_mode, in_source,
@@ -12312,7 +12312,7 @@ int main(int argc, char** argv) {
                 if (strata::env_get("SNAPSHOT_FULL_CAPTURE") == nullptr && conv_stages.empty())
                     conversations.retain(std::move(incoming->kv), int64_t(live.size()), live);
                 incoming.reset();   // the running state and checkpoint copies are not needed any more
-                std::fprintf(stderr, "xestrata serve: conversation cache: restored %lld tokens (%s, from %s) in %.1f ms; "
+                std::fprintf(stderr, "icarus serve: conversation cache: restored %lld tokens (%s, from %s) in %.1f ms; "
                                      "parked=%zu bytes=%zu\n",
                              (long long) resume, from_live ? "live" : "checkpoint", in_source,
                              std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
@@ -12378,7 +12378,7 @@ int main(int argc, char** argv) {
                         strata::gpu::stream_sync(st->stream);
                     }
                     reread_to = resume;
-                    std::fprintf(stderr, "xestrata serve: XESTRATA_CKPT_REREAD: reading %lld tokens again instead of "
+                    std::fprintf(stderr, "icarus serve: XESTRATA_CKPT_REREAD: reading %lld tokens again instead of "
                                          "restoring\n", (long long) resume);
                 } else if (c == nullptr || !checkpoint_restore(*c, ss, g) || c->stage_parts.size() != stages.size() ||
                            !restore_stages(*c)) {
@@ -12426,7 +12426,7 @@ int main(int argc, char** argv) {
             if (short_read_off_once) {   // upstream #3465: the request after non-finite logits in a prompt window
                 short_read_off_once = false;
                 req_short_read = 0;
-                std::fprintf(stderr, "xestrata serve: after non-finite logits in a prompt window (#3465): this request reads "
+                std::fprintf(stderr, "icarus serve: after non-finite logits in a prompt window (#3465): this request reads "
                                      "its whole prompt through the batched path, none of it through the verify windows\n");
             }
             auto windows_ok = [&](int64_t a, int64_t b) -> bool {
@@ -12477,7 +12477,7 @@ int main(int argc, char** argv) {
                     if (const char* q = std::strstr(buf, "run=")) pl_run = std::strtol(q + 4, nullptr, 10) != 0;
                     if (const char* q = std::strstr(buf, "force_miss=")) pl_force_miss = std::max(0, (int) std::strtol(q + 11, nullptr, 10));
                     if (const char* q = std::strstr(buf, "short_read=")) req_short_read = std::max(0LL, std::strtoll(q + 11, nullptr, 10));
-                    std::fprintf(stderr, "xestrata pipeline switch: pw=%d theta=%.3f lazy=%d run=%d force_miss=%d short_read=%lld\n",
+                    std::fprintf(stderr, "icarus pipeline switch: pw=%d theta=%.3f lazy=%d run=%d force_miss=%d short_read=%lld\n",
                                  pl_pw, pl_theta, pl_lazy ? 1 : 0, pl_run ? 1 : 0, pl_force_miss, (long long) req_short_read);
                 }
             }
@@ -12795,7 +12795,7 @@ int main(int argc, char** argv) {
                         const double misses = std::max(0.0, (double) g.n_layers * experts - (double) xcache.slots());
                         const int64_t old_chunks = (b0 - a0 + sp.chunk() - 1) / sp.chunk();
                         const int64_t new_chunks = candidate > 0 ? (b0 - a0 + candidate - 1) / candidate : old_chunks;
-                        std::fprintf(stderr, "xestrata serve: prompt scratch planning: free %zu MiB, head %llu MiB, "
+                        std::fprintf(stderr, "icarus serve: prompt scratch planning: free %zu MiB, head %llu MiB, "
                                              "reserve %llu MiB, candidate %lld, scratch %llu MiB\n", free >> 20,
                                      (unsigned long long) (hb >> 20), (unsigned long long) (reserve >> 20),
                                      (long long) candidate, (unsigned long long) (needed >> 20));
@@ -12831,7 +12831,7 @@ int main(int argc, char** argv) {
                                      main_cs, e, xcache.device_slot(lend_first), borrow_bytes)) return false;
                         sp.set_stats(result);
                         lend_first_now = lend_first;
-                        std::fprintf(stderr, "xestrata serve: temporary prompt scratch: %lld tokens, %.1f ms including "
+                        std::fprintf(stderr, "icarus serve: temporary prompt scratch: %lld tokens, %.1f ms including "
                                              "draft head parking and restore\n", (long long) candidate,
                                      std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
                         if (!ok) return false;
@@ -12841,7 +12841,7 @@ int main(int argc, char** argv) {
                     }
                     // the measured share, which setup's warm-up writes into the config (--prefill-cpu-share)
                     if (strata::prefill::cpu_share_setting() < 0.0 && sp.stats().experts_cpu > cpu0)
-                        std::fprintf(stderr, "xestrata serve: prefill CPU share %.2f (measured)\n", sp.stats().cpu_share);
+                        std::fprintf(stderr, "icarus serve: prefill CPU share %.2f (measured)\n", sp.stats().cpu_share);
                     return true;
                 }
                 const int64_t C = std::max<int64_t>(sp.chunk(), 1);
@@ -12897,14 +12897,14 @@ int main(int argc, char** argv) {
                                     sl.checks.push_back(c);
                             yielded_at = q;
                             yielded_slot = ys;
-                            std::fprintf(stderr, "xestrata batch: the prompt read gives way at %lld of %lld tokens; slot %d "
+                            std::fprintf(stderr, "icarus batch: the prompt read gives way at %lld of %lld tokens; slot %d "
                                                  "holds it (copied in %.1f ms)\n", (long long) q, (long long) n, ys,
                                          std::chrono::duration<double, std::milli>(Clock::now() - ty).count());
                             e = "yield";
                             return false;
                         }
                         if (can) bs[(size_t) ys].cached = false;   // half written
-                        std::fprintf(stderr, "xestrata batch: BYIELD %d not taken at %lld of %lld%s%s\n", ys, (long long) q,
+                        std::fprintf(stderr, "icarus batch: BYIELD %d not taken at %lld of %lld%s%s\n", ys, (long long) q,
                                      (long long) n, ye.empty() ? "" : ": ", ye.c_str());
                     }
                     if (decode_share <= 0.0 || !batch_on()) continue;
@@ -12923,7 +12923,7 @@ int main(int argc, char** argv) {
                     ++il_parts;
                     il_ms += std::chrono::duration<double, std::milli>(Clock::now() - td).count();
                     if (trace) {
-                        std::fprintf(stderr, "xestrata trace: prompt chunk to %lld, then the slots decoded %.0f ms\n",
+                        std::fprintf(stderr, "icarus trace: prompt chunk to %lld, then the slots decoded %.0f ms\n",
                                      (long long) q, std::chrono::duration<double, std::milli>(Clock::now() - td).count());
                         std::fflush(stderr);
                     }
@@ -12946,7 +12946,7 @@ int main(int argc, char** argv) {
                 if (req_temperature > 0.0f && o.batch <= 0) {
                     req_kind_g = strata::spec::DrafterPolicy::kind_of(ids.data(), n);
                     req_gumbel = gumbel_policy.choose(req_kind_g, n, true) == strata::spec::DrafterPolicy::Second;
-                    std::fprintf(stderr, "xestrata serve: XESTRATA_SPEC_GUMBEL=auto: %s for this request "
+                    std::fprintf(stderr, "icarus serve: XESTRATA_SPEC_GUMBEL=auto: %s for this request "
                                          "(learned %.2f tok/s off, %.2f on)\n",
                                  req_gumbel ? "on" : "off",
                                  gumbel_policy.tps(req_kind_g, n, strata::spec::DrafterPolicy::First),
@@ -12985,7 +12985,7 @@ int main(int argc, char** argv) {
                 const bool want = req_aux_cpus < 0 ? aux_start : req_aux_cpus != 0;
                 strata::aux_cpus::set_enabled(want);
                 if (want != was_on)
-                    std::fprintf(stderr, "xestrata serve: aux cpus %s for this request%s\n",
+                    std::fprintf(stderr, "icarus serve: aux cpus %s for this request%s\n",
                                  strata::aux_cpus::enabled() ? "ON" : "off",
                                  want && !strata::aux_cpus::enabled() ? " (asked for, but no CPU is spare: see the start-up line)" : "");
             }
@@ -13042,14 +13042,14 @@ int main(int argc, char** argv) {
             };
             if (req_pin > 0) {
                 if (o.prompt_cache < 3 || !req_ckpt)
-                    std::fprintf(stderr, "xestrata serve: pin=%lld ignored: %s\n", (long long) req_pin,
+                    std::fprintf(stderr, "icarus serve: pin=%lld ignored: %s\n", (long long) req_pin,
                                  req_ckpt ? "it needs --prompt-cache 3 or more" : "ckpt=0 keeps no checkpoint");
                 else if (req_pin >= n - 1)
-                    std::fprintf(stderr, "xestrata serve: pin=%lld ignored: the prefix must be shorter than the prompt "
+                    std::fprintf(stderr, "icarus serve: pin=%lld ignored: the prefix must be shorter than the prompt "
                                  "(%lld tokens)\n", (long long) req_pin, (long long) n);
                 else if (req_pin > read_from) pin_at = req_pin;
                 else if (!pin_checkpoint(req_pin))
-                    std::fprintf(stderr, "xestrata serve: pin=%lld: the cache has no checkpoint there to pin (it resumed from "
+                    std::fprintf(stderr, "icarus serve: pin=%lld: the cache has no checkpoint there to pin (it resumed from "
                                  "%lld)\n", (long long) req_pin, (long long) read_from);
             }
             std::vector<int64_t> cuts = {reread_to, root_at, message_at, turn_at, n - 1};
@@ -13086,7 +13086,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (trace) {
-                    std::fprintf(stderr, "xestrata trace: read %lld tokens (%s) in %.1f ms\n", (long long) (to - at),
+                    std::fprintf(stderr, "icarus trace: read %lld tokens (%s) in %.1f ms\n", (long long) (to - at),
                                  win ? "windows" : "batched",
                                  std::chrono::duration<double, std::milli>(Clock::now() - tsp).count());
                     std::fflush(stderr);
@@ -13097,7 +13097,7 @@ int main(int argc, char** argv) {
                 }
                 if (!sp_ok) {
                     if (yielded_at < 0 && (batch_fatal || !stop_req.load())) {
-                        std::fprintf(stderr, "xestrata serve: %s\n", err.c_str());
+                        std::fprintf(stderr, "icarus serve: %s\n", err.c_str());
                         std::printf("ERR %s\n", err.c_str());
                         return 1;
                     }
@@ -13114,13 +13114,13 @@ int main(int argc, char** argv) {
                         std::printf("ERR saving a conversation checkpoint failed\n");
                         return 1;
                     }
-                    std::fprintf(stderr, "xestrata serve: checkpoint at %lld skipped: its state could not be copied out (see "
+                    std::fprintf(stderr, "icarus serve: checkpoint at %lld skipped: its state could not be copied out (see "
                                          "above); the request goes on without it\n", (long long) to);
                 }
                 if (to == pin_at && !pin_checkpoint(pin_at))
-                    std::fprintf(stderr, "xestrata serve: pin=%lld: its checkpoint was not kept\n", (long long) pin_at);
+                    std::fprintf(stderr, "icarus serve: pin=%lld: its checkpoint was not kept\n", (long long) pin_at);
                 if (trace && to == message_at)
-                    std::fprintf(stderr, "xestrata serve: message boundary checkpoint: %lld tokens, %lld tail\n",
+                    std::fprintf(stderr, "icarus serve: message boundary checkpoint: %lld tokens, %lld tail\n",
                                  (long long) message_at, (long long) (turn_at - message_at));
             }
             const auto tref = Clock::now();
@@ -13136,7 +13136,7 @@ int main(int argc, char** argv) {
             if (!o.short_read_given) {
                 const int64_t lim = sr_cost.limit_now(read_from);
                 if (lim >= 0 && (sr_cost.said < 0 || std::llabs(lim - sr_cost.said) * 4 > std::max<int64_t>(sr_cost.said, 4))) {
-                    std::fprintf(stderr, "xestrata serve: short reads go through the verify windows up to %lld tokens (a "
+                    std::fprintf(stderr, "icarus serve: short reads go through the verify windows up to %lld tokens (a "
                                  "window token %.1f ms, a batched read %.0f ms + %.1f ms a token)\n", (long long) lim,
                                  sr_cost.window_ms(read_from), sr_cost.batched_ms(0, read_from),
                                  sr_cost.batched_ms(1, read_from) - sr_cost.batched_ms(0, read_from));
@@ -13145,7 +13145,7 @@ int main(int argc, char** argv) {
             }
             tr("prompt done (slots refilled)");
             if (il_parts > 0)
-                std::fprintf(stderr, "xestrata batch: the prompt was read in %lld parts, the slots decoding %.0f ms between "
+                std::fprintf(stderr, "icarus batch: the prompt was read in %lld parts, the slots decoding %.0f ms between "
                                      "them\n", (long long) il_parts + 1, il_ms);
             const double prompt_ms = std::chrono::duration<double, std::milli>(Clock::now() - r0).count();
             std::printf("REUSED %lld\n", (long long) resume);   // the prompt is read; the first window comes next
@@ -13275,7 +13275,7 @@ int main(int argc, char** argv) {
             if (pl_serial != nullptr) {   // said once per reason
                 static std::set<std::string> said;
                 if (said.insert(pl_serial).second)
-                    std::fprintf(stderr, "xestrata serve: --pipeline-windows: a request with %s decodes serially\n",
+                    std::fprintf(stderr, "icarus serve: --pipeline-windows: a request with %s decodes serially\n",
                                  pl_serial);
             }
             if (pl_want && pl_serial == nullptr && !cancelled && produced_n < max_new && kvg.on &&
@@ -13356,7 +13356,7 @@ int main(int argc, char** argv) {
                 // window in flight keeps spinning on a flag nobody raises (the asynchronous tier's job does host work
                 // alone: it ends)
                 auto die = [&](const std::string& m) -> int {
-                    std::fprintf(stderr, "xestrata serve: pipelined decode: %s\n", m.c_str());
+                    std::fprintf(stderr, "icarus serve: pipelined decode: %s\n", m.c_str());
                     strata::core::diag_pipeline_fn().store(nullptr);
                     strata::core::release_gpu_waits(stderr);
                     if (ajob) {
@@ -13673,7 +13673,7 @@ int main(int argc, char** argv) {
                                 b_done = true;
                                 pl_tr("CD", A.seq, chain_kind, (int) (1000.0f * B.p_on));
                                 if (pl_log)
-                                    std::fprintf(stderr, "xestrata pipeline: chain %d for p=%lld T=%d: B T=%d p_on %.3f (%d "
+                                    std::fprintf(stderr, "icarus pipeline: chain %d for p=%lld T=%d: B T=%d p_on %.3f (%d "
                                                          "outputs)\n", chain_kind, (long long) A.p, A.T, B.T, B.p_on, k);
                             }
                         }
@@ -13809,7 +13809,7 @@ int main(int argc, char** argv) {
                         last_verdict = now;
                     }
                     if (pl_log)
-                        std::fprintf(stderr, "xestrata pipeline: verdict p=%lld T=%d a=%d B %s%s\n", (long long) A.p, A.T, a,
+                        std::fprintf(stderr, "icarus pipeline: verdict p=%lld T=%d a=%d B %s%s\n", (long long) A.p, A.T, a,
                                      B.launched ? "launched" : B.ready ? "ready" : "none", on ? " ON" : "");
                     x = outp[(size_t) a];
                     p = A.p + a + 1;
@@ -13921,14 +13921,14 @@ int main(int argc, char** argv) {
                 dt_run += pl_ms;
                 if (dec_timing) {
                     auto avg = [](double s_, double n_) { return n_ > 0 ? s_ / n_ : 0.0; };
-                    std::fprintf(stderr, "xestrata pipeline: %lld windows in %.0f ms (%.2f ms/window): %lld speculative, %lld on "
+                    std::fprintf(stderr, "icarus pipeline: %lld windows in %.0f ms (%.2f ms/window): %lld speculative, %lld on "
                                          "the path, %lld rolled back, %lld below the gate (p_on %.2f); %lld chains, %.2f "
                                          "outputs each%s; %lld lookup-run windows\n",
                                  (long long) dec_windows, pl_ms, avg(pl_ms, (double) dec_windows), (long long) pl_spec,
                                  (long long) pl_on, (long long) pl_undo, (long long) pl_gate, pl_guess.threshold(false),
                                  (long long) pl_chains, avg((double) pl_steps, (double) pl_chains), lazy ? " (lazy)" : "",
                                  (long long) pl_runs);
-                    std::fprintf(stderr, "xestrata pipeline classes: fresh %.0f windows %.2f ms %.2f tok | speculative %.0f "
+                    std::fprintf(stderr, "icarus pipeline classes: fresh %.0f windows %.2f ms %.2f tok | speculative %.0f "
                                          "windows %.2f ms %.2f tok | forced-chain disagreements %lld, chain late %lld\n",
                                  cls_n[0], avg(cls_ms[0], cls_n[0]), avg(cls_tok[0], cls_n[0]), cls_n[1],
                                  avg(cls_ms[1], cls_n[1]), avg(cls_tok[1], cls_n[1]), (long long) pl_disagree,
@@ -13940,7 +13940,7 @@ int main(int argc, char** argv) {
                             std::snprintf(b, sizeof b, " %.1f:%lld/%lld", i / 10.0, (long long) cal_on[i], (long long) cal_n[i]);
                             cal += b;
                         }
-                    std::fprintf(stderr, "xestrata pipeline calibration (p_on decile: on/scored):%s\n", cal.c_str());
+                    std::fprintf(stderr, "icarus pipeline calibration (p_on decile: on/scored):%s\n", cal.c_str());
                 }
             }
             if (!pcie_move_decided && !probe_running && drive.d.pcie_split == pcie_split_ptr)
@@ -14068,7 +14068,7 @@ int main(int argc, char** argv) {
                     return 1;
                 }
                 if (grammar.active() && !grammar.fill(window.data(), T, grammar_rows.data())) {
-                    std::fprintf(stderr, "xestrata serve: the grammar failed: the rest of this reply is not constrained\n");
+                    std::fprintf(stderr, "icarus serve: the grammar failed: the rest of this reply is not constrained\n");
                     grammar.stop();
                     if (!ver.set_allowed(nullptr, 0, err)) { std::printf("ERR %s\n", err.c_str()); return 1; }
                 }
@@ -14099,7 +14099,7 @@ int main(int argc, char** argv) {
                         const std::string path = std::string(fl) + "." + std::to_string(fl_n++);
                         std::FILE* f = ver.copy_logits(0, row.data()) ? std::fopen(path.c_str(), "wb") : nullptr;
                         if (f == nullptr || std::fwrite(row.data(), sizeof(float), row.size(), f) != row.size())
-                            std::fprintf(stderr, "xestrata serve: XESTRATA_DUMP_FIRST_LOGITS: cannot write %s\n", path.c_str());
+                            std::fprintf(stderr, "icarus serve: XESTRATA_DUMP_FIRST_LOGITS: cannot write %s\n", path.c_str());
                         if (f) std::fclose(f);
                     }
                 }
@@ -14124,7 +14124,7 @@ int main(int argc, char** argv) {
                     }
                     std::string fe;
                     if (!ver.window_logprobs(fol_tg.data(), a + 1, p, 248046, fol_lp, fe))
-                        std::fprintf(stderr, "xestrata serve: XESTRATA_FOLLOW_LOGPOS: %s\n", fe.c_str());
+                        std::fprintf(stderr, "icarus serve: XESTRATA_FOLLOW_LOGPOS: %s\n", fe.c_str());
                 }
                 // the reply ends at its first stop token: the drafts after it (an accepted "\n<|endoftext|>" after
                 // <|im_end|>) stay out of the session, as plain's spec_step keeps them out.  In it they made the session
@@ -14136,7 +14136,7 @@ int main(int argc, char** argv) {
                         break;
                     }
                 if (grammar.active() && !grammar.commit(outv.data(), a + 1)) {   // the masks made this impossible
-                    std::fprintf(stderr, "xestrata serve: the grammar refused a token its mask allowed: the rest of this "
+                    std::fprintf(stderr, "icarus serve: the grammar refused a token its mask allowed: the rest of this "
                                          "reply is not constrained\n");
                     grammar.stop();
                     if (!ver.set_allowed(nullptr, 0, err)) { std::printf("ERR %s\n", err.c_str()); return 1; }
@@ -14160,7 +14160,7 @@ int main(int argc, char** argv) {
                     for (int st = 0; st < n_stages; ++st) stage_ver(st).add_routing(drive.d.usage.data(), g.n_expert, a + 1);
                 if (adapt_auto && !probe_running && produced_n >= kAdaptDecideAt) {
                     adapt_auto = false;
-                    adapt_period = auto_adapt_period(ver, adapt_period, srcp == &src && !src.complement_ready(), "xestrata serve");
+                    adapt_period = auto_adapt_period(ver, adapt_period, srcp == &src && !src.complement_ready(), "icarus serve");
                 }
                 if (!drive.d.usage.empty() && !ajob && !probe_running &&
                     (adapt_period > 0 ? (p + a + 1) / adapt_period > p / adapt_period : ((rounds + 1) % o.adapt_every) == 0))
@@ -14329,7 +14329,7 @@ int main(int argc, char** argv) {
                                          return true;
                                      }), checks.end());
                         c.reply = true;
-                        std::fprintf(stderr, "xestrata serve: checkpoint at %lld tokens, in the reply\n", (long long) reply_ck);
+                        std::fprintf(stderr, "icarus serve: checkpoint at %lld tokens, in the reply\n", (long long) reply_ck);
                         keep_checkpoint(std::move(c), reply_ck, false);
                     } else if (!strata::gpu::device_sync()) {
                         std::printf("ERR saving a reply checkpoint failed\n");
@@ -14339,7 +14339,7 @@ int main(int argc, char** argv) {
             }
             const double decode_ms = std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
             if (req_df2 && strata::env_auto("DF2_BLOCK_LOG") == 1)
-                std::fprintf(stderr, "xestrata dflash2: block rounds 8=%lld 16=%lld static=%d\n",
+                std::fprintf(stderr, "icarus dflash2: block rounds 8=%lld 16=%lld static=%d\n",
                              (long long) (df2.rounds_short - df2_short0), (long long) (df2.rounds_wide - df2_wide0),
                              (int) req_static);
             if (req_probe == -1 && decode_ms > 0.0) {   // the warm-up: the counted runs about a second of decode each
@@ -14355,7 +14355,7 @@ int main(int argc, char** argv) {
             if (df2_loaded && req_kind != 0 && req_probe == -2)   // --draft auto learn: this request's measured decode speed
                 drafter_policy.observe(req_kind, n, req_df2 ? strata::spec::DrafterPolicy::Df2
                                                             : strata::spec::DrafterPolicy::Mtp, produced_n, decode_ms);
-            if (const std::string m = dcosts.request_end(); !m.empty()) std::fprintf(stderr, "xestrata serve: %s\n", m.c_str());
+            if (const std::string m = dcosts.request_end(); !m.empty()) std::fprintf(stderr, "icarus serve: %s\n", m.c_str());
             if (gumbel_auto && req_kind_g != 0 && decode_ms > 0.0)   // XESTRATA_SPEC_GUMBEL=auto learn: the same speed
                 gumbel_policy.observe(req_kind_g, n, req_gumbel ? strata::spec::DrafterPolicy::Second
                                                                 : strata::spec::DrafterPolicy::First,
@@ -14370,7 +14370,7 @@ int main(int argc, char** argv) {
                 const double w = (double) dec_windows, L = (double) g.n_layers;
                 // the named parts add up to ms/window: `other` is the decode time they leave (upstream 2251053b4)
                 const double dt_other = decode_ms - dt_pre - dt_run - dt_commit - dt_draft - dt_join;
-                std::fprintf(stderr, "xestrata decode timing: %lld windows, avg T %.2f, %.2f tokens/window, %.2f ms/window = "
+                std::fprintf(stderr, "icarus decode timing: %lld windows, avg T %.2f, %.2f tokens/window, %.2f ms/window = "
                                      "before the window %.2f + verify %.2f (GPU-reach wait %.2f + per-layer host %.2f [plan "
                                      "%.2f actq %.2f jobs %.2f CPU %.2f] + stage %.2f) + commit/emit %.2f + draft %.2f + "
                                      "adapt join %.2f + other %.2f; per layer-window: CPU experts %.2f (%.2f entries), VRAM "
@@ -14386,9 +14386,9 @@ int main(int argc, char** argv) {
                     const std::string pr = stage_ver(st).profile_report();
                     if (pr.empty()) continue;
                     if (st == 0)   // the first card's line keeps its text
-                        std::fprintf(stderr, "xestrata decode GPU stages (millions of device-clock ticks per window):%s\n", pr.c_str());
+                        std::fprintf(stderr, "icarus decode GPU stages (millions of device-clock ticks per window):%s\n", pr.c_str());
                     else
-                        std::fprintf(stderr, "xestrata decode GPU stages, stage %d (millions of device-clock ticks per window):%s\n",
+                        std::fprintf(stderr, "icarus decode GPU stages, stage %d (millions of device-clock ticks per window):%s\n",
                                      st, pr.c_str());
                 }
             }
@@ -14439,7 +14439,7 @@ int main(int argc, char** argv) {
                         std::snprintf(b, sizeof(b), "%04llx ", (unsigned long long) (hash_dev((const uint8_t*) ss.gdn_state + i * per, per, 1469598103934665603ull) & 0xffff));
                         s += b;
                     }
-                    std::fprintf(stderr, "xestrata serve: STATE_HASH_GDN %s\n", s.c_str());
+                    std::fprintf(stderr, "icarus serve: STATE_HASH_GDN %s\n", s.c_str());
                 }
                 uint64_t h_ple = hash_dev(ss.ple_hist, ss.ple_hist ? z.ple : 0, 1469598103934665603ull);
                 uint64_t h_tail = 1469598103934665603ull, h_pool = h_tail, h_kv = h_tail, h_stale = h_tail;
@@ -14487,7 +14487,7 @@ int main(int argc, char** argv) {
                 const int64_t mL = std::min<int64_t>(L, ms.max_cells);
                 for (const auto& [pool, w] : kv_arrays(ms))
                     if (pool != nullptr) h_mtp = hash_cells(pool, w, 0, mL, h_mtp);
-                std::fprintf(stderr, "xestrata serve: STATE_HASH L=%lld gdn=%016llx ple=%016llx tail=%016llx pooled=%016llx "
+                std::fprintf(stderr, "icarus serve: STATE_HASH L=%lld gdn=%016llx ple=%016llx tail=%016llx pooled=%016llx "
                                      "kv=%016llx mtp=%016llx stale=%016llx dead=%016llx pooled_full=%016llx ple_prev=%d,%d\n",
                              (long long) L,
                              (unsigned long long) h_gdn, (unsigned long long) h_ple, (unsigned long long) h_tail,
@@ -14524,7 +14524,7 @@ int main(int argc, char** argv) {
                 const auto tc0 = Clock::now();
                 if (cont) park_slot(admit_slot);   // the conversation the slot holds, before this one overwrites it
                 if (cont && !copy_to_slot(admit_slot, live, err)) {
-                    std::fprintf(stderr, "xestrata serve: batch admission failed: %s\n", err.c_str());
+                    std::fprintf(stderr, "icarus serve: batch admission failed: %s\n", err.c_str());
                     err.clear();
                     bs[(size_t) admit_slot].cached = false;   // its session may be half written
                     cont = false;
@@ -14568,7 +14568,7 @@ int main(int argc, char** argv) {
                             }) : strata::core::MtpDrafter::More();
                         if (!slot_mtp[(size_t) admit_slot]->draft_first(1, ver.final_R_all(), sl.x, sl.p - 1,
                                                                         sl.draft.data(), err, nullptr, more, &nd)) {
-                            std::fprintf(stderr, "xestrata batch: MTP admission for slot %d failed: %s\n", admit_slot,
+                            std::fprintf(stderr, "icarus batch: MTP admission for slot %d failed: %s\n", admit_slot,
                                          err.c_str());
                             return 1;
                         }
@@ -14583,7 +14583,7 @@ int main(int argc, char** argv) {
                             std::equal(c.ids.begin(), c.ids.end(), live.begin()))
                             best = &c;
                     if (best != nullptr && !sl.img) sl.checks.push_back(*best);
-                    std::fprintf(stderr, "xestrata batch: slot %d takes %lld tokens (copied in %.1f ms)\n", admit_slot,
+                    std::fprintf(stderr, "icarus batch: slot %d takes %lld tokens (copied in %.1f ms)\n", admit_slot,
                                  (long long) live.size(),
                                  std::chrono::duration<double, std::milli>(Clock::now() - tc0).count());
                 }
@@ -14597,7 +14597,7 @@ int main(int argc, char** argv) {
                 std::snprintf(read_txt, sizeof(read_txt), "%lld of %lld", (long long) read_n, (long long) fresh);
             else
                 std::snprintf(read_txt, sizeof(read_txt), "%lld", (long long) fresh);
-            std::fprintf(stderr, "xestrata serve: prompt %lld tokens = %lld reused + %s read in %.0f ms (%.1f tok/s), "
+            std::fprintf(stderr, "icarus serve: prompt %lld tokens = %lld reused + %s read in %.0f ms (%.1f tok/s), "
                                  "%lld generated in %.0f ms (%.1f tok/s), drafts accepted %lld of %lld, %zu checkpoints%s\n",
                          (long long) n, (long long) resume, read_txt, prompt_ms,
                          prompt_ms > 0 ? 1000.0 * (double) read_n / prompt_ms : 0.0, (long long) produced_n, decode_ms,
@@ -14613,19 +14613,19 @@ int main(int argc, char** argv) {
                                   "all %lld routed)", (long long) req_offload,
                                   100.0 * (double) req_offload / (double) (req_look + req_offload),
                                   (long long) req_look + (long long) req_offload);
-                std::fprintf(stderr, "xestrata serve: decode expert cache hit rate: %.1f%% (%lld hits / %lld lookups)%s\n",
+                std::fprintf(stderr, "icarus serve: decode expert cache hit rate: %.1f%% (%lld hits / %lld lookups)%s\n",
                              100.0 * (double) req_hits / (double) req_look,
                              (long long) req_hits, (long long) req_look, off);
             }
             if (drive.d.tail_experts > 0)   // STRATA_ROUTE_TAIL_SKIP, cumulative
-                std::fprintf(stderr, "xestrata serve: route tail skip: %lld missed experts skipped (%lld entries) since the "
+                std::fprintf(stderr, "icarus serve: route tail skip: %lld missed experts skipped (%lld entries) since the "
                                      "start\n", (long long) drive.d.tail_experts, (long long) drive.d.tail_skipped);
             if (src.ram_adapts() > 0)   // STRATA_RAM_ADAPT, cumulative
-                std::fprintf(stderr, "xestrata serve: resident RAM: %lld experts moved in in place of unused ones, %lld of "
+                std::fprintf(stderr, "icarus serve: resident RAM: %lld experts moved in in place of unused ones, %lld of "
                                      "them out of a stage buffer (XESTRATA_RAM_ADAPT)\n", (long long) src.ram_adapts(),
                              (long long) src.ram_staged());
             if (ajob)   // --adapt-async, cumulative (a round may still be in flight: it lands before the next request)
-                std::fprintf(stderr, "xestrata serve: asynchronous adaptive tier: %lld rounds, %lld experts swapped in, "
+                std::fprintf(stderr, "icarus serve: asynchronous adaptive tier: %lld rounds, %lld experts swapped in, "
                                      "%.1f ms per round (start to flip, between windows)%s\n",
                              (long long) a_rounds, (long long) a_swapped, a_rounds > 0 ? a_ms / (double) a_rounds : 0.0,
                              a_arena ? (" (arena, copy-in only, batch " + std::to_string(a_batch) + ", wait " +
@@ -14634,7 +14634,7 @@ int main(int argc, char** argv) {
                                            .c_str()
                                      : "");
             if (src.exchange_rotation())
-                std::fprintf(stderr, "xestrata serve: exchange rotation: %llu blocks, %llu host memcpy bytes avoided "
+                std::fprintf(stderr, "icarus serve: exchange rotation: %llu blocks, %llu host memcpy bytes avoided "
                                      "(cumulative payload)\n", (unsigned long long) src.rotated_exchanges(),
                              (unsigned long long) src.avoided_exchange_copy_bytes());
             // STRATA_SPLIT_TIMING: where each verify stage's host time went, cumulative per window since the start
@@ -14643,7 +14643,7 @@ int main(int argc, char** argv) {
                 for (int st = 0; st < n_stages; ++st) {
                     const strata::core::Verifier& v = stage_ver(st);
                     const double w = v.windows > 0 ? (double) v.windows : 1.0;
-                    std::fprintf(stderr, "xestrata serve: stage %d: %lld windows; per window: wait for the GPU %.3f ms, "
+                    std::fprintf(stderr, "icarus serve: stage %d: %lld windows; per window: wait for the GPU %.3f ms, "
                                          "pool + plan %.3f ms, host staging %.3f ms, commit %.3f ms\n", st,
                                  (long long) v.windows, v.ms_wait / w, v.ms_pool / w, v.ms_host / w, v.ms_commit / w);
                 }
@@ -14655,29 +14655,29 @@ int main(int argc, char** argv) {
                     const strata::kernels::KvStreamCounters c = strata::kernels::kv_stream_counters(ss.qsa_states[i].map);
                     miss += c.misses; look += c.lookups; over = over || c.overflow;
                 }
-                std::fprintf(stderr, "xestrata serve: KV streaming: %.2f%% of %llu block reads hit VRAM, %.1f MiB read "
+                std::fprintf(stderr, "icarus serve: KV streaming: %.2f%% of %llu block reads hit VRAM, %.1f MiB read "
                                      "from RAM%s\n", look ? 100.0 * (double) (look - miss) / (double) look : 100.0,
                              (unsigned long long) look, (double) miss * 4224.0 / 1048576.0,
                              over ? " - OVERFLOW (too few resident cells)" : "");
             }
             if (sfx_windows > 0)
-                std::fprintf(stderr, "xestrata serve: suffix drafts: %lld windows, %lld of %lld drafts accepted\n",
+                std::fprintf(stderr, "icarus serve: suffix drafts: %lld windows, %lld of %lld drafts accepted\n",
                              (long long) sfx_windows, (long long) sfx_ok, (long long) sfx_drafts);
             if (o.lookup_chain > 0)
-                std::fprintf(stderr, "xestrata serve: lookup chain: %lld of %lld windows, %lld of %lld chained drafts accepted\n",
+                std::fprintf(stderr, "icarus serve: lookup chain: %lld of %lld windows, %lld of %lld chained drafts accepted\n",
                              (long long) chain_windows, (long long) dec_windows, (long long) chain_ok, (long long) chain_drafts);
             if (strata::env_get("SPEC_DEPTH") != nullptr)
-                std::fprintf(stderr, "xestrata serve: spec depth: accepted/tested %lld/%lld %lld/%lld %lld/%lld %lld/%lld %lld/%lld\n",
+                std::fprintf(stderr, "icarus serve: spec depth: accepted/tested %lld/%lld %lld/%lld %lld/%lld %lld/%lld %lld/%lld\n",
                              (long long) dp_ok[0], (long long) dp_tested[0], (long long) dp_ok[1], (long long) dp_tested[1],
                              (long long) dp_ok[2], (long long) dp_tested[2], (long long) dp_ok[3], (long long) dp_tested[3],
                              (long long) dp_ok[4], (long long) dp_tested[4]);
             if (strata::core::MtpDrafter::top2_env())
-                std::fprintf(stderr, "xestrata serve: mtp top2: rejected/runner-up by depth %lld/%lld %lld/%lld %lld/%lld %lld/%lld "
+                std::fprintf(stderr, "icarus serve: mtp top2: rejected/runner-up by depth %lld/%lld %lld/%lld %lld/%lld %lld/%lld "
                                      "of %lld windows\n", (long long) t2_rej[0], (long long) t2_hit[0], (long long) t2_rej[1],
                              (long long) t2_hit[1], (long long) t2_rej[2], (long long) t2_hit[2], (long long) t2_rej[3],
                              (long long) t2_hit[3], (long long) dec_windows);
             for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
-                std::fprintf(stderr, "xestrata serve: CUDA%d: %lld expert entries, %lld active layer launches, %.1f MiB returned "
+                std::fprintf(stderr, "icarus serve: CUDA%d: %lld expert entries, %lld active layer launches, %.1f MiB returned "
                                      "(%.1f MiB with full rows) in this request; host %.0f ms staging+launching, %.0f ms "
                                      "waiting for it (since start)\n", r + 1,
                              (long long) (remote_experts[(size_t) r].computed() - remote_before[(size_t) r]),
@@ -14687,7 +14687,7 @@ int main(int argc, char** argv) {
                              remote_experts[(size_t) r].ms_begin(), remote_experts[(size_t) r].ms_wait());
             if (prefill_helper_src) {
                 const uint64_t blobs = prefill_helper_src->helper_blobs(), bytes = prefill_helper_src->helper_bytes();
-                std::fprintf(stderr, "xestrata serve: prefill helper source: %lld blobs / %.1f MiB taken from a helper's "
+                std::fprintf(stderr, "icarus serve: prefill helper source: %lld blobs / %.1f MiB taken from a helper's "
                                      "cache in this request\n",
                              (long long) (blobs - helper_blobs_before), (double) (bytes - helper_bytes_before) / 1048576.0);
                 helper_blobs_before = blobs;
@@ -14717,10 +14717,10 @@ int main(int argc, char** argv) {
                 try {
                     strata::core::SavedConversation image;
                     if (capture(image)) save_one(image, "exit");
-                    else std::fprintf(stderr, "xestrata serve: conversation save: live session not written (%s)\n",
+                    else std::fprintf(stderr, "icarus serve: conversation save: live session not written (%s)\n",
                                       de.c_str());
                 } catch (const std::bad_alloc&) {
-                    std::fprintf(stderr, "xestrata serve: conversation save: live session not written (allocation "
+                    std::fprintf(stderr, "icarus serve: conversation save: live session not written (allocation "
                                          "failed)\n");
                 }
             }
@@ -14791,7 +14791,7 @@ int main(int argc, char** argv) {
                     });
                 if (candidate > chunk) {
                     if (!strata::gpu::alloc_device(&prompt_trial, need)) {
-                        std::fprintf(stderr, "xestrata generate: prompt scratch allocation: %s\n", strata::gpu::last_error());
+                        std::fprintf(stderr, "icarus generate: prompt scratch allocation: %s\n", strata::gpu::last_error());
                         return 1;
                     }
                     const size_t sample = std::min<uint64_t>(need, 4ull << 20);
@@ -14811,7 +14811,7 @@ int main(int argc, char** argv) {
                     const double saved_ms = bw > 0 ? saved / (bw * 1e6) : 0;
                     const double head_ms = bw > 0 ? 2.0 * (double) head_bytes / (bw * 1e6) : 0;
                     if (bw > 0 && saved_ms > head_ms) {
-                        std::fprintf(stderr, "xestrata generate: prompt scratch: %lld -> %lld tokens; %.1f GB/s link, "
+                        std::fprintf(stderr, "icarus generate: prompt scratch: %lld -> %lld tokens; %.1f GB/s link, "
                                              "%.1f MiB to prepare the draft head\n", (long long) chunk,
                                      (long long) candidate, bw, (double) head_bytes / 1048576.0);
                         chunk = candidate;
@@ -14826,7 +14826,7 @@ int main(int argc, char** argv) {
             }
             if (o.prefill_auto) {
                 o.prefill_chunk = k > 0 || defer_draft ? chunk : 1024;
-                std::fprintf(stderr, "xestrata generate: prompt chunk auto: %lld tokens%s\n", (long long) o.prefill_chunk,
+                std::fprintf(stderr, "icarus generate: prompt chunk auto: %lld tokens%s\n", (long long) o.prefill_chunk,
                              strata::prefill::Prefill::group_cap() ? " (the int8 group scratch holds one group's rows)" : "");
             } else if (chunk != o.prefill_chunk) {
                 k = 0;                                 // a fixed chunk that does not fit: its own buffers, as before
@@ -14847,7 +14847,7 @@ int main(int argc, char** argv) {
                 borrow = xcache.device_slot(first);
                 borrow_bytes = xcache.slot_offsets() ? (uint64_t) (xcache.bytes() - (int64_t) xcache.slot_offsets()[first])
                                                      : (uint64_t) k * (uint64_t) blob;
-                std::fprintf(stderr, "xestrata generate: prompt path borrows %lld cache slots (%.2f GiB)\n", (long long) k,
+                std::fprintf(stderr, "icarus generate: prompt path borrows %lld cache slots (%.2f GiB)\n", (long long) k,
                              (double) borrow_bytes / 1073741824.0);
             }
         }
@@ -14856,7 +14856,7 @@ int main(int argc, char** argv) {
             borrow = prompt_trial;
         }
         if (borrow == nullptr)
-            std::fprintf(stderr, "xestrata generate: prompt path allocates its own buffers (no cache slots to borrow)\n");
+            std::fprintf(stderr, "icarus generate: prompt path allocates its own buffers (no cache slots to borrow)\n");
         if (!multi_gpu && !o.no_pool && cpu_share_default_ok(g, xcache, srcp == &src ? &src : nullptr)) {
             prefill.set_cpu_pool(&pool);
             arm_share_rule(link_gbps, g, (int64_t) xcache.slots(), pool.workers(), "generate");
@@ -14865,13 +14865,13 @@ int main(int argc, char** argv) {
         if (!prefill.init(wt, g, ss, srcp, o.expert_cache > 0 ? &xcache : nullptr,
                           host_res.empty() ? nullptr : host_res.data(), o.prefill_chunk, main_cs, err, borrow,
                           borrow_bytes)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         if (drive.d.remote_count > 0 && !multi_gpu) attach_prompt_helper(prefill, *drive.d.remote[0], "generate");
         if (!o.mtp.empty()) {
             if (!mtp.bind(wt, &native_head, nullptr, err, nullptr, defer_draft)) {
-                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                 return 1;
             }
             prefill.on_chunk = [&](const float* R_rows, int64_t T, int64_t p0, std::string& e) -> bool {
@@ -14897,7 +14897,7 @@ int main(int argc, char** argv) {
         const Clock::time_point tp0 = Clock::now();
         const int64_t n_batched = (o.prefill_until > 0 && o.prefill_until < n_prompt - 1) ? o.prefill_until : n_prompt - 1;
         if (!prefill.run(o.tokens.data(), n_batched, 0, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         // refill the lent slots from the arena and give them back to the decode tier
@@ -14909,17 +14909,17 @@ int main(int argc, char** argv) {
                 const int64_t nb = (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(i / g.n_expert, i % g.n_expert);
                 if (b == nullptr || !(tb ? xcache.fill_slot_blocking(slot, b, err, nb)
                                          : xcache.fill_slot_queued(slot, b, err, nb))) {
-                    std::fprintf(stderr, "xestrata generate: refilling a lent slot failed: %s\n", err.c_str());
+                    std::fprintf(stderr, "icarus generate: refilling a lent slot failed: %s\n", err.c_str());
                     return 1;
                 }
                 host_res[(size_t) i] = slot;
             }
             if (!xcache.sync_queued(err)) {
-                std::fprintf(stderr, "xestrata generate: refilling the lent slots failed: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: refilling the lent slots failed: %s\n", err.c_str());
                 return 1;
             }
             strata::gpu::copy(d_res, host_res.data(), host_res.size() * sizeof(int32_t));
-            std::fprintf(stderr, "xestrata generate: %zu lent slots refilled in %.1f ms\n", lent.size(),
+            std::fprintf(stderr, "icarus generate: %zu lent slots refilled in %.1f ms\n", lent.size(),
                          std::chrono::duration<double, std::milli>(Clock::now() - tr).count());
         }
         prefill_batched_ms = std::chrono::duration<double, std::milli>(Clock::now() - tp0).count();
@@ -14935,7 +14935,7 @@ int main(int argc, char** argv) {
             strata::gpu::free(prompt_trial);
         }
         const strata::prefill::PrefillStats& ps = saved_prefill_stats;
-        std::fprintf(stderr, "xestrata generate: prefill %lld tokens in %lld chunks, %.1f ms (%.1f tok/s); experts "
+        std::fprintf(stderr, "icarus generate: prefill %lld tokens in %lld chunks, %.1f ms (%.1f tok/s); experts "
                              "streamed %lld (%lld by DMA, host %.1f ms), resident %lld, on the CPU %lld (share %.2f); "
                              "PLE %.1f ms\n",
                      (long long) ps.tokens, (long long) ps.chunks, ps.ms_total,
@@ -14952,7 +14952,7 @@ int main(int argc, char** argv) {
         // plan v0.3 P6: a native pack's last prompt token is the first verify window (T = 1)
         if (native_pack) { spec_pos = pos; break; }
         if (pos >= o.max_context) {
-            std::fprintf(stderr, "xestrata generate: ran out of context at position %lld\n", (long long) pos);
+            std::fprintf(stderr, "icarus generate: ran out of context at position %lld\n", (long long) pos);
             return 2;
         }
         // **THE TOKEN TIMER STARTS HERE, BEFORE ANY OF THE TOKEN'S WORK (A7).**  It used to start after
@@ -14971,7 +14971,7 @@ int main(int argc, char** argv) {
         // Plan v0.3 P2: the 16 SSD reads start here and complete while the embedding is staged; `ms_ple` is
         // the issue plus the time still spent WAITING afterwards, i.e. the part the embedding did not hide.
         if (ss.ple.ready() && !strata::core::ple_issue_token(ss.ple, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         {
@@ -14986,7 +14986,7 @@ int main(int argc, char** argv) {
             tp = n;
         }
         if (ss.ple.ready() && !strata::core::ple_finish_token(ss.ple, token_stream, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         {
@@ -14996,7 +14996,7 @@ int main(int argc, char** argv) {
         }
 
         if (pos % 256 == 0 || pos + 1 >= n_prompt - 1)
-            std::fprintf(stderr, "xestrata generate: position %lld, token %lld%s\n", (long long) pos, (long long) tok,
+            std::fprintf(stderr, "icarus generate: position %lld, token %lld%s\n", (long long) pos, (long long) tok,
                          pos < n_prompt ? " (prompt)" : "");
         // **`d.layers` IS THE BLOB'S LAYER AXIS, NOT A COUNTER.**  The adapter uses it to index
         // `experts.bin` as `layer * n_expert + expert`, so it MUST restart at 0 for every token.  Leaving it
@@ -15010,7 +15010,7 @@ int main(int argc, char** argv) {
         if (o.no_capture) {
             if (!strata::core::session_token(wt, g, pos, /*pos_base=*/0, ss, d_parts, main_cs,
                                              o.sync_every_layer, err)) {
-                std::fprintf(stderr, "xestrata generate: session_token: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: session_token: %s\n", err.c_str());
                 return 1;
             }
         } else {
@@ -15018,12 +15018,12 @@ int main(int argc, char** argv) {
             if (tgraph.captured) {
                 if (!strata::core::session_run_token(g, pos, /*pos_base=*/0, ss, tgraph, pool_fn, pool_user,
                                                      loop_scratch.y_miss, main_cs, err)) {
-                    std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                    std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                     return 1;
                 }
             } else if (!strata::core::session_loop(g, pos, /*pos_base=*/0, ss, gr, pool_fn, hit_fn, pool_user, /*overlap=*/true, main_cs,
                                         err, layer_stage, &loop_scratch)) {
-                std::fprintf(stderr, "xestrata generate: session_loop: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: session_loop: %s\n", err.c_str());
                 return 1;
             }
         }
@@ -15034,7 +15034,7 @@ int main(int argc, char** argv) {
             std::fwrite(final_r_host.data(), sizeof(float), final_r_host.size(), final_r);
         }
         if (drive.d.failed) {
-            std::fprintf(stderr, "xestrata generate: the expert pool failed at layer %lld expert %lld: %s\n",
+            std::fprintf(stderr, "icarus generate: the expert pool failed at layer %lld expert %lld: %s\n",
                          (long long) drive.d.fail_layer, (long long) drive.d.fail_expert,
                          drive.d.fail ? drive.d.fail : "(no message)");
             return 1;
@@ -15051,7 +15051,7 @@ int main(int argc, char** argv) {
             std::fwrite(half_stage, sizeof(float), (size_t) g.n_layers * (size_t) half_stride, half_dump);
         }
         if (!run_head(token_stream)) {
-            std::fprintf(stderr, "xestrata generate: lm_head: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: lm_head: %s\n", err.c_str());
             return 1;
         }
         // **A CHECKPOINT AFTER THE HEAD, BECAUSE AN ASYNC FAULT IS STICKY AND LIES ABOUT WHERE IT HAPPENED.**
@@ -15060,7 +15060,7 @@ int main(int argc, char** argv) {
         // faulted had completed its own error checks successfully - because its kernels had not run yet.  A
         // sticky error surfaces at the next SYNCHRONISING call, which is whatever happens to come next.
         if (!o.stream_token && !strata::gpu::device_sync()) {
-            std::fprintf(stderr, "xestrata generate: the device faulted in lm_head at position %lld: %s\n",
+            std::fprintf(stderr, "icarus generate: the device faulted in lm_head at position %lld: %s\n",
                          (long long) pos, strata::gpu::last_error());
             return 1;
         }
@@ -15074,18 +15074,18 @@ int main(int argc, char** argv) {
         const bool read_logits = !o.stream_token || o.check_logits || emit_logits;
         if (read_logits && (!strata::gpu::copy_async(logits.data(), d_logits, (size_t) n_vocab * 4, token_stream) ||
                             !strata::gpu::stream_sync(token_stream))) {
-            std::fprintf(stderr, "xestrata generate: reading the logits back failed\n");
+            std::fprintf(stderr, "icarus generate: reading the logits back failed\n");
             return 1;
         }
         int bad = 0;
         if (read_logits) for (float v : logits) if (!std::isfinite(v)) ++bad;
         if (bad != 0) {
-            std::fprintf(stderr, "xestrata generate: %d of %lld logits are not finite at position %lld\n", bad,
+            std::fprintf(stderr, "icarus generate: %d of %lld logits are not finite at position %lld\n", bad,
                          (long long) n_vocab, (long long) pos);
             return 1;
         }
         if (emit_logits && std::fwrite(logits.data(), sizeof(float), (size_t) n_vocab, dump) != (size_t) n_vocab) {
-            std::fprintf(stderr, "xestrata generate: cannot write logits at position %lld\n", (long long) pos);
+            std::fprintf(stderr, "icarus generate: cannot write logits at position %lld\n", (long long) pos);
             std::fclose(dump);
             return 1;
         }
@@ -15108,7 +15108,7 @@ int main(int argc, char** argv) {
         strata::kernels::sample_tokens(d_logits, 1, (int) n_vocab, nullptr, 0, sp, d_next, token_stream);
         if (!strata::gpu::copy_async(&next, d_next, sizeof(int), token_stream) ||
             !strata::gpu::stream_sync(token_stream)) {
-            std::fprintf(stderr, "xestrata generate: reading the sampled token back failed: %s\n",
+            std::fprintf(stderr, "icarus generate: reading the sampled token back failed: %s\n",
                          strata::gpu::last_error());
             return 1;
         }
@@ -15118,13 +15118,13 @@ int main(int argc, char** argv) {
         if (o.native_flash_attn_short) for (int64_t i = ss.qsa_ord0; i < ss.qsa_ord0 + ss.qsa_alloc; ++i) {
             const int32_t status = ss.qsa_states[i].host_step[strata::kernels::kStepCount];
             if (status != 0) {
-                std::fprintf(stderr, "xestrata generate: native attention status %d at QSA layer %lld, position %lld\n",
+                std::fprintf(stderr, "icarus generate: native attention status %d at QSA layer %lld, position %lld\n",
                              status, (long long) i, (long long) pos);
                 return 1;
             }
         }
         if (next < 0 || next >= n_vocab) {
-            std::fprintf(stderr, "xestrata generate: the sampler returned %d, outside 0..%lld\n", next,
+            std::fprintf(stderr, "icarus generate: the sampler returned %d, outside 0..%lld\n", next,
                          (long long) (n_vocab - 1));
             return 1;
         }
@@ -15176,18 +15176,18 @@ int main(int argc, char** argv) {
         };
         std::vector<int64_t> oracle, follow;
         if (!o.spec_oracle.empty() && !read_ids(o.spec_oracle, oracle)) {
-            std::fprintf(stderr, "xestrata generate: cannot read --spec-oracle %s\n", o.spec_oracle.c_str());
+            std::fprintf(stderr, "icarus generate: cannot read --spec-oracle %s\n", o.spec_oracle.c_str());
             return 2;
         }
         if (!o.spec_follow.empty() && !read_ids(o.spec_follow, follow)) {
-            std::fprintf(stderr, "xestrata generate: cannot read --spec-follow %s\n", o.spec_follow.c_str());
+            std::fprintf(stderr, "icarus generate: cannot read --spec-follow %s\n", o.spec_follow.c_str());
             return 2;
         }
         // --spec-follow: the run ends with the continuation
         const int64_t max_new = follow.empty() ? o.max_new : std::min<int64_t>(o.max_new, (int64_t) follow.size());
         int64_t follow_differ = 0, follow_emitted = 0;
         if (thits.d_res == nullptr) {
-            std::fprintf(stderr, "xestrata generate: --spec needs the device residency table (--expert-profile, "
+            std::fprintf(stderr, "icarus generate: --spec needs the device residency table (--expert-profile, "
                                  "--expert-cache and the token graph)\n");
             return 2;
         }
@@ -15203,19 +15203,19 @@ int main(int argc, char** argv) {
         if (adapt_device_table_lags()) ver.set_always_publish(true);
         if (df2_loaded) ver.set_taps(df2.tap_layers());
         if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, o.spec, err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         const bool use_mtp = !o.mtp.empty();
         const auto draft_bind_start = Clock::now();
         if (use_mtp && !mtp.bind(wt, &native_head, ver.final_R_all(), err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         if (use_mtp && defer_draft) {
             const double ms = std::chrono::duration<double, std::milli>(Clock::now() - draft_bind_start).count();
             prefill_ms += ms;
-            std::fprintf(stderr, "xestrata generate: draft head prepared after prompt in %.1f ms\n", ms);
+            std::fprintf(stderr, "icarus generate: draft head prepared after prompt in %.1f ms\n", ms);
         }
         if (df2_loaded) {
             if (use_mtp && same_bytes(df2_vocab, o.mtp + "/" + mtp.vocab_file())) {
@@ -15223,12 +15223,12 @@ int main(int argc, char** argv) {
                 if (sh.rows != nullptr) df2.share_head({sh.rows, sh.vocab_dev, sh.n, sh.type});
             }
             if (!df2.bind(wt, g, &native_head, df2_vocab, err)) {
-                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                 return 1;
             }
             df2.set_max_drafts(o.spec - 1);
             if (!df2.prepare(ver.tap_dev(), err)) {
-                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                 return 1;
             }
         }
@@ -15275,7 +15275,7 @@ int main(int argc, char** argv) {
         double ms_adapt = 0;
         strata::gpu::Stream adapt_stream = drive.d.usage.empty() ? nullptr : strata::gpu::stream_create();
         if (!drive.d.usage.empty() && !adapt_stream) {
-            std::fprintf(stderr, "xestrata generate: cannot create the refill stream\n");
+            std::fprintf(stderr, "icarus generate: cannot create the refill stream\n");
             return 1;
         }
         // plan v0.3 P6: swaps in flight - (residency index, slot) admitted when adapt_ev has completed
@@ -15292,12 +15292,12 @@ int main(int argc, char** argv) {
             if (wait) strata::gpu::event_sync(adapt_ev);
             else if (!strata::gpu::event_query(adapt_ev)) {
                 if (trace_adapt)
-                    std::fprintf(stderr, "xestrata: PENDING not landed, %zu stay non-resident this window\n",
+                    std::fprintf(stderr, "icarus: PENDING not landed, %zu stay non-resident this window\n",
                                  pending.size());
                 return;
             }
             if (trace_adapt)
-                std::fprintf(stderr, "xestrata: PENDING landed, %zu experts become resident\n", pending.size());
+                std::fprintf(stderr, "icarus: PENDING landed, %zu experts become resident\n", pending.size());
             for (const auto& [i, slot] : pending) {
                 host_res[(size_t) i] = slot;
                 srcp->release((int64_t) i / g.n_expert, (int64_t) i % g.n_expert);   // in VRAM now: RAM not needed
@@ -15316,11 +15316,11 @@ int main(int argc, char** argv) {
             ++adapt_rounds;
             if (!pending.empty()) {
                 if (trace_adapt)
-                    std::fprintf(stderr, "xestrata: ADAPT round=%lld SKIPPED, %zu swaps still in flight\n",
+                    std::fprintf(stderr, "icarus: ADAPT round=%lld SKIPPED, %zu swaps still in flight\n",
                                  (long long) adapt_rounds, pending.size());
                 return true;   // the previous swaps are still in flight
             }
-            if (trace_adapt) std::fprintf(stderr, "xestrata: ADAPT round=%lld considering\n", (long long) adapt_rounds);
+            if (trace_adapt) std::fprintf(stderr, "icarus: ADAPT round=%lld considering\n", (long long) adapt_rounds);
             using Swap = strata::core::TierSwap;
             std::vector<Swap> swaps = strata::core::choose_swaps(
                 drive.d.usage.data(), host_res.data(), g.n_layers, g.n_expert, o.adapt_min_gain, [](int64_t) { return 0; },
@@ -15342,7 +15342,7 @@ int main(int argc, char** argv) {
                 if (slot < 0 || b == nullptr ||
                     !(tb ? strata::gpu::copy(xcache.device_slot(slot), b, sn)
                          : strata::gpu::copy_async(xcache.device_slot(slot), b, sn, adapt_stream))) {
-                    std::fprintf(stderr, "xestrata generate: an adaptive refill failed\n");
+                    std::fprintf(stderr, "icarus generate: an adaptive refill failed\n");
                     return false;
                 }
                 host_res[out] = strata::core::kNotResident;   // evicted now: the CPU computes it meanwhile
@@ -15351,7 +15351,7 @@ int main(int argc, char** argv) {
             }
             if (!swaps.empty()) strata::gpu::event_record(adapt_ev, adapt_stream);
             if (trace_adapt)
-                std::fprintf(stderr, "xestrata: ADAPT round=%lld swapped %zu of %d slots, usage decayed\n",
+                std::fprintf(stderr, "icarus: ADAPT round=%lld swapped %zu of %d slots, usage decayed\n",
                              (long long) adapt_rounds, swaps.size(), o.adapt_swaps);
             for (float& v : drive.d.usage) v *= o.adapt_decay;
             swaps_total += (int64_t) swaps.size();
@@ -15381,7 +15381,7 @@ int main(int argc, char** argv) {
         };
         if (use_mtp && !use_df2 && !first_window &&
             !mtp.draft_first(o.spec, ss.R, x, p - 1, drafts.data(), err, dprob.data(), draft_more)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         std::vector<int32_t> window((size_t) o.spec), outv((size_t) o.spec);
@@ -15389,7 +15389,7 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> fdiff((size_t) o.spec, 0);
         std::FILE* hashes = o.window_hashes.empty() ? nullptr : std::fopen(o.window_hashes.c_str(), "w");
         if (!o.window_hashes.empty() && hashes == nullptr) {
-            std::fprintf(stderr, "xestrata generate: cannot write %s\n", o.window_hashes.c_str());
+            std::fprintf(stderr, "icarus generate: cannot write %s\n", o.window_hashes.c_str());
             return 1;
         }
         std::vector<float> hash_rows;
@@ -15444,7 +15444,7 @@ int main(int argc, char** argv) {
                     const uint64_t b = pr.beats.load();
                     if (b != last) { last = b; ticks_at = pr.ticks.load(); since = now; continue; }
                     if (now - since < std::chrono::seconds(limit)) continue;
-                    std::fprintf(stderr, "xestrata generate: no progress for %d s (%s)\n", limit, strata::core::stage_text().c_str());
+                    std::fprintf(stderr, "icarus generate: no progress for %d s (%s)\n", limit, strata::core::stage_text().c_str());
                     strata::core::stall_report(stderr, pr.ticks.load() - ticks_at);
                     strata::core::release_gpu_waits(stderr);
                     std::fflush(stderr);
@@ -15516,7 +15516,7 @@ int main(int argc, char** argv) {
             const bool timed_round = !first_window;
             ++window_hist[(size_t) T];
             if (p + T > o.max_context) {
-                std::fprintf(stderr, "xestrata generate: ran out of context at position %lld\n", (long long) p);
+                std::fprintf(stderr, "icarus generate: ran out of context at position %lld\n", (long long) p);
                 return 2;
             }
             window[0] = x;
@@ -15548,11 +15548,11 @@ int main(int argc, char** argv) {
                                                                            per_expert_ms : 0.0));
             }
             if (!ver.run(T, window.data(), p, &drive_pool_multi, &drive, outv.data(), err)) {
-                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                 return 1;
             }
             if (drive.d.failed) {
-                std::fprintf(stderr, "xestrata generate: the expert pool failed at layer %lld expert %lld: %s\n",
+                std::fprintf(stderr, "icarus generate: the expert pool failed at layer %lld expert %lld: %s\n",
                              (long long) drive.d.fail_layer, (long long) drive.d.fail_expert,
                              drive.d.fail ? drive.d.fail : "(no message)");
                 return 1;
@@ -15561,7 +15561,7 @@ int main(int argc, char** argv) {
                 const size_t n_floats = (size_t) T * (size_t) (g.hc * g.n_embd);
                 hash_rows.resize(n_floats);
                 if (!strata::gpu::copy(hash_rows.data(), ver.final_R_all(), n_floats * sizeof(float))) {
-                    std::fprintf(stderr, "xestrata generate: --window-hashes: %s\n", strata::gpu::last_error());
+                    std::fprintf(stderr, "icarus generate: --window-hashes: %s\n", strata::gpu::last_error());
                     return 1;
                 }
                 const uint64_t h = strata::spec::window_hash_fnv1a(hash_rows.data(), n_floats * sizeof(float));
@@ -15588,7 +15588,7 @@ int main(int argc, char** argv) {
             if (adapt_period > 0) ver.add_routing(drive.d.usage.data(), g.n_expert, a + 1);
             if (adapt_auto && (int64_t) produced.size() >= kAdaptDecideAt) {
                 adapt_auto = false;
-                adapt_period = auto_adapt_period(ver, adapt_period, srcp == &src && !src.complement_ready(), "xestrata generate");
+                adapt_period = auto_adapt_period(ver, adapt_period, srcp == &src && !src.complement_ready(), "icarus generate");
             }
             if (adapt_period > 0 && (p + a + 1) / adapt_period > p / adapt_period)
                 adapt_thr = std::thread([&] {
@@ -15599,7 +15599,7 @@ int main(int argc, char** argv) {
             strata::core::progress_at("spec loop: commit", (int64_t) T);
             if (!ver.commit(a + 1, err)) {
                 if (adapt_thr.joinable()) adapt_thr.join();
-                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                 return 1;
             }
             ++rounds;
@@ -15621,7 +15621,7 @@ int main(int argc, char** argv) {
                 window_logits.resize((size_t) emitted * (size_t) n_vocab);
                 if (!ver.read_logits(emitted, window_logits.data(), err)) {
                     if (adapt_thr.joinable()) adapt_thr.join();
-                    std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                    std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                     return 1;
                 }
                 for (int i = 0; i < emitted; ++i) {
@@ -15630,7 +15630,7 @@ int main(int argc, char** argv) {
                     const float* row = window_logits.data() + (size_t) i * (size_t) n_vocab;
                     if (std::fwrite(row, sizeof(float), (size_t) n_vocab, dump) != (size_t) n_vocab) {
                         if (adapt_thr.joinable()) adapt_thr.join();
-                        std::fprintf(stderr, "xestrata generate: cannot write logits at position %lld\n", (long long) p + (long long) i);
+                        std::fprintf(stderr, "icarus generate: cannot write logits at position %lld\n", (long long) p + (long long) i);
                         return 1;
                     }
                 }
@@ -15661,7 +15661,7 @@ int main(int argc, char** argv) {
             if (adapt_thr.joinable()) adapt_thr.join();
             if (!adapt_ok) return 1;
             if (!drafted) {
-                std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+                std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
                 return 1;
             }
             x = outv[(size_t) a];
@@ -15677,12 +15677,12 @@ int main(int argc, char** argv) {
             if (timed)   // the switch the windows choose (auto_pick.hpp)
                 strata::core::disjoint_adapt_window(round_ms, T, drive.d.remote_count > 0);
             if (rounds % 64 == 0)
-                std::fprintf(stderr, "xestrata generate: position %lld, %lld tokens, %lld rounds\n", (long long) p,
+                std::fprintf(stderr, "icarus generate: position %lld, %lld tokens, %lld rounds\n", (long long) p,
                              (long long) produced.size(), (long long) rounds);
         }
         // the last commit (set_commit_async) before anything reads the session again
         if (!ver.wait_commit(err)) {
-            std::fprintf(stderr, "xestrata generate: %s\n", err.c_str());
+            std::fprintf(stderr, "icarus generate: %s\n", err.c_str());
             return 1;
         }
         if (hashes != nullptr) std::fclose(hashes);
@@ -15788,7 +15788,7 @@ int main(int argc, char** argv) {
     }
 
     if (dump != nullptr && std::fclose(dump) != 0) {
-        std::fprintf(stderr, "xestrata generate: cannot finish logits dump\n");
+        std::fprintf(stderr, "icarus generate: cannot finish logits dump\n");
         return 1;
     }
     if (layer_dump != nullptr) {
@@ -15829,12 +15829,12 @@ int main(int argc, char** argv) {
     if (!o.dump_mixed.empty()) {
         std::vector<float> mx((size_t) g.n_embd);
         if (!strata::gpu::copy(mx.data(), ss.block.mixed, mx.size() * sizeof(float))) {
-            std::fprintf(stderr, "xestrata generate: reading mixed back failed\n");
+            std::fprintf(stderr, "icarus generate: reading mixed back failed\n");
             return 1;
         }
         std::FILE* mf = std::fopen(o.dump_mixed.c_str(), "wb");
         if (mf == nullptr) {
-            std::fprintf(stderr, "xestrata generate: cannot write %s\n", o.dump_mixed.c_str());
+            std::fprintf(stderr, "icarus generate: cannot write %s\n", o.dump_mixed.c_str());
             return 1;
         }
         std::fwrite(mx.data(), sizeof(float), mx.size(), mf);
@@ -15849,12 +15849,12 @@ int main(int argc, char** argv) {
     if (!o.dump_residual.empty()) {
         std::vector<float> R((size_t) g.hc * g.n_embd);
         if (!strata::gpu::copy(R.data(), ss.R, R.size() * sizeof(float))) {
-            std::fprintf(stderr, "xestrata generate: reading R back failed\n");
+            std::fprintf(stderr, "icarus generate: reading R back failed\n");
             return 1;
         }
         std::FILE* rf = std::fopen(o.dump_residual.c_str(), "wb");
         if (rf == nullptr) {
-            std::fprintf(stderr, "xestrata generate: cannot write %s\n", o.dump_residual.c_str());
+            std::fprintf(stderr, "icarus generate: cannot write %s\n", o.dump_residual.c_str());
             return 1;
         }
         const int32_t hdr[2] = {(int32_t) g.hc, (int32_t) g.n_embd};

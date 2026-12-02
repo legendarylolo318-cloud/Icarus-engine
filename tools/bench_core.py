@@ -5,17 +5,17 @@ place: what is measured and how the runs are made, alternated and read.
 
 Three ways of running an engine:
 
-- generate: `xestrata-engine --tokens-file`, one new process a run, 256 greedy tokens after a tier's code-agent
+- generate: `icarus-engine --tokens-file`, one new process a run, 256 greedy tokens after a tier's code-agent
   prompt; with two engines, upstream's first run of a tier writes the text every later run follows (--spec-follow).
-- serve: `xestrata-engine --serve` over stdin (GEN, DONE), one new process a run: a chat of four turns, the tier's
+- serve: `icarus-engine --serve` over stdin (GEN, DONE), one new process a run: a chat of four turns, the tier's
   prompt and three follow-ups, 256 tokens a turn, greedy or at a temperature (t07 = 0.7, the default).
 - usage: the engine's own serve/server.py, streamed /v1/chat/completions: two short chats and a coding agent, at
   the temperature Qwen recommends (0.7) or another.
-- image: the engine's image generator as its server runs it (its serve/images.py: XeStrata's resident xestrata-image,
+- image: the engine's image generator as its server runs it (its serve/images.py: Icarus's resident icarus-image,
   measured warm; upstream's sd-cli, a process a request), one 1024x1024 image of the model card's 8 steps from a
   fixed prompt and seed.
 
-The prompts come from XeStrata's sources at commit 58dbbe5.  A package has no git history, so the text is shipped in
+The prompts come from Icarus's sources at commit 58dbbe5.  A package has no git history, so the text is shipped in
 data/bench-corpus.json.xz (written from the repository by `make_corpus`) and tokenized with the pack's tokenizer by
 the speed-matrix record's rules.  The runs' files (runs/, serve-runs/, usage-runs/) and the tables `collect` writes are
 the upstream merges' record layout, which their judge.py reads.
@@ -385,7 +385,7 @@ class Merge:
         self.engines = []
         for arm in ("xe", "up"):
             a = arm.upper()
-            if arm == "up" and os.environ.get("UP") == "none":   # XeStrata alone, judged against its previous record
+            if arm == "up" and os.environ.get("UP") == "none":   # Icarus alone, judged against its previous record
                 continue
             root = Path(need(f"{a}_ROOT")) if usage else None
             e = Engine.from_spec(arm, arm, need(a), need(f"{a}_PROFILE"), root, os.environ.get("PY"))
@@ -991,7 +991,7 @@ IMAGE_REQUEST = {"prompt": "A red fox sitting in a snowy forest at dawn, photogr
 # Run by the engine tree's own Python with its tools/image/qimage.py and serve/images.py (both trees have modules of
 # those names, so each in a process of its own).  "make": the config section its setup writes for this GPU (with
 # setup's timed choices where the tree makes them, qimage.tune); "run": one image as its server makes it.  A tree whose
-# server keeps a resident image engine (XeStrata's xestrata-image) starts it and makes a warm-up image of another prompt
+# server keeps a resident image engine (XeStrata's icarus-image) starts it and makes a warm-up image of another prompt
 # first, so the image measured is one the server makes while it runs ("cold_s": the warm-up's, with the start); one
 # whose server runs sd-cli for each request (upstream's) runs that command once.
 IMAGE_RUNNER = r"""
@@ -1042,7 +1042,7 @@ if hasattr(IM, "ImageEngine"):
     Path(job["log"]).write_text(json.dumps(fig, indent=1) + "\n")
     print(json.dumps({"rc": 0, "seconds": round(wall, 2), "cold_s": round(cold, 2),
                       "text_s": round(fig["text_encode_ms"] / 1000, 3), "sampling_s": fig["sampling_s"],
-                      "decode_s": fig["vae_decode_s"], "backend": "xestrata-image"}))
+                      "decode_s": fig["vae_decode_s"], "backend": "icarus-image"}))
     sys.exit(0)
 cmd = IM.sd_cli_args(cfg, IM.parse_request(dict(job["request"]), cfg), job["png"])
 t0 = time.monotonic()

@@ -26,4 +26,4 @@ class LineProcess(unittest.TestCase):
         blocked.winerror = 4551
         with mock.patch.object(line_process.subprocess, "Popen", side_effect=blocked):
             with self.assertRaisesRegex(OSError, "Smart App Control"):
-                line_process.popen("the XeStrata image engine", ["xestrata-image.exe"])
+                line_process.popen("the Icarus image engine", ["icarus-image.exe"])

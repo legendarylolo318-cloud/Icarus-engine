@@ -351,7 +351,7 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     if (!strata::gpu::alloc_device(&state_arena_, sb)) { err = "mtp: the K/V state does not fit"; return false; }
     if (qsa_state_init(g, max_cells, state_arena_, st_, &ss.qsa_states[ss.qsa_primary()], ring) == 0) {
         if (st_.kv_mode == 0) { err = "mtp: state init failed"; return false; }
-        std::fprintf(stderr, "xestrata mtp: no pinned RAM left for the draft layer's K/V copy; keeping it in VRAM\n");
+        std::fprintf(stderr, "icarus mtp: no pinned RAM left for the draft layer's K/V copy; keeping it in VRAM\n");
         strata::gpu::free(state_arena_);
         st_ = QsaState{};
         ring = -1;   // fully resident
@@ -438,10 +438,10 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     }
     const double files_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_files).count();
     if (shared != nullptr)
-        std::fprintf(stderr, "xestrata mtp: shared draft weights, %.0f MiB of private state and buffers\n",
+        std::fprintf(stderr, "icarus mtp: shared draft weights, %.0f MiB of private state and buffers\n",
                      (double) vram_ / 1048576.0);
     else
-        std::fprintf(stderr, "xestrata mtp: draft layer loaded, %.0f MiB of VRAM (experts %.0f, dense %.0f), files read in "
+        std::fprintf(stderr, "icarus mtp: draft layer loaded, %.0f MiB of VRAM (experts %.0f, dense %.0f), files read in "
                              "%.2f s (%.0f MiB/s)\n",
                      (double) vram_ / 1048576.0, (double) g.n_expert * strata::kernels::cpu::BLOB / 1048576.0,
                      (double) tensors_.back().off / 1048576.0, files_s,
@@ -555,7 +555,7 @@ bool MtpDrafter::setup_coupled(std::string& err) {
     const int64_t nv = dhead_ != nullptr ? n_dvocab_ : n_vocab_;
     const size_t scratch = strata::kernels::coupled_draft_scratch_bytes((int) nv);
     if (scratch == 0) {
-        std::fprintf(stderr, "xestrata mtp: XESTRATA_SPEC_COUPLED: %lld draft logits are too wide for the coupled sampler; "
+        std::fprintf(stderr, "icarus mtp: XESTRATA_SPEC_COUPLED: %lld draft logits are too wide for the coupled sampler; "
                              "argmax drafts\n", (long long) nv);
         return true;
     }
@@ -587,7 +587,7 @@ bool MtpDrafter::setup_coupled(std::string& err) {
         return false;
     }
     coupled_ok_ = true;
-    std::fprintf(stderr, "xestrata mtp: coupled draft sampling on (XESTRATA_SPEC_COUPLED): sampled requests draft with the "
+    std::fprintf(stderr, "icarus mtp: coupled draft sampling on (XESTRATA_SPEC_COUPLED): sampled requests draft with the "
                          "target's chain and Philox draw over %lld tokens\n", (long long) nv);
     return true;
 }
@@ -642,7 +642,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
     const std::string vocab = rt_dir_ + "/" + vocab_file_;
     if (dhead_ == nullptr && shared == nullptr && !full_head_env() && DraftSubset::file_tokens(vocab) > 0) {
         auto sub = std::make_shared<DraftSubset>();
-        if (!sub->load(vocab, n_vocab_, head->weights(), head->row_bytes(), nullptr, "xestrata mtp", err, parkable_head_)) return false;
+        if (!sub->load(vocab, n_vocab_, head->weights(), head->row_bytes(), nullptr, "icarus mtp", err, parkable_head_)) return false;
         if (sub->size() > 0) {
             subset_ = sub;
             dhead_ = const_cast<uint8_t*>(sub->rows());
@@ -673,7 +673,7 @@ void MtpDrafter::setup_int2() {
     const size_t bytes = (size_t) nv * rb;
     uint8_t* host = nullptr;
     if (!strata::gpu::alloc_host(&host, bytes)) {
-        std::fprintf(stderr, "xestrata mtp: the drafts' head stays as it is (no pinned memory for its copy)\n");
+        std::fprintf(stderr, "icarus mtp: the drafts' head stays as it is (no pinned memory for its copy)\n");
         return;
     }
     std::string e;
@@ -682,7 +682,7 @@ void MtpDrafter::setup_int2() {
                        h->build(head_->type(), nv, (int) N, [&](int64_t i) { return host + (size_t) i * rb; }, rb, e);
     strata::gpu::free(host);
     if (!built) {
-        std::fprintf(stderr, "xestrata mtp: the drafts' head stays as it is (%s)\n", e.empty() ? "copy" : e.c_str());
+        std::fprintf(stderr, "icarus mtp: the drafts' head stays as it is (%s)\n", e.empty() ? "copy" : e.c_str());
         return;
     }
     const int type = head_->type();
@@ -692,7 +692,7 @@ void MtpDrafter::setup_int2() {
     strata::gpu::Stream s = strata::gpu::stream_create();
     const bool on = s != nullptr &&
                     h->choose(sample_, rows, exact, [&](float* out, void* st) { native_mmvq(type, rows, xq_, out, (int) N, (int) nv, 1, st); },
-                              head_logits_, s, "xestrata mtp");
+                              head_logits_, s, "icarus mtp");
     if (s != nullptr) strata::gpu::stream_destroy(s);
     if (!on) return;
     int2_ = h;

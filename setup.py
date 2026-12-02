@@ -31,8 +31,8 @@ answers, no questions), --setup (install another model / change settings instead
 --host 0.0.0.0 --api-key KEY (reach it over IPv4; use --host :: for IPv6), --experimental-speed-projection on|off
 (EXPERIMENTAL, off by default),
 --models-dir DIR, --gguf-dir DIR (use GGUF files you already have), --check (only check this PC), --check-update
-(whether a newer XeStrata release is out), --images qwen-image-turbo|qwen-image-base|...-uncensored|no (image
-generation on XeStrata's image engine, POST /v1/images/generations: Qwen-Image-2.1-Turbo in 8 steps, or its base
+(whether a newer Icarus release is out), --images qwen-image-turbo|qwen-image-base|...-uncensored|no (image
+generation on Icarus's image engine, POST /v1/images/generations: Qwen-Image-2.1-Turbo in 8 steps, or its base
 model Qwen-Image-2.1 in 40; mage-flow-turbo|mage-flow|mage-flow-base[-uncensored]: Mage-Flow in 4, 20 or 30;
 magetrail[-uncensored]: MageTrail, Mage-Flow tuned on Danbooru and e621 images, in 30; -uncensored: the text
 encoder with the refusal direction removed; several, comma-separated: the first the default, the others named by a
@@ -99,7 +99,7 @@ if (ROOT / "PACKAGED").is_file():
     PACKAGED = json.loads((ROOT / "PACKAGED").read_text(encoding="utf-8"))
 CONF = places.user_dir("config")    # the model configs, xestrata-<model>.json
 STATE = places.user_dir("state")    # the logs, and the engine's working folder
-SETUP_CMD = ("xestrata-cli" if WIN else "xestrata") if PACKAGED else "./setup.sh"
+SETUP_CMD = ("icarus-cli" if WIN else "icarus") if PACKAGED else "./setup.sh"
 # Every Hugging Face file comes from a fixed commit of its repository (the `sha` of
 # https://huggingface.co/api/models/<repo> when it was pinned, upstream #214), so a checkout installs the same files
 # on any day.  Every file has a fixed size and SHA-256 too (REPO_PINS); a revision the repository no longer has stops
@@ -524,7 +524,7 @@ def source_hint(url: str) -> str:
 
 
 def proxy_hint() -> str:
-    """The next step when a download cannot reach its server: behind a proxy, the variables below are what XeStrata
+    """The next step when a download cannot reach its server: behind a proxy, the variables below are what Icarus
     (and pip, git) read."""
     names = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
     if any(os.environ.get(n) for n in names):
@@ -735,7 +735,7 @@ MODELS: dict[str, dict[str, Any]] = {
     # Gyro (agentionai): "ram_gb" is the RAM that holds every expert with the usual room beside them ("arena_gb" +
     # LOW_RAM_HEADROOM_GB); with less, the low-RAM mode needs RAM and VRAM together of "arena_gb" + 12 (low_ram_fits:
     # 6 GB of each for the rest).  The rest of the download is the n-gram table, read from the SSD.  Neither is anyone's
-    # default.  Images: the same mmproj as every Flash-Next model (xestrata-vision reads the mmproj alone).
+    # default.  Images: the same mmproj as every Flash-Next model (icarus-vision reads the mmproj alone).
     "Gyro-S": {"about": "for PCs with little memory (36 GB of RAM, or 38 GB of RAM and VRAM together); lower "
                         "quality than the 2-3-bit sizes, and the 2-bit Q2_0 decodes faster",
                "download_gb": 58.5, "ram_gb": 35.8, "arena_gb": 25.8, "families": ("gyro",),
@@ -1461,7 +1461,7 @@ FAMILIES["edge0"] = {"title": "Edge0 (latent MoE)", "by": "Edge0's latent-MoE di
                      "hf": hf("Edge0/Edge0-145B-q3k"), "file": "", "tag": "edge0-",
                      "name": "edge0", "models": EDGE0_MODELS, "license": EDGE0_LICENSE, "edge0": True,
                      "vision": False, "mmproj_hf": None, "mmproj": None}
-# The models the engine runs other than Qwen3.8-Flash-Next (src/core/plain_model.cpp: `xestrata-engine --native` with
+# The models the engine runs other than Qwen3.8-Flash-Next (src/core/plain_model.cpp: `icarus-engine --native` with
 # another architecture): one GGUF file each, its size and SHA-256 at the pinned revision (the Hub's LFS pointers), or
 # its "parts" (a model in several files: each one's path in the repository, size and SHA-256; "file" is the first, which
 # the engine is given), no pack and no PLE table.  "tested": the files this release was run with (the others use the
@@ -1879,7 +1879,7 @@ TIERS = {  # family: (model, version, quantization), in the order each level lis
     "sensenova-loop-qsa": ("sensenova-loop-9b", "original", "qsa"),
 }
 # a model's line in setup's first question where its original family's "about" does not say what the model is
-BASE_ABOUT = {"qwen3.8-flash-next": "Qwen's model, the one XeStrata is made for"}
+BASE_ABOUT = {"qwen3.8-flash-next": "Qwen's model, the one Icarus is made for"}
 # Signal-2's RAM at its peak (GiB, the engine's resident set): 58.6 to 64.4 in the runs of 2026-11-22 (Arc Pro B70,
 # its n-gram table in RAM: --ple-io ram, 1K and 4K prompts, 512 tokens of decode), the largest kept
 SIGNAL2_PEAK_RAM_GB = 64.4
@@ -2029,17 +2029,21 @@ def esp_download(data: Path) -> Path | None:
 # sizes its expert slots around it and the default reserve (700 MiB) is enough; engines before 0.1.2 need more
 VISION = {"gpu": {"max_tokens": 1024, "reserve_mib": 700},
           "cpu": {"max_tokens": 300, "reserve_mib": 700}}
-EXE = "xestrata-engine.exe" if WIN else "xestrata-engine"
-WORKER_EXE = "xestrata-net-worker.exe" if WIN else "xestrata-net-worker"   # this PC as a helper (--helper)
-IMAGE_EXE = "xestrata-image.exe" if WIN else "xestrata-image"   # the image engine (serve/images.py), built with it
+EXE = "icarus-engine.exe" if WIN else "icarus-engine"
+WORKER_EXE = "icarus-net-worker.exe" if WIN else "icarus-net-worker"   # this PC as a helper (--helper)
+IMAGE_EXE = "icarus-image.exe" if WIN else "icarus-image"   # the image engine (serve/images.py), built with it
 # the picture reader: the engine's own vision encoder (strata-vision, built with the engine), on the GPU with "gpu"
 # true in its config and on the CPU without
-VISION_EXE = "xestrata-vision.exe" if WIN else "xestrata-vision"
+VISION_EXE = "icarus-vision.exe" if WIN else "icarus-vision"
 # a config written before the programs took XeStrata's names names upstream's: point_engine_parts writes the new ones
 # (repoint_engine, on every start)
 UPSTREAM_EXES = ("strata", "strata-image")   # upstream's names
-RENAMED = {old + ext: ("xestrata-engine" if old == UPSTREAM_EXES[0] else "xe" + old) + ext
-           for old in UPSTREAM_EXES for ext in (("", ".exe") if WIN else ("",))}
+# the names the programs had before Icarus's: XeStrata's
+XE_EXES = ("xestrata-engine", "xestrata-image", "xestrata-vision", "xestrata-net-worker")
+RENAMED = {old + ext: new + ext
+           for old, new in [("strata", "icarus-engine"), ("strata-image", "icarus-image"),
+                            *[(x, "icarus-" + x.removeprefix("xestrata-")) for x in XE_EXES]]
+           for ext in (("", ".exe") if WIN else ("",))}
 # the readers one binary per place it ran (llama.cpp's mtmd on the CPU and on Vulkan, upstream's names and XeStrata's,
 # and the GPU's of a source build before the CPU's joined it): a config that names one gets the one reader
 RENAMED.update({old + ext: VISION_EXE
@@ -2049,7 +2053,7 @@ RENAMED.update({old + ext: VISION_EXE
 
 
 # ------------------------------------------------------------------------------------------------ output
-# --json: for a front end (the Windows launcher, xestrata.exe), every message is one JSON object a line on stdout:
+# --json: for a front end (the Windows launcher, icarus.exe), every message is one JSON object a line on stdout:
 #   {"type": "say" | "ok" | "warn", "text": ...}, {"type": "step", "n": ..., "title": ...},
 #   {"type": "fail", "text": ..., "hint": ...} (then setup exits with 1),
 #   {"type": "progress", "what": ..., "done": bytes, "total": bytes or 0},
@@ -2209,7 +2213,7 @@ def out(cmd):
 
 
 def _kept_mark(path: Path) -> Path | None:
-    """Where the finish mark of a file in a folder XeStrata cannot write to is kept instead: marks/<hash>.done under
+    """Where the finish mark of a file in a folder Icarus cannot write to is kept instead: marks/<hash>.done under
     the user's state folder.  The hash is of the file's full path, size and modification time, so a file that changed
     (or a different file at the same place) has no mark."""
     try:
@@ -2239,7 +2243,7 @@ def done(path: Path) -> bool:
 
 def mark(path: Path, text=""):
     """Write the finish mark.  A folder that cannot be written (--gguf-dir on a read-only share, upstream #570, a
-    read-only model disk) keeps the mark in XeStrata's own folder instead (state/marks), so a 110 GB model file is
+    read-only model disk) keeps the mark in Icarus's own folder instead (state/marks), so a 110 GB model file is
     hashed once, not on every launch; only when that cannot be written either does setup say so and go on (the step is
     repeated on the next run), it does not stop."""
     text = text or time.strftime("%Y-%m-%d %H:%M")
@@ -2351,12 +2355,12 @@ def helper_action(a) -> int:
     """--helper: this PC as another PC's helper."""
     if WIN or not net_helper.has_systemd():
         fail("--helper sets up a service of this user with systemd, which this PC does not have",
-             "start xestrata-net-worker by hand (docs/NET_EXPERTS.md)")
+             "start icarus-net-worker by hand (docs/NET_EXPERTS.md)")
     eng = packaged_engine_dir()
     stamp = eng / "BUILD.json"
     exe = eng / WORKER_EXE
     if a.helper != "off" and not exe.exists():
-        fail(f"{exe} is not there", "set XeStrata up on this PC first" if not PACKAGED else "reinstall the package")
+        fail(f"{exe} is not there", "set Icarus up on this PC first" if not PACKAGED else "reinstall the package")
     lib_dirs = list(json.loads(stamp.read_text(encoding="utf-8")).get("lib_dirs", [])) if stamp.exists() else []
     if a.helper == "off":
         why = net_helper.turn_off()
@@ -2407,7 +2411,7 @@ def cpu_info():
     """(name, avx2, avx512): avx512 means everything Strata's fast AVX-512 kernels use (F, BW, VL, VNNI, VBMI),
     the same test the engine makes (cpu_avx512_ok), not just AVX-512F."""
     name, avx2, avx512 = platform.processor() or "unknown CPU", False, False
-    if WIN:                                          # no /proc/cpuinfo: the engine's own tests (xestrata-device --cpu)
+    if WIN:                                          # no /proc/cpuinfo: the engine's own tests (icarus-device --cpu)
         try:
             c = json.loads(engine_tool("--cpu"))
             return c.get("name") or name, bool(c.get("avx2")), bool(c.get("avx512"))
@@ -3125,7 +3129,7 @@ def level_zero_build() -> int | None:
     """The Level Zero driver's build number (libze_intel_gpu.so.1.14.37020 -> 37020; compute-runtime 26.05.37020),
     None when the loader finds none or its file name carries no number.  The distributions' compute-runtime can be
     older than Intel's: 26.22.38646.4 is where a kernel xe bug's fallout was worked around on the runtime side
-    (intel/compute-runtime #916; XeStrata #34, #15)."""
+    (intel/compute-runtime #916; Icarus #34, #15)."""
     if WIN:
         return None
     try:
@@ -3182,7 +3186,7 @@ def ubuntu_lts() -> str | None:
 def hwe_kernel(v: str) -> bool:
     """Whether the HWE kernel of Ubuntu release `v` is installed (its meta package, linux-generic-hwe-26.04): the
     kernel the graphics PPA's driver is meant to run on.  The GA kernel's xe driver is older: on 24.04 it has no code
-    for an Arc B-series, on 26.04 (7.0) it carries the xe bug the driver update only covers (XeStrata #34)."""
+    for an Arc B-series, on 26.04 (7.0) it carries the xe bug the driver update only covers (Icarus #34)."""
     return pkg_installed(f"linux-generic-hwe-{v}")
 
 
@@ -3229,7 +3233,7 @@ def check_igc(makers: set) -> None:
         return
     if not any(g["vendor"] == "intel" and (g.get("ip") or 0) >= 20 for g in gpus()):
         return
-    warn(f"Intel's compiler (IGC {v}) has a bug XeStrata works around at the engine's start: the decode of short "
+    warn(f"Intel's compiler (IGC {v}) has a bug Icarus works around at the engine's start: the decode of short "
          "prompts is up to 10% slower. For full speed, use Fedora 44 or 45 (their IGC is 2.32 or later), or "
          "install with Podman (Fedora 45 inside: README, Install)")
     lts = ubuntu_lts()
@@ -3261,7 +3265,7 @@ def check_svm_kernel(makers: set) -> None:
     rel = platform.release()
     if kernel_check.xe_gpu() and svm_broken_kernel(rel):
         warn(f"Linux {rel} has the xe driver's drm/pagemap bug (Ubuntu's 7.0.0 from ABI 40 on): a page its SVM "
-             "moves can oops the kernel or leak memory silently on xe GPUs. XeStrata works around nothing here; "
+             "moves can oops the kernel or leak memory silently on xe GPUs. Icarus works around nothing here; "
              "use Fedora 44 or 45, or a kernel without the error (Ubuntu's 7.0.0-38 or earlier, or the build with "
              "the fix). A container (Podman, incus) runs on the host's kernel, so change the host's")
 
@@ -3333,7 +3337,7 @@ def check_compaction(makers: set) -> None:
 
 def check_level_zero(makers: set, yes: bool = False, explicit: bool = False) -> None:
     """When the Level Zero driver is older than the build that fixed it refusing device memory while the VRAM is
-    free (intel/compute-runtime #916; XeStrata #34 and #15: every allocation on the card can fail that way after a
+    free (intel/compute-runtime #916; Icarus #34 and #15: every allocation on the card can fail that way after a
     GPU fault, and only a host reboot clears it).  On Ubuntu 24.04/26.04 with the HWE kernel the graphics PPA
     brings the fixed driver, and the start is stopped until it is updated or the user asks to go on (confirm_risk,
     --old-driver as the explicit consent); on the GA kernel, where the PPA's driver does not belong, the user is
@@ -3349,7 +3353,7 @@ def check_level_zero(makers: set, yes: bool = False, explicit: bool = False) -> 
         say_driver_update(lts)   # nothing when the IGC check, which fired first, already said the commands
         confirm_risk(f"the Level Zero driver (build {build}) predates the fix for refusing device memory while "
                      "the VRAM is free: the engine can fail to start, and only a host reboot clears the card "
-                     "(XeStrata #34). Update it from the graphics PPA (compute-runtime 26.22 or later; the "
+                     "(Icarus #34). Update it from the graphics PPA (compute-runtime 26.22 or later; the "
                      "commands above), then reboot:",
                      explicit, yes,
                      "not starting with a Level Zero driver that old: update it (the commands above), reboot, and "
@@ -3365,7 +3369,7 @@ def check_level_zero(makers: set, yes: bool = False, explicit: bool = False) -> 
         say_driver_update(lts)
     else:
         warn(f"the Level Zero driver (build {build}) predates the fix for refusing device memory while the VRAM is "
-             "free: the engine can fail to start, and only a host reboot clears the card (XeStrata #34, "
+             "free: the engine can fail to start, and only a host reboot clears the card (Icarus #34, "
              "intel/compute-runtime #916). Update the driver (compute-runtime 26.22 or later), or use Fedora 44 or "
              "later / Podman (their drivers are newer)")
 
@@ -3448,7 +3452,7 @@ def windows_libs(makers: set, gfx: set, yes: bool, install: bool) -> None:
     GPUs' families (`gfx`), where the engine would not find them, installed with pip into the Python the 7z carries,
     where the engine looks (add_library_dirs in src/prefill/gemm.cpp), when the user agrees; `install` false (--check)
     only names them.  A new 7z's Python has none of them, so setup there asks again.  A failed install does not stop
-    setup: XeStrata's own kernels do the work."""
+    setup: Icarus's own kernels do the work."""
     contrib = packaged_engine().get("license") == "contrib"
 
     def amd_missing(args: list) -> Callable[[], list]:
@@ -3466,7 +3470,7 @@ def windows_libs(makers: set, gfx: set, yes: bool, install: bool) -> None:
     site = Path(sys.executable).parent / "Lib" / "site-packages"
     writable = os.access(site, os.W_OK)
     for what, args, missing in wanted:
-        warn(f"faster with {what}; without it XeStrata's own kernels do the work")
+        warn(f"faster with {what}; without it Icarus's own kernels do the work")
         cmd = [sys.executable, "-m", "pip", "install", *args]
         if install and not writable:
             warn(f"the 7z's folder cannot be written ({site}), where the engine looks for it: unpack the 7z where you "
@@ -3476,7 +3480,7 @@ def windows_libs(makers: set, gfx: set, yes: bool, install: bool) -> None:
             say("  " + subprocess.list2cmdline(cmd))
             continue
         if run(cmd, check=False).returncode != 0 or missing():
-            warn("the install did not complete (pip's lines above say why); XeStrata's own kernels do the work. "
+            warn("the install did not complete (pip's lines above say why); Icarus's own kernels do the work. "
                  "To try again: " + subprocess.list2cmdline(cmd))
         else:
             ok(f"installed {what.split(' (')[0]}")
@@ -3542,7 +3546,7 @@ def linux_nvidia_libs(makers: set, data: Path, names: list) -> None:
                if want and not found(lib)]
     if not missing:
         return
-    warn(f"faster with NVIDIA's {' and '.join(missing)} (not free software; without them XeStrata's own kernels do "
+    warn(f"faster with NVIDIA's {' and '.join(missing)} (not free software; without them Icarus's own kernels do "
          "the work), into the data folder:")
     if importlib.util.find_spec("pip") is None:
         say(f"  {install_cmd(['python3-pip'])}")
@@ -3553,7 +3557,7 @@ def linux_nvidia_libs(makers: set, data: Path, names: list) -> None:
 def check_runtime(makers: set, gfx: set, data: Path, yes: bool = False, explicit: bool = False,
                   install: bool = True) -> None:
     """Stops when the GPUs of `makers` lack their makers' packages, and says how to install them; names oneMKL and
-    cuBLAS too when they are missing, without stopping (XeStrata's own kernels do their work).  Windows: the GPU
+    cuBLAS too when they are missing, without stopping (Icarus's own kernels do their work).  Windows: the GPU
     makers' drivers bring what the engine runs on (Level Zero, the CUDA driver), the 7z the rest, and the launcher
     checks the Visual C++ runtime; the makers' math libraries (windows_libs) are installed with pip when the user
     agrees (`install`: not with --check)."""
@@ -3576,7 +3580,7 @@ def check_runtime(makers: set, gfx: set, data: Path, yes: bool = False, explicit
     if need:
         fail("the GPU's libraries are missing: " + ", ".join(need),
              "install them, then run it again:\n" + "\n".join(lines))
-    warn("faster with " + ", ".join(fast) + " (without them XeStrata's own kernels do the work):")
+    warn("faster with " + ", ".join(fast) + " (without them Icarus's own kernels do the work):")
     for line in lines:
         say(line)
 
@@ -3603,7 +3607,7 @@ def check_build_packages(makers: set, mode: str) -> None:
         skip |= set(p["amd"].split()) - set(rocm_missing())
     missing = [n for n in names if n not in skip and not pkg_installed(n)]
     if missing:
-        fail("building XeStrata here needs these packages: " + ", ".join(missing),
+        fail("building Icarus here needs these packages: " + ", ".join(missing),
              "install them, then run it again:\n" + install_hint(missing))
 
 
@@ -3619,7 +3623,7 @@ def check_pdf() -> None:
 
 def check_ffmpeg() -> None:
     """The video tools (SeedVR2's and SAM 3's videos) read and write a video with the ffmpeg and ffprobe commands, run
-    as programs (not part of XeStrata: the deb and rpm packages recommend the distribution's, the Windows 7z does not
+    as programs (not part of Icarus: the deb and rpm packages recommend the distribution's, the Windows 7z does not
     carry them).  Without them only the video tools are refused: said, with the command that installs them, never a
     stop."""
     if shutil.which("ffmpeg") and shutil.which("ffprobe"):
@@ -3774,7 +3778,7 @@ def gpus_wsl():
 
 
 def gpus_from_engine():
-    """The GPUs as the engine sees them (xestrata-device --list-devices), in its order (the card it would take first),
+    """The GPUs as the engine sees them (icarus-device --list-devices), in its order (the card it would take first),
     in gpus()'s form.  What sysfs alone gives on Linux is not known here: the PCIe link, a small BAR (taken as the whole
     VRAM); an AMD card's gfx name is the HIP runtime's (its "arch"), the render node is not needed (no device files to
     open)."""
@@ -3895,7 +3899,7 @@ def check_gpus(sel, found, what="") -> None:
         gpu_table(found)
         single = [x for x in found if gpu_problem(x) is None]
         hint = ("use " + " or ".join(f"--gpu {x['index']}" for x in single)) if single else \
-            "XeStrata's Xe engine needs an Intel GPU on the xe or i915 driver, an RDNA2 or later AMD GPU on amdgpu, " \
+            "Icarus's Xe engine needs an Intel GPU on the xe or i915 driver, an RDNA2 or later AMD GPU on amdgpu, " \
             "or with --license contrib an NVIDIA GPU"
         fail(f"GPU {i}{'' if g is None else ' (' + g['name'] + ')'} {what}cannot be used: {p}", hint)
 
@@ -3911,7 +3915,7 @@ def choose_gpus(a, found) -> list:
     single = sorted([g for g in found if gpu_problem(g) is None], key=lambda x: (-round(x["vram_gb"]), x["index"]))
     if not single:
         gpu_table(found)
-        fail("none of your GPUs can run XeStrata",
+        fail("none of your GPUs can run Icarus",
              "it needs an Intel GPU on the xe or i915 driver, an RDNA2 or later AMD GPU on amdgpu, or with --license "
              "contrib an NVIDIA GPU")
     return [single[0]["index"]]
@@ -4015,7 +4019,7 @@ def disk_room_problem(models_dir, pack_dir, other_gb, copy_gb, other_note="", fr
     if free_packs < needs:
         return (f"not enough free disk space for the Q2_0 experts' pack in {pack_dir}: it needs about {needs:.0f} GB "
                 f"and {free_packs:.0f} GB are free there.",
-                "free some space, or move XeStrata's data folder to a bigger drive (--data-dir)")
+                "free some space, or move Icarus's data folder to a bigger drive (--data-dir)")
     return None
 
 
@@ -4820,11 +4824,11 @@ def download_file(url, dst: Path, what=None):
             if e.code == 401:                              # a private or removed repository: no try opens it
                 fail(f"{what or dst.name}: {url.split('/')[2]} answers 401 for {hf_repo(url) or url}: the repository "
                      "is private or gone, and setup downloads without a login", "choose another model, or update "
-                     "XeStrata")
+                     "Icarus")
             if e.code == 404 and hf_unpinned(url) != url:  # the pinned revision is gone from the repository
                 if not allow_unpinned():
                     fail(f"the pinned version of {what or dst.name} is no longer on Hugging Face",
-                         "update XeStrata: a newer version pins the files that are there now")
+                         "update Icarus: a newer version pins the files that are there now")
                 warn(f"{what or dst.name}: not at the pinned revision any more; downloading the repository's "
                      "current file (not checked against a SHA-256)")
                 url = hf_unpinned(url)
@@ -4846,7 +4850,7 @@ def download_file(url, dst: Path, what=None):
         total = pin[0] if pin else (meta[0] if meta else 0)
     if pin and total and total != pin[0]:              # not the pinned file: stop before the download, not after
         fail(f"{what or dst.name} is {total:,} bytes on {url.split('/')[2]}, not the pinned {pin[0]:,}",
-             "update XeStrata (the file there has changed since this version pinned it)")
+             "update Icarus (the file there has changed since this version pinned it)")
     label = what or dst.name
     conns = dl_connections()
     fixed = pin if pin else (meta if meta is not None and meta[1] else None)
@@ -4940,17 +4944,17 @@ def gguf_dir_shards(folder: Path, fam: dict, model: str) -> list[Path]:
 # IQ3_S, ...)
 GGUF_QUANT = re.compile(r"(?<![A-Za-z0-9])((?:UD-)?(?:I?Q\d+(?:_[A-Za-z0-9]+)*|BF16|F16|F32))"
                         r"(?=-\d{5}-of-\d{5}\.gguf$|\.gguf$)", re.I)
-SUPPORTED_GGUFS = ("XeStrata runs ISTA-DASLab's GSQ-RCO files (Qwen3.8-Flash-Next Q2_0, IQ2_XS, IQ3_XXS, IQ3_S; Swift "
+SUPPORTED_GGUFS = ("Icarus runs ISTA-DASLab's GSQ-RCO files (Qwen3.8-Flash-Next Q2_0, IQ2_XS, IQ3_XXS, IQ3_S; Swift "
                    "1.5's; the Coder's IQ1_M) and Unsloth's (UD-IQ1_M, UD-Q2_0, UD-IQ2_XS, UD-Q2_K_XL, UD-IQ3_XXS, "
                    "UD-Q3_K_XL, UD-IQ4_XS, UD-Q4_K_XL, UD-Q5_K_XL, UD-Q6_K_XL, Q8_0) only: other GGUFs (Unsloth's "
                    "UD-IQ1_S, K-quants of other makers) cannot be used")
 # why a GGUF of a name XeStrata knows is still refused (said beside SUPPORTED_GGUFS)
-UNSUPPORTED_WHY = {"UD-IQ1_S": "UD-IQ1_S mixes two expert formats in one layer, which XeStrata cannot load; "
+UNSUPPORTED_WHY = {"UD-IQ1_S": "UD-IQ1_S mixes two expert formats in one layer, which Icarus cannot load; "
                                "UD-IQ1_M is the 1-bit choice"}
 
 
 def gguf_unsupported(name: str) -> str | None:
-    """#444: the quantization a GGUF's name says, when it is one XeStrata cannot run (not a setup size); else None."""
+    """#444: the quantization a GGUF's name says, when it is one Icarus cannot run (not a setup size); else None."""
     m = GGUF_QUANT.search(name)
     return m.group(1) if m and m.group(1).upper() not in MODELS and not name.lower().startswith("mmproj") else None
 
@@ -4967,13 +4971,13 @@ def gguf_choice(name: str) -> tuple | None:
 
 def gguf_dir_problem(folder: Path, first: Path, fam: dict, model: str) -> tuple | None:
     """#444: (message, hint) when --gguf-dir has no file setup can use for this choice: the chosen shard is a GGUF
-    XeStrata cannot run (Unsloth's UD-IQ3_XXS taken for IQ3_XXS by its name), or it is missing and the folder holds
+    Icarus cannot run (Unsloth's UD-IQ3_XXS taken for IQ3_XXS by its name), or it is missing and the folder holds
     other GGUFs - then the hint names the --family/--model of the usable ones.  None otherwise (a missing shard in a
     folder without GGUFs stays check_shards' "missing")."""
     bad = gguf_unsupported(first.name) if first.exists() else None
     if bad:
         why = UNSUPPORTED_WHY.get(bad.upper())
-        return (f"{first.name} is {bad}, a GGUF XeStrata cannot run",
+        return (f"{first.name} is {bad}, a GGUF Icarus cannot run",
                 SUPPORTED_GGUFS + (".\n       " + why if why else ""))
     if first.exists():
         return None
@@ -5087,7 +5091,7 @@ DRAFT_LAYER = re.compile(r"mtp[-_][a-z0-9_.-]*\.gguf")
 
 def model_firsts(folder: Path) -> list[Path]:
     """The models' first files in a folder: each .gguf that is not split or is the first shard of a split one, the
-    picture readers (mmproj*.gguf) and XeStrata's own draft layer aside."""
+    picture readers (mmproj*.gguf) and Icarus's own draft layer aside."""
     def first(p: Path) -> bool:
         m = SHARD_NAME.search(p.name)
         low = p.name.lower()
@@ -5155,7 +5159,7 @@ def custom_info(shards: list, mid: str) -> dict:
     meta = heads[0].metadata
     arch = str(meta.get("general.architecture") or "")
     if arch != "qwen4exp" and arch not in PLAIN_ARCHS:
-        fail(f"{shards[0].name} is a {arch or 'model without an architecture'}: XeStrata runs Qwen3.8-Flash-Next "
+        fail(f"{shards[0].name} is a {arch or 'model without an architecture'}: Icarus runs Qwen3.8-Flash-Next "
              "(qwen4exp) and the models of " + ", ".join(PLAIN_ARCHS[:-1]) + " only")
 
     def key(k: str, default=0):
@@ -5252,7 +5256,7 @@ def custom_of(cfg_path: Path) -> dict | None:
 
 
 def engine_check(exe: Path, lib_dirs: list, gguf: Path) -> dict | None:
-    """The engine's own verdict on the model in `gguf` (xestrata-engine --check-model: its headers against the engine's
+    """The engine's own verdict on the model in `gguf` (icarus-engine --check-model: its headers against the engine's
     kernels, no GPU opened), its JSON line; None from an engine without the check (an older one would start the model
     instead).  Raises OSError when the engine gives no verdict."""
     try:
@@ -5279,12 +5283,12 @@ def check_model(exe: Path, lib_dirs: list, gguf: Path) -> dict:
     except (OSError, subprocess.SubprocessError) as e:
         fail(f"the engine could not check {gguf.name}: {e}")
     if got is None:
-        fail(f"this engine ({exe}) cannot check a model's files", f"update XeStrata ({SETUP_CMD} --update)")
+        fail(f"this engine ({exe}) cannot check a model's files", f"update Icarus ({SETUP_CMD} --update)")
     if not got.get("ok"):
         why = got.get("problems") or ["no reason given"]
         if not got.get("readable"):
             fail(f"cannot read {gguf.name}: {why[0]}", "give whole model files (a download cut short is refused)")
-        fail(f"XeStrata cannot run {gguf.name}:\n       " + "\n       ".join(why[:8]) +
+        fail(f"Icarus cannot run {gguf.name}:\n       " + "\n       ".join(why[:8]) +
              (f"\n       ({len(why) - 8} more)" if len(why) > 8 else ""))
     return got
 
@@ -5444,7 +5448,7 @@ def get_llama_cpp():
         z.with_name(z.name + ".done").unlink(missing_ok=True)
         fail(f"the llama.cpp source from {LLAMA_CPP_ZIP.split('/')[2]} is not the pinned commit's (its files' "
              f"SHA-256 {got[:16]}..., expected {LLAMA_CPP_TREE_SHA256[:16]}...)",
-             "run setup again; if it says so again, the download is being changed on its way: update XeStrata")
+             "run setup again; if it says so again, the download is being changed on its way: update Icarus")
     if llama.exists():
         shutil.rmtree(llama)
     top.replace(llama)
@@ -5572,7 +5576,7 @@ MKL_HOW = "oneMKL (not free software; Intel's oneAPI repository, docs/BUILD.md#p
 # installer, if they are wanted at all (the free and contrib modes build intel/llvm from the source)
 ONEAPI_ARCH = ("Intel oneAPI is not in Arch's repositories (only apt's and dnf's): either install it with Intel's "
                "offline installer, or use --license free, which builds intel/llvm from the source and keeps the Intel "
-               "GPU's dense products in XeStrata's own kernels")
+               "GPU's dense products in Icarus's own kernels")
 
 
 def license_mode(a=None) -> str:
@@ -5639,7 +5643,7 @@ LISTING_SELECTOR: str | None = None
 
 
 def engine_tool(*args: str) -> str:
-    """xestrata-device's output for `args` (--list-devices, --cpu): where setup has no sysfs or /proc to read (Windows),
+    """icarus-device's output for `args` (--list-devices, --cpu): where setup has no sysfs or /proc to read (Windows),
     the engine reports the GPUs and the CPU itself.
     Issue #41: a Level Zero runtime that fails as the GPUs are listed (UR_RESULT_ERROR_UNINITIALIZED on a Windows PC
     with an RTX 2060 and no usable Intel GPU) stops SYCL's whole listing, the CUDA and HIP GPUs with it, and the engine
@@ -5647,7 +5651,7 @@ def engine_tool(*args: str) -> str:
     the listing is run once more with Level Zero left out (gpu_select.L0_OFF) when the user set no selector; when that
     lists, setup's later programs (this process's environment) and the run config (put_listing_selector) keep it."""
     global LISTING_SELECTOR
-    exe = packaged_engine_dir() / ("xestrata-device.exe" if WIN else "xestrata-device")
+    exe = packaged_engine_dir() / ("icarus-device.exe" if WIN else "icarus-device")
 
     def run():
         return subprocess.run([str(exe), *args], capture_output=True, text=True, errors="replace", timeout=120)
@@ -5673,7 +5677,7 @@ def engine_tool(*args: str) -> str:
 
 def put_listing_selector(cfg: dict) -> None:
     """Issue #41: the selector the GPU listing needed (engine_tool) into the run config's "env", which serve gives the
-    engine, the image engine and xestrata-device (serve/gpu_select.py); a selector the config already names is the
+    engine, the image engine and icarus-device (serve/gpu_select.py); a selector the config already names is the
     user's and stays.  A listing that needed none drops an earlier run's, so a Level Zero that lists again is used."""
     if LISTING_SELECTOR is None:
         return
@@ -5694,7 +5698,7 @@ def packaged_engine() -> dict:
     except (OSError, ValueError):
         meta = {}
     if not meta or not (eng / EXE).is_file():
-        fail("the XeStrata package has no engine (its files are missing)",
+        fail("the Icarus package has no engine (its files are missing)",
              "install it again: sudo apt install --reinstall <package> (Ubuntu), sudo dnf reinstall <package> (Fedora)")
     return meta
 
@@ -6078,9 +6082,9 @@ def build_engine(llama, comp: dict, data: Path) -> Path:
                            or (meta.get("compiler") or {}).get("cmake_args") != used.get("cmake_args")):
         shutil.rmtree(bdir)                        # CMake keeps the compiler and the -D values it configured with
     say("  The engine's source changed: compiling it again (only what changed) ..." if xe and (eng / EXE).exists()
-        and bdir.exists() else "  Compiling the XeStrata engine for the GPU (20-40 minutes, once) ...")
+        and bdir.exists() else "  Compiling the Icarus engine for the GPU (20-40 minutes, once) ...")
     # the targets keep upstream's names (CMakeLists.txt); strata-vision is the picture reader
-    cmake_build(ROOT, bdir, ["strata", "strata-image", "strata-vision", "xestrata-net-worker"],   # upstream's CMake target names
+    cmake_build(ROOT, bdir, ["strata", "strata-image", "strata-vision", "icarus-net-worker"],   # upstream's CMake target names
                 [f"-DCMAKE_CXX_COMPILER={comp['cxx']}", f"-DCMAKE_C_COMPILER={comp['cc']}",
                  f"-DSTRATA_LICENSE={comp['license']}",
                  f"-DSTRATA_CUDA_ARCHS={'auto' if comp['cuda_archs'] else ''}",
@@ -6118,7 +6122,7 @@ def recorded_compiler(meta: dict) -> dict:
             fail(f"the engine was built with {Path(comp['cxx']).name}, older than intel/llvm 7 (which it now needs)",
                  "run ./setup.sh --setup to build it with intel/llvm 7 or later")
     else:
-        fail("the engine was built with Intel oneAPI's icpx, which XeStrata no longer takes (the contrib-icpx mode was "
+        fail("the engine was built with Intel oneAPI's icpx, which Icarus no longer takes (the contrib-icpx mode was "
              "removed)", "run ./setup.sh --setup to build it with intel/llvm (free or contrib)")
     if comp is None or not Path(comp["cxx"]).exists():
         fail("the compiler the engine was built with is gone", "run ./setup.sh --setup to choose one")
@@ -6155,9 +6159,9 @@ def update_installed_engine() -> None:
         warn(f"could not compile the updated engine{why}: starting the installed one")
 
 
-# ---- image generation: Qwen-Image-2.1-Turbo on XeStrata's own image engine (xestrata-image, built with the text
+# ---- image generation: Qwen-Image-2.1-Turbo on XeStrata's own image engine (icarus-image, built with the text
 # engine; serve/images.py).  upstream 0.1.44 (a5b3b6c2) runs stable-diffusion.cpp's sd-cli instead.
-# what XeStrata's earlier image generator (stable-diffusion.cpp's sd-cli, before xestrata-image) left in the install
+# what XeStrata's earlier image generator (stable-diffusion.cpp's sd-cli, before icarus-image) left in the install
 OLD_IMAGE_ENGINE = ("engine-image", "build-image-vulkan", "build-image-cpu", "third_party/stable-diffusion.cpp")
 
 
@@ -6169,7 +6173,7 @@ def remove_old_image_engine() -> None:
         p = ROOT / rel
         if p.is_dir():
             shutil.rmtree(p, ignore_errors=True)
-            ok(f"removed {rel}/: the earlier image generator (sd-cli), which XeStrata's own image engine replaced")
+            ok(f"removed {rel}/: the earlier image generator (sd-cli), which Icarus's own image engine replaced")
 
 
 def text_ram_gb(args: list, ram: float, model: str | None = None) -> float:
@@ -6268,7 +6272,7 @@ def image_plan(a, choice: str, text_gb: float | None, size: str | None = None,
                  "of RAM while one is made")
     elif ssd:
         ok(f"{label} {quant}{now} with SSD offload: what does not fit in RAM is read from the SSD")
-    say(f"  Image generation: {label} {quant} on XeStrata's image engine ({steps} steps; "
+    say(f"  Image generation: {label} {quant} on Icarus's image engine ({steps} steps; "
         "POST /v1/images/generations)")
     if enc:
         tfile = QI.FILES[QI.text_file(enc, tquant)]
@@ -6476,7 +6480,7 @@ def write_ratio_head(QI, models_dir: Path) -> None:
 
     data = QI.ratio_head_bytes(read, hf_endpoint())
     if hashlib.sha256(data).hexdigest() != QI.HUNYUANIMAGE3_RATIO_HEAD_SHA:
-        fail(f"{dst.name}: not the bytes XeStrata pins", "the model's files on Hugging Face changed; update XeStrata")
+        fail(f"{dst.name}: not the bytes Icarus pins", "the model's files on Hugging Face changed; update Icarus")
     part = dst.with_name(dst.name + ".part")
     part.write_bytes(data)
     os.replace(part, dst)
@@ -6727,7 +6731,7 @@ def images_ram_gb(cfg: dict) -> float:
         try:
             need = max(need, QI.ram_need_gb(s["quant"], enc, s.get("text_quant") or QI.default_text_quant(dit), dit,
                                             q8=s.get("dit_q8")))
-        except KeyError:                              # a size this XeStrata does not know: the files' own
+        except KeyError:                              # a size this Icarus does not know: the files' own
             continue
     return need
 
@@ -6823,7 +6827,7 @@ def setup_translate(a, cfg: dict, cfg_path: Path, text_gb: float, on_cpu: bool =
     say(f"  {m.name}: the translation APIs (DeepL's, LibreTranslate's, OpenAI's) and the web page's Translate tab.")
     say(f"  Its license is the {lic}, not free software: {url}")
     say("  (its full text: the web app's About > Model terms).  Read it before you use the model.")
-    say("  XeStrata does not include the model: it is downloaded now.")
+    say("  Icarus does not include the model: it is downloaded now.")
     dst = Path(a.models_dir) / TRANSLATE_DIR / m.file
     if not (dst.exists() and done(dst)) and free_gb(Path(a.models_dir)) < size / 1e9 + 2:
         warn(f"less than {size / 1e9 + 2:.0f} GB free for {m.name}: the download may run out of disk space")
@@ -7005,7 +7009,7 @@ def setup_ram_stop(family: str | None, ram: float, need: float) -> None:
     """Stop setup: this PC's RAM is short of the smallest Flash-Next size `family` offers (minimum_setup_ram)"""
     # every model keeps ALL its experts in RAM (23+ GB) unless the GPU holds enough of them for the low-RAM mode
     hint = ("Sync-XS needs about 24 GiB of RAM; add memory or keep less reserved" if family == "sync" else
-            "XeStrata keeps the model's experts in RAM (23-50 GB) and the GPU holds a copy of the "
+            "Icarus keeps the model's experts in RAM (23-50 GB) and the GPU holds a copy of the "
             "most-used ones: it needs 32 GB of RAM or more (48 GB for the full model), or a GPU with "
             "the VRAM to hold most of them")
     fail(f"RAM: {ram:.0f} GB - the smallest model needs about {need} GB", hint)
@@ -7272,7 +7276,7 @@ def first_offered(fams: list, room: Room) -> tuple:
              "is private or gone; setup downloads without a login)")
         if f == LAST_CHOICE or f not in [c for c, *_ in FIRST_CHOICE]:
             fail("none of the models setup offers a first install can be downloaded: Hugging Face answers 401 for "
-                 + "; ".join(passed), "choose another model with --family (--help lists them), or update XeStrata")
+                 + "; ".join(passed), "choose another model with --family (--help lists them), or update Icarus")
         fams.remove(f)
 
 
@@ -7579,7 +7583,7 @@ def data_folder(requested: str | None, move: bool = False, yes: bool = True, set
             elsewhere.append(folder)                    # in use, or a copy the data folder already has
             warn(f"some model files are still in {folder} (in use, or already in {dest})")
         else:
-            ok(f"model files from {folder} moved to {dest} (a new copy of XeStrata finds them there)")
+            ok(f"model files from {folder} moved to {dest} (a new copy of Icarus finds them there)")
     # the Strata folders this user ran (a package's folder holds no model files or configs: not one of them)
     installs = [*([] if PACKAGED else [str(ROOT)])] + \
         [p for p in settings.get("installs", []) if p != str(ROOT) and Path(p).is_dir() and not in_trash(p)]
@@ -7664,7 +7668,7 @@ def web_search_setup(a) -> None:
 
 
 def remove_data() -> int:
-    """--remove-data: what XeStrata keeps for this user, which apt and dnf leave when they remove the program - the
+    """--remove-data: what Icarus keeps for this user, which apt and dnf leave when they remove the program - the
     model files, the prepared packs and the MTP layer in the data folder, the settings and model configs, the logs -
     listed with their sizes and deleted after a yes typed at the question (or its button in the launcher; --yes is
     not one).  GGUF files given with --gguf-dir are the user's own and stay; in a Strata folder (no package), its own
@@ -7674,9 +7678,9 @@ def remove_data() -> int:
     targets = [data / d for d in DATA_ITEMS] + [settings_path().parent, CONF, STATE]
     targets = [t for t in dict.fromkeys(targets) if t.exists()]
     if not targets:
-        say("Nothing of XeStrata's is kept for this user.")
+        say("Nothing of Icarus's is kept for this user.")
         return 0
-    say("These folders hold what XeStrata keeps for you:")
+    say("These folders hold what Icarus keeps for you:")
     for t in targets:
         say(f"  {t}  ({folder_size(t) / 1e9:.1f} GB)")
     # --json (the Windows launcher): the question as an ask object, whose button the person presses
@@ -7823,7 +7827,7 @@ def calibration_targets(have: list, model: str | None, family: str | None) -> li
 
 def mmproj_beside(gguf_dir, name: str, size: int | None = None):
     """The picture file a person's own GGUF folder (--gguf-dir) already has: in the folder itself, or in the folder
-    above it and that folder's models/ (a XeStrata data folder's layout: models/<size>/ shards, models/<picture file>).
+    above it and that folder's models/ (a Icarus data folder's layout: models/<size>/ shards, models/<picture file>).
     The two outer places are taken only at the pinned size (`size`), so a half-copied file is fetched again and not
     used.  None when there is none (upstream 434c6221b)."""
     if not gguf_dir:
@@ -7864,7 +7868,7 @@ def model_config(path: Path) -> bool:
         why = e.strerror or str(e)
     except ValueError:
         why = "not valid JSON"
-    warn(f"skipped {path.name} ({why}): it is not an XeStrata model config")
+    warn(f"skipped {path.name} ({why}): it is not an Icarus model config")
     return False
 
 
@@ -7950,7 +7954,7 @@ def check_update() -> int:
     try:
         latest = release_check.fetch_latest(current)
     except (OSError, ValueError) as e:
-        say(f"This is XeStrata xe{current}. {release_check.error_text(e)}: see {release_check.RELEASES}")
+        say(f"This is Icarus xe{current}. {release_check.error_text(e)}: see {release_check.RELEASES}")
         return 1
     newer = release_check.is_newer(latest, current)
     if JSON_OUT:                                       # the launcher's banner
@@ -7958,9 +7962,9 @@ def check_update() -> int:
               "url": latest["url"], "how": release_check.how_to_update(ROOT)})
         return 0
     if not newer:
-        say(f"XeStrata xe{current} is up to date (the latest release is {latest['tag']}).")
+        say(f"Icarus xe{current} is up to date (the latest release is {latest['tag']}).")
         return 0
-    say(f"XeStrata {latest['tag']} is out (this is xe{current}): {latest['url']}")
+    say(f"Icarus {latest['tag']} is out (this is xe{current}): {latest['url']}")
     say(f"To update: {release_check.how_to_update(ROOT)}.")
     return 0
 
@@ -8168,7 +8172,7 @@ def calibrate_config(cfg_path: Path) -> bool:
     import calibrate as CAL
     cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
     say()
-    say("  Tuning XeStrata for this PC: the output speed is measured with a few engine settings (the PCIe share, the")
+    say("  Tuning Icarus for this PC: the output speed is measured with a few engine settings (the PCIe share, the")
     say("  CPU threads, the expert cache). It takes roughly 15-30 minutes (3 rounds of each value); "
         "the PC is busy meanwhile.")
     try:
@@ -8484,7 +8488,7 @@ def update_install(have: list) -> int:
     files are not touched."""
     have = [p for p in have if model_config(p)]        # #549: an xestrata-*.json that is no model config is skipped
     if not have:
-        say(f"  No model is installed in this XeStrata folder yet: run {SETUP_CMD} to set it up - it finds an "
+        say(f"  No model is installed in this Icarus folder yet: run {SETUP_CMD} to set it up - it finds an "
             "earlier")
         say("  install's model files next to it and reuses them.")
         return 0
@@ -8498,7 +8502,7 @@ def update_install(have: list) -> int:
         refresh_shared_draft_vocab(cfg, mtp_done)
         ok(f"{cfg.get('model_name', cfg_path.stem)}: up to date")
     say()
-    ok(f"XeStrata is updated. Start the model with {SETUP_CMD} when you want it.")
+    ok(f"Icarus is updated. Start the model with {SETUP_CMD} when you want it.")
     return 0
 
 
@@ -8543,7 +8547,7 @@ def server_on_port(port: int, api_key: str | None = None) -> tuple[str, list] | 
             body = json.loads(r.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
         e.close()
-        return ("other", [])                          # it answered, but not as XeStrata does to its own key
+        return ("other", [])                          # it answered, but not as Icarus does to its own key
     except (OSError, ValueError):
         return None
     data = body.get("data") if isinstance(body, dict) else None
@@ -8553,11 +8557,11 @@ def server_on_port(port: int, api_key: str | None = None) -> tuple[str, list] | 
 
 
 def systemd_service_active() -> bool:
-    """Whether the packages' user service (xestrata.service: the model set up last) runs for this user."""
+    """Whether the packages' user service (icarus.service: the model set up last) runs for this user."""
     if WIN or not shutil.which("systemctl"):
         return False
     try:
-        return subprocess.run(["systemctl", "--user", "is-active", "--quiet", "xestrata.service"],
+        return subprocess.run(["systemctl", "--user", "is-active", "--quiet", "icarus.service"],
                               timeout=10).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
@@ -8566,14 +8570,14 @@ def systemd_service_active() -> bool:
 def attach_running(cfg: dict, port: int, open_browser: bool) -> bool:
     """A start where a server already listens on the model's port (the packages' systemd service, or a start in another
     terminal): the same model served there is used, not started twice (True: setup is done); another model of
-    XeStrata's stops setup with how to free the port; something else is left to the server's own message on the busy
+    Icarus's stops setup with how to free the port; something else is left to the server's own message on the busy
     port (False).  For setup in a terminal and for the launcher's window alike."""
     got = server_on_port(port, cfg.get("api_key"))
     if got is None or got[0] != "xestrata":
         return False
     name = str(cfg.get("model_name") or "").lower()
     if name not in [m.lower() for m in got[1]]:
-        fail(f"port {port} is serving {got[1][0] if got[1] else 'another model'} of XeStrata's",
+        fail(f"port {port} is serving {got[1][0] if got[1] else 'another model'} of Icarus's",
              "stop it (the systemd service: systemctl --user stop xestrata), or start this model on another port "
              "with --port")
     service = systemd_service_active()
@@ -8590,10 +8594,10 @@ def attach_running(cfg: dict, port: int, open_browser: bool) -> bool:
     return True
 
 
-# The launcher's window on Linux (launcher/, the xestrata-gui package): an extra, which nothing else needs.  The
+# The launcher's window on Linux (launcher/, the icarus-gui package): an extra, which nothing else needs.  The
 # packages put it here; ./setup.sh gui builds it into the checkout's build/launcher with the .NET 10 SDK.
-GUI_PACKAGED = Path("/usr/lib/xestrata/launcher/xestrata-gui")
-GUI_SOURCE = ROOT / "build" / "launcher" / "xestrata-gui"
+GUI_PACKAGED = Path("/usr/lib/xestrata/launcher/icarus-gui")
+GUI_SOURCE = ROOT / "build" / "launcher" / "icarus-gui"
 
 
 def dotnet_has(kind: str) -> bool:
@@ -8612,13 +8616,13 @@ def dotnet_has(kind: str) -> bool:
 
 
 def gui_runtime_problem(sdk: bool = False) -> str | None:
-    """Why the launcher's window cannot open here, with what to install (None: it can): only `xestrata gui` and
+    """Why the launcher's window cannot open here, with what to install (None: it can): only `icarus gui` and
     `./setup.sh gui` ask, setup's checks never do (.NET is not needed for anything else).  `sdk`: the window is built
     from the source first, with the SDK."""
     if PACKAGED and not GUI_PACKAGED.is_file():
-        return ("the window is the xestrata-gui package: sudo apt install xestrata-gui (Ubuntu) or sudo dnf install "
-                "xestrata-gui (Fedora), which brings the .NET 10 runtime with it. Everything it does is also there "
-                "without it: xestrata --setup in a terminal, and the web page")
+        return ("the window is the icarus-gui package: sudo apt install icarus-gui (Ubuntu) or sudo dnf install "
+                "icarus-gui (Fedora), which brings the .NET 10 runtime with it. Everything it does is also there "
+                "without it: icarus --setup in a terminal, and the web page")
     if dotnet_has("sdk" if sdk else "runtime"):
         return None
     what = "dotnet-sdk-10.0" if sdk else "dotnet-runtime-10.0"
@@ -8628,26 +8632,26 @@ def gui_runtime_problem(sdk: bool = False) -> str | None:
         return (f"the window needs .NET 10 ({'its SDK, to build it' if sdk else 'its runtime'}): {how}. Everything it "
                 "does is also there without it: setup in a terminal, and the web page")
     return ("the window needs the .NET 10 runtime, which this distribution has no official package of, so the window "
-            "is not available here. Everything it does is there without it: setup in a terminal (xestrata --setup, "
+            "is not available here. Everything it does is there without it: setup in a terminal (icarus --setup, "
             "./setup.sh), and the web page")
 
 
 def run_gui(args: list) -> int:
-    """`xestrata gui` and `./setup.sh gui`: the launcher's window, told where setup.py and its Python are; what is
+    """`icarus gui` and `./setup.sh gui`: the launcher's window, told where setup.py and its Python are; what is
     missing said, and 1, where it cannot open."""
     if WIN:
-        fail("on Windows the window is xestrata.exe (xestrata-cli gui opens it)")
+        fail("on Windows the window is icarus.exe (icarus-cli gui opens it)")
     exe = GUI_PACKAGED if PACKAGED else GUI_SOURCE
     why = gui_runtime_problem(sdk=not PACKAGED)
     if why:
-        say(f"XeStrata's window: {why}.")
+        say(f"Icarus's window: {why}.")
         return 1
     if not PACKAGED:                                   # the checkout's window, built (again) from launcher/
         r = run(["dotnet", "publish", str(ROOT / "launcher" / "Gui" / "Gui.fsproj"), "-c", "Release", "-r",
                  "linux-x64", "--self-contained", "false", "--nologo", "-o", str(exe.parent)], check=False, quiet=True,
                 env={**os.environ, "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "AVALONIA_TELEMETRY_OPTOUT": "1"})
         if r.returncode != 0:
-            say("XeStrata's window could not be built (dotnet publish failed, above).")
+            say("Icarus's window could not be built (dotnet publish failed, above).")
             return 1
     env = {**os.environ, "XESTRATA_APP_DIR": str(ROOT), "XESTRATA_PYTHON": sys.executable}
     return subprocess.call([str(exe), *args], env=env)
@@ -8945,7 +8949,7 @@ def warm_up(cfg_path: Path) -> None:
 
 
 def start_free_mib(elog: str | None, since: int) -> int | None:
-    """The VRAM free at the engine's start ("xestrata generate: N MiB of VRAM free at the start") in its log after byte
+    """The VRAM free at the engine's start ("icarus generate: N MiB of VRAM free at the start") in its log after byte
     `since`, the lowest if it started more than once; None when the log has none, or only 0: an engine that could not
     read the free VRAM wrote 0 (an unsupported integrated GPU beside the card broke Level Zero's sysman for both), and
     kept in the config, it left every start without an expert cache."""
@@ -8957,7 +8961,7 @@ def start_free_mib(elog: str | None, since: int) -> int | None:
             text = f.read().decode("utf-8", "replace")
     except OSError:
         return None
-    found = [int(v) for v in re.findall(r"xestrata generate: ([0-9]+) MiB of VRAM free at the start", text)]
+    found = [int(v) for v in re.findall(r"icarus generate: ([0-9]+) MiB of VRAM free at the start", text)]
     found = [v for v in found if v > 0]
     return min(found) if found else None
 
@@ -8993,7 +8997,7 @@ def saved_vram_free(cfg: dict) -> str | None:
 
 
 def measured_cpu_share(elog: str | None, since: int) -> float | None:
-    """The last prompt's CPU share the engine measured ("xestrata serve: prefill CPU share X (measured)") in its log
+    """The last prompt's CPU share the engine measured ("icarus serve: prefill CPU share X (measured)") in its log
     after byte `since`; None when it measured none (the share is not armed, or fixed already)."""
     if not elog:
         return None
@@ -9003,7 +9007,7 @@ def measured_cpu_share(elog: str | None, since: int) -> float | None:
             text = f.read().decode("utf-8", "replace")
     except OSError:
         return None
-    found = re.findall(r"xestrata serve: prefill CPU share ([0-9.]+) \(measured\)", text)
+    found = re.findall(r"icarus serve: prefill CPU share ([0-9.]+) \(measured\)", text)
     return float(found[-1]) if found else None
 
 
@@ -9289,14 +9293,14 @@ def prepare_engine(a, gpu: dict) -> tuple[Path, Path, list]:
     # ---- 3. python packages
     step(3, "Python packages")
     if PACKAGED:                                       # the distribution's, which the package depends on
-        ok("XeStrata's own Python packages (its installer's)" if PACKAGED.get("portable")
-           else "the distribution's Python packages (installed with XeStrata's package)")
+        ok("Icarus's own Python packages (its installer's)" if PACKAGED.get("portable")
+           else "the distribution's Python packages (installed with Icarus's package)")
     else:
         pip_install(requirement_lines() if REQUIREMENTS.exists() else PY_PACKAGES,
                     "numpy, jinja2, regex, pyyaml, tqdm, requests, pillow, psutil, jsonschema")
 
     # ---- 4. the engine
-    step(4, "the XeStrata engine")
+    step(4, "the Icarus engine")
     if PACKAGED:                                       # the package's: nothing is compiled
         llama = ROOT / "third_party" / "main" / "llama.cpp"   # gguf-py, for the tools below
         eng = packaged_engine_dir()
@@ -9469,7 +9473,7 @@ def plain_kv_takes(family: str) -> tuple:
 def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, found: list, gpu_chosen: bool,
                 ram: float, roots: list, elsewhere: list, port: int, adopted: Path | None) -> int:
     """Steps 2-7 for a model of PLAIN_FAMILIES: its size and context, the engine, the GGUF file (size and SHA-256 at
-    the pinned revision), its tokenizer and chat template written out, and the config: `xestrata-engine --native` with
+    the pinned revision), its tokenizer and chat template written out, and the config: `icarus-engine --native` with
     no pack, PLE table or MTP layer.  Images where the family has a picture reader ("mmproj"), as for
     Qwen3.8-Flash-Next.  --kv, --parallel and --replicas as for Qwen3.8-Flash-Next where the engine takes them (the
     speed projection's vector is that model's); --low-ram on|mmap reads
@@ -9667,7 +9671,7 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
         ok(f"vision encoder: {mmproj}")
 
     # ---- 6. the tokenizer and the chat template, for the server
-    step(6, "preparing the model for XeStrata")
+    step(6, "preparing the model for Icarus")
     tok_dir = (find_in(roots, f"tokenizers/{tag.lower()}") or roots[0] / "tokenizers" / tag.lower())
     # a .strata model: the server's tokenizer from its tokenizer.json
     if fam.get("file_format") == ".strata" and not (tok_dir / "tokenizer" / "vocab.json").exists():
@@ -9927,7 +9931,7 @@ OPTIONS = [
     # ---- the install page: setup's questions of step 2
     _option("data-dir", "Data folder: where the model files go (tens of GB)",
             "where the model files go (~70-120 GB): default XeStrata-data next to this folder, remembered for every "
-            "XeStrata folder on this PC", kind="path", pick="folder"),
+            "Icarus folder on this PC", kind="path", pick="folder"),
     _option("gguf-dir", "Model files you already have",
             "use GGUF files you already have (a folder with every shard: <name>-00001-of-0000N.gguf ... "
             "-0000N-of-0000N.gguf)", kind="path", pick="folder", when=["download"],
@@ -10023,7 +10027,7 @@ OPTIONS = [
     _option("ram-reserve-gib", "RAM left free for other programs, in GiB (the model's mode, its experts in RAM and "
             "the image models' sizes are chosen with that much less; slower when the experts are then read from the "
             "SSD)",
-            "RAM in GiB XeStrata leaves free for other programs: setup chooses the model's mode, the RAM its experts "
+            "RAM in GiB Icarus leaves free for other programs: setup chooses the model's mode, the RAM its experts "
             "keep and the image models' sizes with that much less, and the engines keep it free beside their RAM "
             "copies (slower when the experts no longer fit and are read from the SSD; default: none, as before); set "
             "up again to change it",
@@ -10637,7 +10641,7 @@ def setup_edge0(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
     pack downloaded file by file (each checked against its SHA-256 at the pinned revision), the files the two models
     share hardlinked from the one already here, and the config from the pack's model.json (the engine's args and the
     latent environment, paths made absolute).  The weights are non-free (Edge0 Community Model License 1.0 + Qwen
-    Community License 1.0): their terms are accepted before the download.  XeStrata bundles nothing."""
+    Community License 1.0): their terms are accepted before the download.  Icarus bundles nothing."""
     names = list(EDGE0_MODELS)
     if a.model and a.model not in names:
         fail(f"{fam['title']} has no {a.model}", "choose one of: " + ", ".join(names))
@@ -10725,11 +10729,11 @@ def setup_edge0(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
 def main() -> int:
     # Windows: the 7z's prebuilt engine only (PACKAGED); this folder compiles one on Linux only
     if sys.platform != "linux" and not (WIN and PACKAGED):
-        fail("XeStrata runs on Linux, and on Windows from its 7z" if WIN else "XeStrata runs on Linux and Windows")
+        fail("Icarus runs on Linux, and on Windows from its 7z" if WIN else "Icarus runs on Linux and Windows")
     if wsl_version() == 1:
-        fail("XeStrata does not run on WSL 1 (it has no GPU access)", "use WSL 2, or a native Linux installation")
+        fail("Icarus does not run on WSL 1 (it has no GPU access)", "use WSL 2, or a native Linux installation")
     if wsl_version() == 2:
-        warn("WSL 2 has not been tested: XeStrata may work there, or not. If you get it working (or fix what stops "
+        warn("WSL 2 has not been tested: Icarus may work there, or not. If you get it working (or fix what stops "
              "it), a pull request is welcome")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--family", choices=[*FAMILIES, CUSTOM],
@@ -10750,7 +10754,7 @@ def main() -> int:
     ap.add_argument("--images", metavar="qwen-image-turbo|qwen-image-base|mage-flow-turbo|mage-flow|"
                     "mage-flow-base|magetrail|moss-image-sft|moss-image-base|moss-image-sft-4-step[-uncensored]|"
                     "hunyuan-image-3-distil|no",
-                    help="image generation (POST /v1/images/generations) on XeStrata's image engine: "
+                    help="image generation (POST /v1/images/generations) on Icarus's image engine: "
                          "qwen-image-turbo (Qwen-Image-2.1-Turbo, 8 steps) or qwen-image-base (its base model "
                          "Qwen-Image-2.1, 40 steps by default, about 5 times as long an image); the text encoder "
                          "Unsloth's Qwen3-VL-8B or, -uncensored, AtomicChat's with its refusal direction removed "
@@ -10786,7 +10790,7 @@ def main() -> int:
     ap.add_argument("--name", help="with --gguf: the model's name (default: its file's); it is installed as "
                                    "custom-NAME (--model custom-NAME for --bench, --calibrate and a start)")
     ap.add_argument("--inspect", nargs="+", metavar=("SOURCE", "VARIANT"),
-                    help="what a GGUF is and whether XeStrata runs it, from its headers only (no download): a file, a "
+                    help="what a GGUF is and whether Icarus runs it, from its headers only (no download): a file, a "
                          "folder, a URL, ms:owner/repo (ModelScope) or hf:owner/repo, and optionally a variant name")
     ap.add_argument("--license", choices=[*LICENSES, "contrib-icpx"],
                     help="the build mode: free builds with free software only, for Intel and AMD GPUs; contrib (the "
@@ -10831,15 +10835,15 @@ def main() -> int:
     ap.add_argument("--pair-helper", metavar="HOST[:PORT]",
                     help="pair this PC with the helper at that address (asks for the code its --helper pair shows)")
     ap.add_argument("--check-update", action="store_true",
-                    help="ask GitHub whether a newer XeStrata release is out and exit (the server also asks at the "
-                         "start and every six hours; XESTRATA_UPDATE_CHECK=0 turns that off)")
+                    help="ask GitHub whether a newer Icarus release is out and exit (the server also asks at the "
+                         "start and every six hours; XESTRATA_UPDATE_CHECK=1 turns it on)")
     ap.add_argument("--packages", nargs="?", const="", metavar="DISTRO/MAKERS",
                     help="print the command that installs the distribution packages building from the source needs, "
                          "for the build mode (--license) and DISTRO/MAKERS, e.g. ubuntu26.04/intel,amd or "
-                         "fedora45/nvidia (default: this PC's distribution and GPUs), and exit; with XeStrata's deb or "
+                         "fedora45/nvidia (default: this PC's distribution and GPUs), and exit; with Icarus's deb or "
                          "rpm, the GPU makers' packages this PC's GPUs lack")
     ap.add_argument("--remove-data", action="store_true",
-                    help="delete the model files, settings and logs XeStrata keeps for you (asks first; removing the "
+                    help="delete the model files, settings and logs Icarus keeps for you (asks first; removing the "
                          "program with apt or dnf leaves them)")
     ap.add_argument("--calibrate", action="store_true",
                     help="tune the engine's settings for this PC (about 15-30 minutes, longer on a slow card), "
@@ -10865,11 +10869,11 @@ def main() -> int:
                     help="measure the installed model the way upstream Strata's benchmark mode (tools/strata_bench.py) "
                          "does, through the server's HTTP API (about 3-10 minutes), and write a report in its "
                          "community format to the data folder's records/; ARGS after it go to that tool (--long, "
-                         "--clients N, --compare DIR). --bench is XeStrata's own measurement")
+                         "--clients N, --compare DIR). --bench is Icarus's own measurement")
     ap.add_argument("--skip-build", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--image-text-encoder", help=argparse.SUPPRESS)   # removed: --images names the encoder
     ap.add_argument("--gui", nargs=argparse.REMAINDER, metavar="ARGS",
-                    help="open the launcher's window (xestrata gui, ./setup.sh gui; on Linux the xestrata-gui package, "
+                    help="open the launcher's window (icarus gui, ./setup.sh gui; on Linux the icarus-gui package, "
                          "or built from launcher/ with the .NET 10 SDK); ARGS go to it (--lang CODE, "
                          "--software-render)")
     a = ap.parse_args()
@@ -10943,7 +10947,7 @@ def main() -> int:
         stamp = eng / "BUILD.json"
         dirs = list(json.loads(stamp.read_text(encoding="utf-8")).get("lib_dirs", [])) if stamp.exists() else []
         if not (eng / EXE).exists():
-            fail(f"{eng / EXE} is not there", "set XeStrata up on this PC first")
+            fail(f"{eng / EXE} is not there", "set Icarus up on this PC first")
         return 0 if pair_helper(eng, dirs, a.pair_helper, a.yes) else 1
     if a.remove_data:
         return remove_data()
@@ -10973,7 +10977,7 @@ def main() -> int:
     if a.describe:
         emit(describe())
         return 0
-    say("XeStrata - Qwen3.8-Flash-Next on a normal PC (a GPU + system RAM + CPU)")
+    say("Icarus - Qwen3.8-Flash-Next on a normal PC (a GPU + system RAM + CPU)")
     # --check only reports (a user ran it to look, on a work machine): nothing made, moved or saved.  Given with what
     # acts before it (a measurement, an update), the data folder is prepared as for those
     if a.check and not (a.bench or a.bench_verbose or a.bench_original_compat is not None or a.update):
@@ -10995,7 +10999,7 @@ def main() -> int:
         return update_install(have)
     explicit = a.setup or a.model or a.family or a.check or a.no_start
     adopted = None                                     # the earlier install this copy is set up like
-    if not have and not explicit:                      # a new copy of XeStrata (an update unzipped elsewhere): set it
+    if not have and not explicit:                      # a new copy of Icarus (an update unzipped elsewhere): set it
         prev = previous_config(elsewhere, load_settings())   # up like the last one, from the files already here
         if prev is not None:
             ch = choices_from_config(prev)
@@ -11051,19 +11055,19 @@ def main() -> int:
         model = a.model or "IQ3_XXS"
         bench_cfgs = [c for c in have if (ch := choices_from_config(c))["family"] == family and ch["model"] == model]
         if not bench_cfgs:
-            installed = "; ".join(f"xestrata --bench --model {ch['model']}" +
+            installed = "; ".join(f"icarus --bench --model {ch['model']}" +
                                   (f" --family {ch['family']}" if ch["family"] not in ("qwen", CUSTOM) else "")
                                   for c in have if (ch := choices_from_config(c))["model"])
             fail(f"{FAMILIES[family]['title'] if family in FAMILIES else 'your model'} {model} is not installed",
                  f"measure an installed model: {installed}" if installed else
-                 f"install it first: xestrata --setup --model {model}")
+                 f"install it first: icarus --setup --model {model}")
         update_installed_engine()
         return bench_config(bench_cfgs[0], data, a.bench_verbose, a.original_strata, a.bench_rounds,
                             round(a.bench_temperature, 1), run_gpu)
     if a.calibrate and (a.setup or a.check or not have):    # upstream #2036: said, not dropped
         why = "--setup" if a.setup else "--check" if a.check else "no model is installed yet"
         warn(f"--calibrate does nothing with {why}: it tunes a model that is already installed. Run "
-             "xestrata --setup first, then xestrata --calibrate [--model NAME]")
+             "icarus --setup first, then icarus --calibrate [--model NAME]")
     if have and a.calibrate and not (a.setup or a.check):
         targets = calibration_targets(have, a.model, a.family)
         if not targets:                                # upstream #2036: --model names a model that is not installed
@@ -11134,7 +11138,7 @@ def main() -> int:
     on_cpu = not found and (a.family is None or a.family in cpu_fams) and a.gpu is None and not a.gpus
     if not found and not on_cpu:
         fail("no Intel GPU on the xe or i915 driver, no AMD GPU on amdgpu and no NVIDIA GPU on NVIDIA's driver found",
-             "XeStrata's Xe engine needs an Intel GPU (Intel Arc, or the processor's graphics) on the xe or i915 "
+             "Icarus's Xe engine needs an Intel GPU (Intel Arc, or the processor's graphics) on the xe or i915 "
              "kernel driver, an RDNA2 or later AMD GPU on amdgpu, or with --license contrib an NVIDIA GPU on NVIDIA's "
              "driver (lspci -k shows the driver)")
     if on_cpu:
@@ -11192,10 +11196,10 @@ def main() -> int:
                  "the CPU. Copies can be slower; AMD GPUs can appear stalled and LoRA training can fail. "
                  "Enable Above 4G Decoding and Resizable BAR in the BIOS")
         if gpu.get("integrated") and "uma_gb" not in gpu:
-            warn("the processor's own graphics: XeStrata will run, but slowly - its memory is the system RAM, and it "
+            warn("the processor's own graphics: Icarus will run, but slowly - its memory is the system RAM, and it "
                  "has no matrix engines (XMX) on most processors")
         elif gpu["vram_gb"] < 11:
-            warn("less than 12 GB of VRAM: XeStrata will run, but most experts stay on the CPU and it will be slow")
+            warn("less than 12 GB of VRAM: Icarus will run, but most experts stay on the CPU and it will be slow")
     ram, ram_total = usable_ram_gb(), ram_gb()
     cpu, avx2, avx512 = cpu_info()
     if on_cpu:                                         # the smallest of the CPU's models at the shortest context
@@ -11210,7 +11214,7 @@ def main() -> int:
             # the reserve leaves less than the smallest model runs in: it keeps that least, and less stays free
             ram = need - 4
             warn(f"--ram-reserve-gib {a.ram_reserve_gib:g} leaves less RAM than the smallest model runs in "
-                 f"({need - 4:.0f} GB): XeStrata takes that much, and about {ram_total - ram:.0f} GB stay free")
+                 f"({need - 4:.0f} GB): Icarus takes that much, and about {ram_total - ram:.0f} GB stay free")
             a.ram_reserve_gib = math.floor(ram_total - ram)
         # a model of PLAIN_FAMILIES this PC runs needs none of that RAM: the one asked for, else one of FIRST_CHOICE
         # (Qwen3.5-2B the last, its weights in VRAM); then the stop waits for a Flash-Next family chosen in step 2
@@ -11220,7 +11224,7 @@ def main() -> int:
             setup_ram_stop(a.family, ram, need)
         if a.ram_reserve_gib:
             ok(f"RAM: {ram_total:.0f} GB, {a.ram_reserve_gib:g} GiB of it kept free for other programs "
-               f"(--ram-reserve-gib): XeStrata plans with {max(ram, 0.0):.0f} GB")
+               f"(--ram-reserve-gib): Icarus plans with {max(ram, 0.0):.0f} GB")
         elif ram >= need - 4:
             ok(f"RAM: {ram:.0f} GB")
         else:
@@ -11229,7 +11233,7 @@ def main() -> int:
                 "; the smaller models run on the GPU" if plain_ok else ""))
     ok(f"CPU: {cpu} ({'AVX-512' if avx512 else 'AVX2' if avx2 else 'no AVX2'})")
     if not avx2:
-        fail("this CPU has no AVX2; XeStrata needs at least AVX2")
+        fail("this CPU has no AVX2; Icarus needs at least AVX2")
     if a.check and on_cpu:                             # without a GPU: the CPU's models alone
         say()
         any_fits = False
@@ -11280,10 +11284,10 @@ def main() -> int:
         if not any_fits and not plain_ok:
             # upstream #977: every size says "does not fit", so the verdict says so too (and the exit code, for
             # scripts). It only reports: --model NAME --yes still installs one anyway.
-            say(f"\nThis PC cannot run XeStrata yet: no model size fits {ram:.0f} GB of RAM (the smallest needs about "
+            say(f"\nThis PC cannot run Icarus yet: no model size fits {ram:.0f} GB of RAM (the smallest needs about "
                 f"{need} GB). --model NAME --yes installs one anyway, slowly.")
             return 1
-        say("\nThis PC can run XeStrata. Run it again without --check to install.")
+        say("\nThis PC can run Icarus. Run it again without --check to install.")
         return 0
 
     # ---- 2. the questions
@@ -11525,7 +11529,7 @@ def main() -> int:
             alt = [f for f in ABLITERATED_FAMILIES if f in MODELS[model].get("families", ("qwen", "swift"))]
             hint = " or ".join(f"{SETUP_CMD} --setup --family {f}" + (f" --model {model}" if alt else "")
                                for f in alt or ABLITERATED_FAMILIES)
-            confirm_risk("for fewer refusals XeStrata recommends an abliterated version, SC117's or huihui-ai's (the "
+            confirm_risk("for fewer refusals Icarus recommends an abliterated version, SC117's or huihui-ai's (the "
                          "refusals removed in the weights), not the experimental speed projection: " + hint,
                          bool(a.experimental_speed_projection), a.yes,
                          "the experimental speed projection was not turned on",
@@ -11671,7 +11675,7 @@ def main() -> int:
                 "cosine 0.999 vs BF16); see 'A Q8_0 encoder' in docs/DETAILS.md")
 
     # ---- 6. the pack and the MTP draft layer
-    step(6, "preparing the model for XeStrata")
+    step(6, "preparing the model for Icarus")
     pack = find_in(roots, f"packs/{tag.lower()}") or data / "packs" / tag.lower()
     env = dict(os.environ, XESTRATA_GGUF_PY=str(llama / "gguf-py"))
     if model == "Q2_0" and avx512 and family == "qwen":

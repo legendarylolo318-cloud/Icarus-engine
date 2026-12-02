@@ -23,7 +23,7 @@ inline Pick pick_from_env(const char* name) {
     if (v == nullptr || v[0] == 0 || std::strcmp(v, "auto") == 0) return Pick::Auto;
     if (v[0] == '0' || std::strcmp(v, "off") == 0 || std::strcmp(v, "no") == 0) return Pick::Off;
     if (v[0] == '1' || std::strcmp(v, "on") == 0 || std::strcmp(v, "yes") == 0) return Pick::On;
-    std::fprintf(stderr, "xestrata: XESTRATA_%s=%s is not auto, off or on: auto\n", name, v);
+    std::fprintf(stderr, "icarus: XESTRATA_%s=%s is not auto, off or on: auto\n", name, v);
     return Pick::Auto;
 }
 

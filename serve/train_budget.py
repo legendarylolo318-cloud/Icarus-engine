@@ -108,7 +108,7 @@ def _setup():
 def candidates(cfg: dict, devices: list[dict] | None = None) -> list[dict]:
     """The cards a training may take, best first, by the image pick's own rule (setup.image_gpu): a discrete card
     no text engine takes (the most VRAM), else the text model's single later card (the helper), else the text
-    cards (shared).  `devices`: the engine's report (xestrata-device --list-devices' objects) where setup's own
+    cards (shared).  `devices`: the engine's report (icarus-device --list-devices' objects) where setup's own
     list is not had (Windows); each {pci, total_bytes, free_bytes, integrated}.  Each candidate:
     {pci, kind: free|helper|share, total_mib}."""
     setup = _setup()
@@ -154,7 +154,7 @@ def bench_path(pci: str) -> Path:
 
 
 def load_bench(pci: str) -> dict | None:
-    """The card's measured values (xestrata-device --bench's line), cached per device; None where not measured."""
+    """The card's measured values (icarus-device --bench's line), cached per device; None where not measured."""
     try:
         got = json.loads(bench_path(pci).read_text(encoding="utf-8"))
         return got if isinstance(got, dict) and "h2d_gbs" in got else None

@@ -712,7 +712,7 @@ struct Gdn {
                     q.get_context(), {d}, {sycl::get_kernel_id<GdnRecLane<16>>()});
                 return true;
             } catch (const sycl::exception& e) {
-                std::fprintf(stderr, "xestrata: the GPU does not build the DeltaNet recurrence with the large register file "
+                std::fprintf(stderr, "icarus: the GPU does not build the DeltaNet recurrence with the large register file "
                              "(%s): the prompt path keeps the work-group kernel\n", e.what());
                 return false;
             }
@@ -841,12 +841,12 @@ struct Gdn {
                     };
                     const double d2 = time(launch_d2), kh = time(launch_kh);
                     pick = kh < d2 ? 1 : 0;
-                    std::fprintf(stderr, "xestrata: the DeltaNet recurrence, %lld tokens: D-2 %.0f us, the key-head form %.0f "
+                    std::fprintf(stderr, "icarus: the DeltaNet recurrence, %lld tokens: D-2 %.0f us, the key-head form %.0f "
                                  "us: %s\n", (long long) tn, d2, kh, pick ? "the key-head form" : "D-2");
                 } else {
                     static bool said = false;   // D-2 meanwhile; the next call tries again
                     if (!said)
-                        std::fprintf(stderr, "xestrata: the DeltaNet recurrence: no VRAM to time the two forms on %lld "
+                        std::fprintf(stderr, "icarus: the DeltaNet recurrence: no VRAM to time the two forms on %lld "
                                              "tokens, D-2 until it can be timed\n", (long long) tn);
                     said = true;
                 }
@@ -977,16 +977,16 @@ struct Gdn {
                     cp.min_t = std::max<int64_t>(64, std::min<int64_t>(n2, (int64_t) std::ceil(cross)));
                 }
                 if (cp.form >= 0)
-                    std::fprintf(stderr, "xestrata: the DeltaNet recurrence, %lld / %lld tokens: token by token %.0f / "
+                    std::fprintf(stderr, "icarus: the DeltaNet recurrence, %lld / %lld tokens: token by token %.0f / "
                                  "%.0f us, the chunked scan (form %d) %.0f / %.0f us: the scan from %lld tokens\n",
                                  (long long) n1, (long long) n2, s1, s2, best, c1, c2, (long long) cp.min_t);
                 else
-                    std::fprintf(stderr, "xestrata: the DeltaNet recurrence, %lld tokens: token by token %.0f us, the "
+                    std::fprintf(stderr, "icarus: the DeltaNet recurrence, %lld tokens: token by token %.0f us, the "
                                  "chunked scan %.0f us: token by token\n", (long long) n2, s2, c2);
             } else {
                 static bool said = false;   // token by token meanwhile; the next call tries again
                 if (!said)
-                    std::fprintf(stderr, "xestrata: the DeltaNet recurrence: no VRAM to time the chunked scan on %lld "
+                    std::fprintf(stderr, "icarus: the DeltaNet recurrence: no VRAM to time the chunked scan on %lld "
                                          "tokens, token by token until it can be timed\n", (long long) n2);
                 said = true;
             }

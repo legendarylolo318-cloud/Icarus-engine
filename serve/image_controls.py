@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: the comfyui_controlnet_aux contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later AND Apache-2.0
 """serve/image_controls.py - the composition control (the chat's `control`, the Images API's `control` field and
-POST /v1/images/controls): a control image made from a picture by the engine's CONTROL line (xestrata-image's
+POST /v1/images/controls): a control image made from a picture by the engine's CONTROL line (icarus-image's
 cnet_prep: canny, depth, pose and the others), then given to the image model.
 
     job["control"] = parse_control(req["control"], cfg, picture)   # the request's, checked
@@ -453,7 +453,7 @@ def parse_job(req: dict, cfg: dict, files: list[bytes] | None = None, mask: byte
 
 
 def control_words(c: dict) -> str:
-    """CONTROL's words of a control's parameters (xestrata-image's)."""
+    """CONTROL's words of a control's parameters (icarus-image's)."""
     p = c.get("params") or {}
     words = f" RES:{int(c.get('resolution') or RESOLUTION)}"
     if "low" in p:
@@ -732,7 +732,7 @@ def color_map(svc, gen, picture: bytes, cancel=None) -> dict:
 
 
 def img_words(job: dict, cfg: dict, width: int, height: int) -> str:
-    """IMG's ControlNet words (xestrata-image's CNET:, CTRL:, CTRLS:, CTRLNOINPAINT) of a prepared job; "" without one.
+    """IMG's ControlNet words (icarus-image's CNET:, CTRL:, CTRLS:, CTRLNOINPAINT) of a prepared job; "" without one.
     The start and end shares of the schedule as the model's sigmas (images.percent_sigma).  MOSS-Image's control:
     MCTL:, MCOLOR:, MDEPTH: and MCTLENDS: (its LoRA is among the request's LORA: words)."""
     m = job.get("mctl")

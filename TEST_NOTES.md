@@ -5,7 +5,7 @@ stored outside the repo in `~/models/qwen35-0.8b/`. Dense model, every weight in
 
 ```bash
 export LD_LIBRARY_PATH=$PWD/.tools/intel-llvm/install/lib:/opt/rocm/lib
-build/free/xestrata-engine --native ~/models/qwen35-0.8b/Qwen3.5-0.8B-Q8_0.gguf \
+build/free/icarus-engine --native ~/models/qwen35-0.8b/Qwen3.5-0.8B-Q8_0.gguf \
   --tokens "9707,11,1879,0" --max-new 16 --max-context 512
 ```
 

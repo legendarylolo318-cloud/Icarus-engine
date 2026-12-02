@@ -19,22 +19,22 @@ A model whose experts do not fit one machine's VRAM and RAM can keep some of the
 
 The easiest way to install it on any current Linux (Ubuntu 26.04, Fedora 44, Arch or newer; glibc 2.43) is the portable archive, which needs no administrator rights: unpack it, and run `./install.sh` in it. On a PC that is to be a helper, `./install.sh --helper` installs it, turns the helper on and shows the pairing code. There is an archive for AMD and Intel GPUs (`xestrata-free`) and one for NVIDIA's (`xestrata-contrib`). `./install.sh --uninstall` takes it out again. [BUILD.md](BUILD.md#the-portable-archive) says how the archives are made.
 
-On the helper, with XeStrata installed (no model is needed):
+On the helper, with Icarus installed (no model is needed):
 
 ```bash
-xestrata --helper on
+icarus --helper on
 ```
 
 This makes a service of your user that starts by itself when you log in, and shows the helper's address. It says the commands for the firewall, and for starting before anyone logs in, but runs neither. `--helper status` shows the state, `--helper off` takes the service out, and `--helper-allow ADDRESS` with `--helper on` lets only those addresses connect. Then show a pairing code:
 
 ```bash
-xestrata --helper pair
+icarus --helper pair
 ```
 
 On the host, when you set the model up or start it:
 
 ```bash
-xestrata --net-helper HELPER_ADDRESS
+icarus --net-helper HELPER_ADDRESS
 ```
 
 The address is remembered for that model. Setup checks the pairing and asks for the code. `--net-helper no` takes the helper out again, and `--pair-helper ADDRESS` only pairs. In the window, "Helper PC ..." has the helper's buttons and the pairing, and the address and the encryption switch are under Advanced.
@@ -46,19 +46,19 @@ Setup still recommends a model by this machine's memory alone: choose the larger
 On the helper:
 
 ```bash
-xestrata-net-worker --port 5555 --gpu-experts auto
+icarus-net-worker --port 5555 --gpu-experts auto
 ```
 
 Pair the two machines once. On the helper, with the worker running, this shows a code that is good for one host and 10 minutes:
 
 ```bash
-xestrata-net-worker --pair
+icarus-net-worker --pair
 ```
 
 On the host, type or paste it (upper or lower case, with or without dashes):
 
 ```bash
-xestrata-engine --net-pair HELPER:5555
+icarus-engine --net-pair HELPER:5555
 ```
 
 Whoever has the code can pair, so do not send it over the network you are protecting.
@@ -68,7 +68,7 @@ The helper needs no model files. The host sends it the experts it is to hold, an
 A helper that has the same model file can read that instead, and nothing is sent:
 
 ```bash
-xestrata-net-worker --model MODEL.gguf --port 5555 --gpu-experts auto
+icarus-net-worker --model MODEL.gguf --port 5555 --gpu-experts auto
 ```
 
 On the host, the usual engine options and:
@@ -103,7 +103,7 @@ The replies are as fast either way. The host sends only plain native experts: a 
 - Each machine makes a key and a certificate on first use, in `~/.config/xestrata/net` (Windows: `%APPDATA%\xestrata\net`; `XESTRATA_NET_DIR` sets another folder). Only its user may read it.
 - Pairing writes the SHA-256 of the other machine's certificate into a list there: `hosts` on the helper, `helpers` on the host. To unpair a machine, delete its line, which counts at the next connection. Deleting the whole folder makes a new key, and every machine has to be paired again.
 - The pairing code has 26 letters and digits (130 random bits) and is the key of a TLS 1.3 connection over which the certificates are exchanged. It cannot be guessed, so the number of tries is not limited.
-- Handshakes run beside the host being served, at most 16 at once and 2 from one address, 5 seconds each. A machine that connects and says nothing keeps nobody out.
+- Handshakes run beside the host being served, at most 16 at once and 4 from one address, 5 seconds each. A machine that connects and says nothing keeps nobody out.
 - Nothing announces itself on the network: you give the helper's address.
 
 **Keep encryption on.** It costs about 1% of the speed: Qwen3.8-Flash-Next over 1 GbE ran at 20.5 tok/s with it and 20.7 without, over three pairs of runs. To turn it off all the same, on a network that is yours alone:

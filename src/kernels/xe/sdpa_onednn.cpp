@@ -394,7 +394,7 @@ bool onednn_sdpa_train_fwd(const uint16_t* q16, const uint16_t* k16, const uint1
         dg::sycl_interop::execute(*tc.cp, strm, ins, outs);
         return true;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata: oneDNN's training attention is not taken on this GPU (%s)\n", e.what());
+        std::fprintf(stderr, "icarus: oneDNN's training attention is not taken on this GPU (%s)\n", e.what());
         g_sdpa[q.get_device()].failed_train = true;
         return false;
     }
@@ -418,7 +418,7 @@ bool onednn_sdpa_train_bwd(const uint16_t* q16, const uint16_t* k16, const uint1
         dg::sycl_interop::execute(*tc.cp, strm, ins, outs);
         return true;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata: oneDNN's training attention is not taken on this GPU (%s)\n", e.what());
+        std::fprintf(stderr, "icarus: oneDNN's training attention is not taken on this GPU (%s)\n", e.what());
         g_sdpa[q.get_device()].failed_train = true;
         return false;
     }

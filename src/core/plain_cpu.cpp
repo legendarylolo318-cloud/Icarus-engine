@@ -896,7 +896,7 @@ bool PlainCpu::run(const int32_t* tokens, int64_t n, int64_t pos, int rows, floa
     }
     if (P.profile) {
         P.mark(3);
-        std::fprintf(stderr, "xestrata plain cpu: %lld tokens: products %.1f ms, GDN %.1f (alpha/beta %.1f, conv %.1f, "
+        std::fprintf(stderr, "icarus plain cpu: %lld tokens: products %.1f ms, GDN %.1f (alpha/beta %.1f, conv %.1f, "
                      "norms and gates %.1f, recurrence %.1f, output norm %.1f), attention %.1f, the rest %.1f\n",
                      (long long) n, P.ms[0], P.ms[1] + P.ms[4] + P.ms[5] + P.ms[6] + P.ms[7], P.ms[4], P.ms[5], P.ms[6],
                      P.ms[7], P.ms[1], P.ms[2], P.ms[3]);

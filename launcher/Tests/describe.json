@@ -20,7 +20,7 @@
    "problem": null
   }
  ],
- "data_dir": "C:\\XeStrata\\data",
+ "data_dir": "C:\\Icarus\\data",
  "families": [
   {
    "id": "qwen",
@@ -1836,7 +1836,7 @@
  ],
  "installed": [
   {
-   "config": "C:\\XeStrata\\settings\\xestrata-ornith-1.5-35b-a3b-gsq-rco-3bit.json",
+   "config": "C:\\Icarus\\settings\\xestrata-ornith-1.5-35b-a3b-gsq-rco-3bit.json",
    "model_name": "ornith-1.5-35b-a3b-gsq-rco-3bit",
    "family": "ornith",
    "model": "GSQ-RCO-3BIT",
@@ -2007,7 +2007,7 @@
     "bf16"
    ],
    "family": "Mage-Flow (4B)",
-   "origin": "Original files, quantized by XeStrata when read",
+   "origin": "Original files, quantized by Icarus when read",
    "version": "Turbo",
    "sizes": [
     {
@@ -2063,7 +2063,7 @@
     "bf16"
    ],
    "family": "Mage-Flow (4B)",
-   "origin": "Original files, quantized by XeStrata when read",
+   "origin": "Original files, quantized by Icarus when read",
    "version": "Instruct",
    "sizes": [
     {
@@ -2119,7 +2119,7 @@
     "bf16"
    ],
    "family": "Mage-Flow (4B)",
-   "origin": "Original files, quantized by XeStrata when read",
+   "origin": "Original files, quantized by Icarus when read",
    "version": "Base",
    "sizes": [
     {
@@ -2175,7 +2175,7 @@
     "bf16"
    ],
    "family": "MageTrail (2.9B)",
-   "origin": "Original files, quantized by XeStrata when read",
+   "origin": "Original files, quantized by Icarus when read",
    "version": "MageTrail",
    "sizes": [
     {
@@ -2287,7 +2287,7 @@
     "bf16"
    ],
    "family": "MOSS-Image (5B)",
-   "origin": "Original files, quantized by XeStrata when read",
+   "origin": "Original files, quantized by Icarus when read",
    "version": "SFT",
    "sizes": [
     {
@@ -2343,7 +2343,7 @@
     "bf16"
    ],
    "family": "MOSS-Image (5B)",
-   "origin": "Original files, quantized by XeStrata when read",
+   "origin": "Original files, quantized by Icarus when read",
    "version": "Base",
    "sizes": [
     {
@@ -2399,7 +2399,7 @@
     "int8"
    ],
    "family": "MOSS-Image (5B)",
-   "origin": "Original files, quantized by XeStrata when read",
+   "origin": "Original files, quantized by Icarus when read",
    "version": "SFT 4-step",
    "sizes": [
     {
@@ -2455,7 +2455,7 @@
     "bf16"
    ],
    "family": "Anima (2B)",
-   "origin": "Original files, quantized by XeStrata when read",
+   "origin": "Original files, quantized by Icarus when read",
    "version": "Anima",
    "sizes": [
     {
@@ -2511,7 +2511,7 @@
     "bf16"
    ],
    "family": "Anima (2B)",
-   "origin": "Original files, quantized by XeStrata when read",
+   "origin": "Original files, quantized by Icarus when read",
    "version": "Aesthetic",
    "sizes": [
     {
@@ -2567,7 +2567,7 @@
     "bf16"
    ],
    "family": "Anima (2B)",
-   "origin": "Original files, quantized by XeStrata when read",
+   "origin": "Original files, quantized by Icarus when read",
    "version": "Turbo",
    "sizes": [
     {
@@ -2623,7 +2623,7 @@
     "bf16"
    ],
    "family": "Anima (2B)",
-   "origin": "Original files, quantized by XeStrata when read",
+   "origin": "Original files, quantized by Icarus when read",
    "version": "2.9B (preview)",
    "sizes": [
     {
@@ -2731,7 +2731,7 @@
    "kind": "path",
    "place": "install",
    "pick": "folder",
-   "default": "C:\\XeStrata\\data"
+   "default": "C:\\Icarus\\data"
   },
   {
    "name": "gguf-dir",

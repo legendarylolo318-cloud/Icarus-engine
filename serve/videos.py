@@ -8,13 +8,13 @@ The entry points are vLLM-Omni's: POST /v1/videos (a job, OpenAI's Videos API's 
 or failed, its progress, GET /v1/videos/{id}, its file at /v1/videos/{id}/content, GET /v1/videos, DELETE) and POST
 /v1/videos/sync (the file in the answer).  The source video comes as a multipart form's file (vLLM-Omni's
 input_references, or video), written to a file as it arrives, never held in memory whole.  size is the output's
-WIDTHxHEIGHT; without it, scale (2 by default); extra_params: vLLM-Omni's color_correction_method, and XeStrata's
+WIDTHxHEIGHT; without it, scale (2 by default); extra_params: vLLM-Omni's color_correction_method, and Icarus's
 chunk_frames and temporal_overlap (SeedVR2's chunks) and video_codec (h264, vp9,
 ffv1).
 
 The segmentation's entry point is vLLM-Omni's POST /v1/videos/segmentations: its form (video, prompt, prompts as a
 JSON list, mask_video, model) and its answer (width, height, num_frames, fps, objects [{id, prompt, mask_video: a base64
-mask video}], frames [{frame_index, instances [{id, score, box [x0, y0, x1, y1], mask: COCO's RLE}]}]).  XeStrata adds:
+mask video}], frames [{frame_index, instances [{id, score, box [x0, y0, x1, y1], mask: COCO's RLE}]}]).  Icarus adds:
 a prompts entry may be {"prompt", "frame"} (words looked for from that frame on); clicks, a JSON list of {"frame" (or
 "time", seconds), "object" (an id to redo, or none: a new one), "points" [[x, y, 1 in or 0 out]...], "box" [x0, y0, x1,
 y1]} on the clip's pixels (an object's prompt is then "" and its "click" the entry's index); outputs, a JSON list of
@@ -193,7 +193,7 @@ def probe(path: Path) -> dict:
     ffprobe = command("ffprobe")
     if ffprobe is None or command("ffmpeg") is None:
         raise VideoRequestError("the video tools need ffmpeg and ffprobe, which are not installed here "
-                                "(xestrata --setup says how to get them)", 503)
+                                "(icarus --setup says how to get them)", 503)
     r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
                         "stream=width,height,r_frame_rate,avg_frame_rate,nb_frames,duration,color_transfer:"
                         "stream_side_data=rotation:format=duration", "-of", "json", str(path)],
@@ -481,7 +481,7 @@ def segment(svc, gen, job: dict, source: Path, stem: Path, model: str, progress:
         finally:
             hold_long_job(svc, gen, state, False)
     answer = segment_answer(got, job, model, stem.parent / "segmentation.json")
-    figures = {"seconds": round(time.monotonic() - t0, 2), "engine": "xestrata-image", "model": regions.SAM3,
+    figures = {"seconds": round(time.monotonic() - t0, 2), "engine": "icarus-image", "model": regions.SAM3,
                "frames": int(got.get("frames", 0)), "fps": float(got.get("fps", 0)),
                "vfr": bool(int(got.get("vfr") or 0)), "objects": len(answer["objects"]),
                "segment": {k: float(got[k]) for k in ("segment_s", "read_s", "trunk_s", "detect_s", "track_s",
@@ -773,7 +773,7 @@ def upscale(svc, gen, job: dict, source: Path, stem: Path, progress: Callable[[i
         finally:
             hold_long_job(svc, gen, state, False)
     u = job["upscaler"]
-    figures = {"seconds": round(time.monotonic() - t0, 2), "engine": "xestrata-image",
+    figures = {"seconds": round(time.monotonic() - t0, 2), "engine": "icarus-image",
                "size": f"{job['width']}x{job['height']}", "seed": job["seed"],
                "frames": int(got.get("frames", 0)), "fps": float(got.get("fps", 0)), "vfr": bool(got.get("vfr")),
                "upscale": {"method": u["method"], "asked": u["asked"], "color": got.get("color", "none"),

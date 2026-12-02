@@ -24,7 +24,7 @@ void downgrade(const char* key, const std::string& why) {
         }
     g_all.emplace_back(key, 1);
     g_new.emplace_back(key);
-    std::fprintf(stderr, "xestrata: downgrade %s: %s\n", key, why.c_str());
+    std::fprintf(stderr, "icarus: downgrade %s: %s\n", key, why.c_str());
     std::fflush(stderr);
 }
 

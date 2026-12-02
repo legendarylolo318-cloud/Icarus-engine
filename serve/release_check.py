@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""serve/release_check.py - whether a newer XeStrata release is out: GitHub's latest release of MistVVK/XeStrata
+"""serve/release_check.py - whether a newer Icarus release is out: GitHub's latest release of MistVVK/XeStrata
 against this copy's version.  Only says so; updating stays the user's (a new deb or rpm, or ./update.sh).
 
 setup.py (--check-update; the system's python3 in a package) and server.py (at the start, every six hours, the web
@@ -66,12 +66,12 @@ def vtuple(v) -> tuple | None:
 
 def how_to_update(root: Path = ROOT) -> str:
     if packaged(root) and os.name == "nt":
-        return (f"download the new 7z from {RELEASES}, unpack it into a folder of its own and start xestrata.exe "
+        return (f"download the new 7z from {RELEASES}, unpack it into a folder of its own and start icarus.exe "
                 "there; the models and settings stay")
     if packaged(root):
         return (f"download the new package from {RELEASES} and install it as before (sudo apt install ./<file>.deb "
                 "or sudo dnf install ./<file>.rpm); the models and settings stay")
-    return "run ./update.sh in the XeStrata folder"
+    return "run ./update.sh in the Icarus folder"
 
 
 def fetch_latest(current: str, timeout: float = 10.0) -> dict:
@@ -95,7 +95,7 @@ def is_newer(latest: dict | None, current: str) -> bool:
 
 
 def enabled() -> bool:
-    return os.environ.get("XESTRATA_UPDATE_CHECK", "1").strip() != "0"
+    return os.environ.get("XESTRATA_UPDATE_CHECK", "0").strip() not in ("", "0")
 
 
 def error_text(e: Exception) -> str:
@@ -145,7 +145,7 @@ class Checker:
                 self.check()
                 if self.newer() and self.latest["tag"] not in told:
                     told.add(self.latest["tag"])
-                    say(f"XeStrata {self.latest['tag']} is out (this is xe{self.current}): {self.latest['url']} - "
+                    say(f"Icarus {self.latest['tag']} is out (this is xe{self.current}): {self.latest['url']} - "
                         f"{how_to_update(self.root)}")
                 time.sleep(EVERY_S)
 

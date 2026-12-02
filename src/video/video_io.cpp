@@ -90,7 +90,7 @@ bool available() { return !ffmpeg_command().empty() && !ffprobe_command().empty(
 Info probe(const std::string& path) {
     const std::string fp = ffprobe_command();
     if (fp.empty() || ffmpeg_command().empty())
-        throw VideoError("video needs ffmpeg and ffprobe, which were not found (xestrata --setup says how to get "
+        throw VideoError("video needs ffmpeg and ffprobe, which were not found (icarus --setup says how to get "
                          "them)");
     int code = 0;
     std::string err;
@@ -158,7 +158,7 @@ struct Reader::Impl {
 Reader::Reader(const std::string& path, const Info& info, int64_t first)
     : info_(info), impl_(std::make_unique<Impl>()) {
     const std::string ff = ffmpeg_command();
-    if (ff.empty()) throw VideoError("video needs ffmpeg, which was not found (xestrata --setup says how to get it)");
+    if (ff.empty()) throw VideoError("video needs ffmpeg, which was not found (icarus --setup says how to get it)");
     std::vector<std::string> a = {ff, "-v", "error", "-nostdin"};
     if (first > 0) {   // a frame-exact start: seek before it, then drop the frames up to it by number
         a.insert(a.end(), {"-ss", rate_arg(std::max(0.0, (double) first / info.fps - 1.0))});
@@ -236,7 +236,7 @@ struct Writer::Impl {
 Writer::Writer(const std::string& stem, int64_t w, int64_t h, double fps, const WriteOptions& o)
     : impl_(std::make_unique<Impl>()) {
     const std::string ff = ffmpeg_command();
-    if (ff.empty()) throw VideoError("video needs ffmpeg, which was not found (xestrata --setup says how to get it)");
+    if (ff.empty()) throw VideoError("video needs ffmpeg, which was not found (icarus --setup says how to get it)");
     if (w <= 0 || h <= 0 || fps <= 0.0) throw std::invalid_argument("Writer: no frames to write");
     const std::string h264 = h264_encoder();
     codec_ = o.codec;
@@ -254,7 +254,7 @@ Writer::Writer(const std::string& stem, int64_t w, int64_t h, double fps, const 
         try {
             src = probe(o.audio_from);
         } catch (const VideoError& e) {   // a source that no longer reads: the video without its audio
-            std::fprintf(stderr, "xestrata-image: the audio of %s is left out: %s\n", o.audio_from.c_str(), e.what());
+            std::fprintf(stderr, "icarus-image: the audio of %s is left out: %s\n", o.audio_from.c_str(), e.what());
         }
         if (src.audio) {
             a.insert(a.end(), {"-i", o.audio_from, "-map", "0:v:0", "-map", "1:a:0"});

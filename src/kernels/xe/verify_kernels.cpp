@@ -724,7 +724,7 @@ void gdn_step_tune(int C, int h_k, int h_v, void* stream) {
         for (int T = kVerifyNarrowT + 1; T <= kVerifyMaxT; ++T) c.form[T] = c.form[kVerifyNarrowT];
         char forms[kVerifyNarrowT + 1] = {};
         for (int T = 1; T <= kVerifyNarrowT; ++T) forms[T - 1] = (char) ('0' + c.form[T]);
-        std::fprintf(stderr, "xestrata: GDN step forms for windows of 1..%d tokens: %s (0 one group a head, 1 split, "
+        std::fprintf(stderr, "icarus: GDN step forms for windows of 1..%d tokens: %s (0 one group a head, 1 split, "
                      "2 prefetch)\n", kVerifyNarrowT, forms);
         return c;
     });
@@ -877,7 +877,7 @@ bool graph_branch_pays(void* stream, void* side0, void* side1) {
             if (round > 0 && (t_min[v] == 0.0 || us < t_min[v])) t_min[v] = us;
         }
     sycl::free(buf, q);
-    std::fprintf(stderr, "xestrata: graph side branches: %.1f us in a row, %.1f us branched: %s\n", t_min[0], t_min[1],
+    std::fprintf(stderr, "icarus: graph side branches: %.1f us in a row, %.1f us branched: %s\n", t_min[0], t_min[1],
                  t_min[1] <= 0.95 * t_min[0] ? "used" : "not used");
     return t_min[1] <= 0.95 * t_min[0];
 }
@@ -1138,7 +1138,7 @@ void fetch_blobs_tune(void* stream) {
         size_t pick = counts.size() - 1;
         for (size_t c = 0; c < counts.size(); ++c)
             if (t_min[c] <= best * 1.02) { pick = c; break; }
-        std::fprintf(stderr, "xestrata: the PCIe share's fetch runs %d work-groups (%.1f GB/s; %d: %.1f GB/s)\n", counts[pick],
+        std::fprintf(stderr, "icarus: the PCIe share's fetch runs %d work-groups (%.1f GB/s; %d: %.1f GB/s)\n", counts[pick],
                      (double) nb * blob * 8 / t_min[pick] / 1e3, most, (double) nb * blob * 8 / t_min.back() / 1e3);
         return counts[pick];
     });
@@ -1487,7 +1487,7 @@ bool gpu_stamp_available() {
             (void) sycl::get_kernel_bundle<sycl::bundle_state::executable>(ctx, {d}, {sycl::get_kernel_id<StampKernel>()});
             return true;
         } catch (const sycl::exception& e) {
-            std::fprintf(stderr, "xestrata verify: the stamp kernel does not build on this device (%s)\n", e.what());
+            std::fprintf(stderr, "icarus verify: the stamp kernel does not build on this device (%s)\n", e.what());
             return false;
         }
     });

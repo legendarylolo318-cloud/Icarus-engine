@@ -139,7 +139,7 @@ bool send_error(platform::TcpSocket& s, uint32_t window, const std::string& text
 /// Reads one message: the header, then the payload into `payload`.  False with `err` on a failure or a bad header.
 bool recv_msg(platform::TcpSocket& s, Header& h, std::vector<uint8_t>& payload, std::string& err) {
     if (!s.recv_all(&h, kHeader, err)) return false;
-    if (h.magic != kMagic) { err = "not an XeStrata expert link (bad magic)"; return false; }
+    if (h.magic != kMagic) { err = "not an Icarus expert link (bad magic)"; return false; }
     if (h.version != kVersion) {
         err = "protocol version " + std::to_string(h.version) + ", this build speaks " + std::to_string(kVersion);
         return false;
@@ -232,7 +232,7 @@ bool Client::connect(const std::string& host, uint16_t port, uint32_t n_embd, ui
     }
     Header h;
     if (!send_msg(sock_, tx_, Msg::Hello, 0, err) || !recv_msg(sock_, h, rx_, err)) {
-        refused_ = err.rfind("protocol version", 0) == 0 || err.rfind("not an XeStrata", 0) == 0 ||
+        refused_ = err.rfind("protocol version", 0) == 0 || err.rfind("not an Icarus", 0) == 0 ||
                    err.rfind("not paired", 0) == 0;
         if (tls_ == nullptr && !refused_ && err.find("timed out") == std::string::npos) {   // an encrypted link ends on a plain Hello
             err = "it closed the connection: its link is probably encrypted (leave out --net-experts-insecure, or start it "
@@ -516,7 +516,7 @@ bool Worker::allowed(const platform::TcpSocket& s, std::string& addr) const {
     const std::string who = s.peer();
     addr = who.substr(0, who.rfind(':'));
     if (cfg_.allow.empty() || std::find(cfg_.allow.begin(), cfg_.allow.end(), addr) != cfg_.allow.end()) return true;
-    std::fprintf(stderr, "xestrata: expert link: %s is not allowed (--allow)\n", addr.c_str());
+    std::fprintf(stderr, "icarus: expert link: %s is not allowed (--allow)\n", addr.c_str());
     return false;
 }
 
@@ -525,7 +525,7 @@ void Worker::serve_one(platform::TcpSocket& s, const std::atomic<bool>& stop) {
     s.set_timeout(30000);     // a message once begun, and each send; an idle host is waited for without a limit
     std::string why;
     if (!handle(s, stop, why) && !why.empty() && why != "connection closed")
-        std::fprintf(stderr, "xestrata: expert link from %s ended: %s\n", s.peer().c_str(), why.c_str());
+        std::fprintf(stderr, "icarus: expert link from %s ended: %s\n", s.peer().c_str(), why.c_str());
     if (cfg_.on_disconnect) cfg_.on_disconnect();
 }
 
@@ -540,7 +540,7 @@ void Worker::serve(const std::atomic<bool>& stop) {
 }
 
 void Worker::serve_tls(const std::atomic<bool>& stop) {
-    // the handshakes: at most 16 at once, 2 from one address, 5 s each; what is over that is closed at once
+    // the handshakes: at most 16 at once, 4 from one address (a host may have an engine, its retry and setup's check), 5 s each; what is over that is closed at once
     std::mutex mu;
     std::condition_variable cv;
     std::map<std::string, int> per;
@@ -554,15 +554,15 @@ void Worker::serve_tls(const std::atomic<bool>& stop) {
             if (!platform::tcp_accept(listener_, *s, err) || !allowed(*s, addr)) continue;
             {
                 const std::lock_guard<std::mutex> lock(mu);
-                if (running >= 16 || per[addr] >= 2) continue;
+                if (running >= 16 || per[addr] >= 4) continue;
                 ++running;
                 ++per[addr];
             }
             const auto shake = [&, s, addr] {
                 std::string why;
                 const Tls::Peer p = cfg_.tls->accept(*s, 5000, why);
-                if (p == Tls::Peer::paired) std::fprintf(stderr, "xestrata: paired with the host %s (%s)\n", why.c_str(), addr.c_str());
-                if (p == Tls::Peer::failed) std::fprintf(stderr, "xestrata: expert link: %s turned away: %s\n", addr.c_str(), why.c_str());
+                if (p == Tls::Peer::paired) std::fprintf(stderr, "icarus: paired with the host %s (%s)\n", why.c_str(), addr.c_str());
+                if (p == Tls::Peer::failed) std::fprintf(stderr, "icarus: expert link: %s turned away: %s\n", addr.c_str(), why.c_str());
                 const std::lock_guard<std::mutex> lock(mu);
                 if (p == Tls::Peer::host && ready.size() < 4) ready.push_back(std::move(*s));
                 --running;
@@ -1038,7 +1038,7 @@ bool NetExperts::open(const std::string& host, uint16_t port, uint32_t n_embd, u
     const char* plain = strata::env_get("NET_INSECURE");
     tls_ = nullptr;
     if (insecure || (plain != nullptr && std::strcmp(plain, "1") == 0)) {
-        std::fprintf(stderr, "xestrata: WARNING: the link to the network worker is NOT encrypted and not paired "
+        std::fprintf(stderr, "icarus: WARNING: the link to the network worker is NOT encrypted and not paired "
                              "(--net-experts-insecure): anyone on the network can read what is sent.  Keep encryption on "
                              "unless the network is yours alone; it costs about 1%% of the speed\n");
     } else {
@@ -1049,7 +1049,7 @@ bool NetExperts::open(const std::string& host, uint16_t port, uint32_t n_embd, u
     next_.set_tls(tls_);
     if (!connect_to(client_, err, 5000)) {
         if (client_.refused()) return false;
-        std::fprintf(stderr, "xestrata: WARNING: the network worker %s:%u does not answer (%s): this machine starts without "
+        std::fprintf(stderr, "icarus: WARNING: the network worker %s:%u does not answer (%s): this machine starts without "
                              "it and computes its experts itself, slower, until it comes\n",
                      host.c_str(), (unsigned) port, err.c_str());
         err.clear();
@@ -1059,7 +1059,7 @@ bool NetExperts::open(const std::string& host, uint16_t port, uint32_t n_embd, u
     if (std::string why; client_.connected() && !check_link(client_, true, why)) {   // assign() starts the retries
         client_.drop();
         state_ = "offline";
-        std::fprintf(stderr, "xestrata: WARNING: the network worker %s:%u stopped answering (%s)\n", host_.c_str(),
+        std::fprintf(stderr, "icarus: WARNING: the network worker %s:%u stopped answering (%s)\n", host_.c_str(),
                      (unsigned) port_, why.c_str());
     }
     return true;
@@ -1073,14 +1073,14 @@ bool NetExperts::check_link(net::Client& c, bool speed, std::string& err) {
     // (3 KB there and back on 1 GbE: 0.15 ms at the median, over Wi-Fi 5 to 26 ms, 2026-12)
     const bool slow = s.rtt_ms > (link_slow_ ? 1.0 : 1.5) || (speed && s.mb_s < 40);
     if (speed)
-        std::fprintf(stderr, "xestrata: the link to the network worker %s:%u: %.2f ms a round trip, %.0f MB/s\n", host_.c_str(),
+        std::fprintf(stderr, "icarus: the link to the network worker %s:%u: %.2f ms a round trip, %.0f MB/s\n", host_.c_str(),
                      (unsigned) port_, s.rtt_ms, s.mb_s);
     if (slow && !link_slow_)
-        std::fprintf(stderr, "xestrata: WARNING: the link to the network worker %s:%u is slow (%.1f ms a round trip%s): replies "
+        std::fprintf(stderr, "icarus: WARNING: the link to the network worker %s:%u is slow (%.1f ms a round trip%s): replies "
                              "will be slow too. Is one of the two machines on Wi-Fi, or a cable loose?\n", host_.c_str(),
                      (unsigned) port_, s.rtt_ms, speed ? (", " + std::to_string((int) s.mb_s) + " MB/s").c_str() : "");
     if (!slow && link_slow_ && !speed)
-        std::fprintf(stderr, "xestrata: the link to the network worker %s:%u is fast again (%.2f ms a round trip)\n",
+        std::fprintf(stderr, "icarus: the link to the network worker %s:%u is fast again (%.2f ms a round trip)\n",
                      host_.c_str(), (unsigned) port_, s.rtt_ms);
     link_slow_ = slow;
     if (configured_) state_ = slow ? "slow" : "online";
@@ -1123,13 +1123,13 @@ bool NetExperts::hold_on(net::Client& c, std::string& err) {
         const auto now = std::chrono::steady_clock::now();
         if (std::chrono::duration<double>(now - said).count() < 5.0) return;
         said = now;
-        std::fprintf(stderr, "xestrata: the network worker is loading its experts: %u of about %u, %.1f GiB sent to it so far, "
+        std::fprintf(stderr, "icarus: the network worker is loading its experts: %u of about %u, %.1f GiB sent to it so far, "
                              "%.0f s\n", done, planned, (double) sent / 1073741824.0,
                      std::chrono::duration<double>(now - t0).count());
     };
     if (!c.hold(want_, err, blob_ ? &serve : nullptr)) return false;
     if (c.info().streams)
-        std::fprintf(stderr, "xestrata: the network worker has no model files: %.2f GiB of experts sent to it, the others from "
+        std::fprintf(stderr, "icarus: the network worker has no model files: %.2f GiB of experts sent to it, the others from "
                              "its own disk\n", (double) c.hold_sent() / 1073741824.0);
     return true;
 }
@@ -1180,7 +1180,7 @@ void NetExperts::lose(const std::string& why) {
     pending_ = false;
     ++losses_;
     state_ = "offline";
-    std::fprintf(stderr, "xestrata: WARNING: the network worker %s:%u is gone (%s): this machine computes its experts itself "
+    std::fprintf(stderr, "icarus: WARNING: the network worker %s:%u is gone (%s): this machine computes its experts itself "
                          "from here, slower; trying to reach it again in the background\n",
                  host_.c_str(), (unsigned) port_, why.c_str());
     std::fflush(stderr);
@@ -1222,7 +1222,7 @@ void NetExperts::retry_loop() {
         next_.drop();
         if (wrong) {   // the wrong model does not change by itself: said once, asked less often
             wait_s = 30;
-            if (err != said) std::fprintf(stderr, "xestrata: the network worker is back but not used: %s\n", err.c_str());
+            if (err != said) std::fprintf(stderr, "icarus: the network worker is back but not used: %s\n", err.c_str());
             said = err;
         }
     }
@@ -1283,7 +1283,7 @@ void NetExperts::tend() {
     if (std::string err; !check_link(client_, true, err)) { lose(err); return; }
     int64_t held = 0;
     for (const auto& [l, e] : want_) held += client_.holds(l, e) ? 1 : 0;
-    std::fprintf(stderr, "xestrata: the network worker %s:%u is back and holds %lld experts again\n", host_.c_str(),
+    std::fprintf(stderr, "icarus: the network worker %s:%u is back and holds %lld experts again\n", host_.c_str(),
                  (unsigned) port_, (long long) held);
     if (change_) change_(true);
 }

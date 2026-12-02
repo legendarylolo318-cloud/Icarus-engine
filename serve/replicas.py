@@ -8,7 +8,7 @@ the split runs one pipeline whose stages wait on each other, two replicas run tw
 HTTP front, its one Service and its one set of endpoints; `ReplicaEngine` stands in for the engine and spreads the
 requests over the replicas.
 
-Opt-in, in the run config.  XeStrata names its GPUs by PCI address: the first one in "gpu_pci", the layer split's later
+Opt-in, in the run config.  Icarus names its GPUs by PCI address: the first one in "gpu_pci", the layer split's later
 ones in "split_pci" (setup --gpus writes both).
 
     "replicas": 2                                   those cards cut into 2 equal groups, in their order
@@ -132,7 +132,7 @@ def cpu_sets(n: int, enabled: bool = True):
         from serve.cpu_affinity import partition_cpu_sets
         return partition_cpu_sets(n, set(os.sched_getaffinity(0)))
     except (ValueError, OSError, ImportError) as e:
-        print(f"[xestrata] replicas: no separate CPU cores ({e})", flush=True)
+        print(f"[icarus] replicas: no separate CPU cores ({e})", flush=True)
         return None
 
 
@@ -340,7 +340,7 @@ class ReplicaEngine:
         if errors and not self.alive():
             raise next(iter(errors.values()))
         for k, e in errors.items():
-            print(f"[xestrata] replica {k} did not start ({e}); the others serve", flush=True)
+            print(f"[icarus] replica {k} did not start ({e}); the others serve", flush=True)
 
     def unload(self):
         for e in self.engines:
@@ -388,12 +388,12 @@ class ReplicaEngine:
 
             def run(k=k):
                 try:
-                    print(f"[xestrata] replica {k} had stopped; starting it again", flush=True)
+                    print(f"[icarus] replica {k} had stopped; starting it again", flush=True)
                     self.engines[k].restart()
                     self.router.forget(k)
-                    print(f"[xestrata] replica {k} is running again", flush=True)
+                    print(f"[icarus] replica {k} is running again", flush=True)
                 except BaseException as x:       # noqa: BLE001
-                    print(f"[xestrata] replica {k} did not start again: {x}", flush=True)
+                    print(f"[icarus] replica {k} did not start again: {x}", flush=True)
                 finally:
                     self.healing[k] = False
             threading.Thread(target=run, daemon=True).start()

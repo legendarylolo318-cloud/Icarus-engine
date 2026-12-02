@@ -6,9 +6,9 @@ SPDX-License-Identifier: LGPL-3.0-or-later
 
 English | [日本語](IMAGE.ja.md)
 
-XeStrata makes images as well, in the same PC and on the same GPU as the text model (All in One).
-The models that make images are optional, installed with the text model by `xestrata --setup`'s questions or `--images`.
-The images are made by XeStrata's own image engine, `xestrata-image`. It runs on the same SYCL kernels as the text engine, on Intel, AMD and NVIDIA GPUs alike.
+Icarus makes images as well, in the same PC and on the same GPU as the text model (All in One).
+The models that make images are optional, installed with the text model by `icarus --setup`'s questions or `--images`.
+The images are made by Icarus's own image engine, `icarus-image`. It runs on the same SYCL kernels as the text engine, on Intel, AMD and NVIDIA GPUs alike.
 It goes with the text model (setup asks for the image models with the other families too), and is used from the server: the web page's Images tab, the chat and the API (vLLM-Omni-compatible, so OpenAI-compatible).
 Text and images take turns on one GPU and share its VRAM. What happens to the text model while an image is made (it stays, gives up VRAM for the while, or is unloaded and comes back) is chosen by itself from the VRAM the image needs ([Sharing the GPU's memory](#sharing-the-gpus-memory)).
 
@@ -40,7 +40,7 @@ Text and images take turns on one GPU and share its VRAM. What happens to the te
 In this document "Qwen-Image-2.1" means both Turbo and the base model; what holds for one of them only says "Turbo" or "the base model".
 
 - **The text encoder** reads the prompt: Qwen3-VL-8B for Qwen-Image-2.1, Qwen3-VL-4B for Mage-Flow and MageTrail, Qwen3.5-9B for MOSS-Image, Qwen3-0.6B-Base (mradermacher's GGUF) for Anima.
-  HunyuanImage 3.0 has none: its image model reads the prompt itself. XeStrata builds the prompt's word ids from the model's own `tokenizer.json` and the system prompt the model uses by default (the `en_unified.txt` setup wrote out of `system_prompt.py`, 5,674 characters).
+  HunyuanImage 3.0 has none: its image model reads the prompt itself. Icarus builds the prompt's word ids from the model's own `tokenizer.json` and the system prompt the model uses by default (the `en_unified.txt` setup wrote out of `system_prompt.py`, 5,674 characters).
 - **`-uncensored`** after the name (`qwen-image-turbo-uncensored`, `mage-flow-turbo-uncensored` and so on) takes a text encoder with the refusal direction removed:
   AtomicChat's Qwen3-VL-8B for Qwen-Image-2.1, huihui-ai's Qwen3-VL-4B (noctrex's GGUF) for Mage-Flow and MageTrail. The image model and the VAE stay the same.
 - **CFG:** `mage-flow`, `mage-flow-base` and `magetrail` apply CFG (pulling toward the prompt by its difference from a negative prompt) at a strength of 5 by default, so each step computes twice.
@@ -64,25 +64,25 @@ In this document "Qwen-Image-2.1" means both Turbo and the base model; what hold
 ## Installing
 
 ```sh
-xestrata --setup --images qwen-image-turbo     # installed from the source: ./setup.sh --setup --images qwen-image-turbo
+icarus --setup --images qwen-image-turbo     # installed from the source: ./setup.sh --setup --images qwen-image-turbo
 ```
 
 - Setup downloads the image model, the VAE, the text encoder and the picture reader for edits (Qwen3-VL's mmproj), and adds `"images"` to the config.
   Every file is pinned to a revision and checked by its SHA-256.
 - HunyuanImage 3.0 downloads five files: its image model (Tencent's quantization), the VAE, the model's own `tokenizer.json`, the `system_prompt.py` that holds its system prompt, and the last of the model's bf16 shards, which holds the SigLIP2 that reads an edit's reference images (3.3 GB, of which the engine reads 0.9 GB). It also takes what the model chooses its size with (the final norm and the output rows of the 37 aspect-ratio tokens) out of the bf16 shards by range requests, into `ratio_head.safetensors` (311 KB).
   Setup reads the system prompt out of `system_prompt.py` into `en_unified.txt` beside them (it never runs the file). It has no text encoder.
-  Tencent publishes the weights in bf16 only, so XeStrata takes Tencent's quantized files (single checkpoints) pinned where they are published.
+  Tencent publishes the weights in bf16 only, so Icarus takes Tencent's quantized files (single checkpoints) pinned where they are published.
 - Setup run interactively lists the chosen image models. Add one by choosing its model, version, text encoder and size; remove one or choose the default from the list. A first install offers Mage-Flow-Turbo, Qwen-Image-2.1-Turbo and MOSS-Image with refusal-removed text encoders, the first as default. Run again, it offers the model's present choices.
 - It does not ask with `--images` or `--yes`. Run again with `--yes` and without `--images`, setup keeps the earlier image settings as they are.
-- The launcher's window (Windows' `xestrata.exe`, Linux's `xestrata gui`) lets you choose any number of image models in the same levels on the install page or an installed model's "Images ..." page. Choose the default or remove one in the list. Add a DiT made from Anima through "Add from a file on this PC"; setup checks its header and copies it to the Anima folder.
+- The launcher's window (Windows' `icarus.exe`, Linux's `icarus gui`) lets you choose any number of image models in the same levels on the install page or an installed model's "Images ..." page. Choose the default or remove one in the list. Add a DiT made from Anima through "Add from a file on this PC"; setup checks its header and copies it to the Anima folder.
 - `--images no` removes image generation.
 - Several models can be installed, comma-separated (`--images qwen-image-turbo,magetrail`). The first is the default; the others are used through the API's `model` or the web page's choice of model.
   A size after a model's name chooses that model's own (`--images qwen-image-turbo:Q8_0,qwen-image-base:Q4_K_M`); a model without one takes `--image-quant`'s, or the RAM decides.
   Mage-Flow and MageTrail come in one bf16 file each, so theirs is `:int8` (the engine turns it to 8 bits as it reads it, always) or `:bf16` (kept 16-bit, always; it needs more RAM). Without one, `--image-dit-q8` says, or the VRAM decides.
   HunyuanImage 3.0's is `:w4a8` or `:int8`.
   One runs on the GPU at a time: a request for another model ends the earlier model's engine and starts its own (a few seconds to a dozen or so). The RAM needed is the largest model's.
-- With several XeStrata servers on one GPU, image jobs still run one at a time on that GPU: a job waits while another server's runs (the Monitor says so), and when its turn comes it ends the other models' engines first. Servers of the same model use the same engine.
-- `xestrata images --config <the config file>` (on Windows `xestrata-cli images`, from the source `tools/image/install.py`) also adds it to an existing config (`--model`, `--quant` and the others mean what setup's options do).
+- With several Icarus servers on one GPU, image jobs still run one at a time on that GPU: a job waits while another server's runs (the Monitor says so), and when its turn comes it ends the other models' engines first. Servers of the same model use the same engine.
+- `icarus images --config <the config file>` (on Windows `icarus-cli images`, from the source `tools/image/install.py`) also adds it to an existing config (`--model`, `--quant` and the others mean what setup's options do).
 
 ## Sizes and memory
 
@@ -119,7 +119,7 @@ A GPU that does not hold the weights that always stay in VRAM (about 6.7 GB; wit
 
 ## Options
 
-Setup's options (given to `xestrata --setup`):
+Setup's options (given to `icarus --setup`):
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -147,7 +147,7 @@ The config file's (`xestrata-<model>.json`) `"images"` also has entries to set b
 | `daemon_idle_s` | 1800 | The seconds an image engine no server is connected to waits before it ends |
 | `silence_s` | 900 | The most seconds the image engine may say nothing during a job. After that it is taken as stalled: it is ended, and the next job starts it again (0: wait for ever) |
 | `keep_files` | 64 | How many `response_format: "url"` images are kept |
-| `out_dir` | a temporary folder | The folder for the images and the engine's log (`xestrata-image.log`) |
+| `out_dir` | a temporary folder | The folder for the images and the engine's log (`icarus-image.log`) |
 | `lora_bake` | `true` | The plain LoRAs on the DiT's blocks baked into the weights (`false`: the delta added to each product. [LoRA](#lora-adapters)) |
 | `edit_adapter` | `chinoll` | MOSS-Image's edit adapter (`chinoll` or a name added to `edit_adapters`; the mask in "Changing an image" below). The environment variable `XESTRATA_MOSS_EDIT` wins over it |
 | `image_tools` | every one | The image tools a chat's model may use (`generate_image`, `edit_image`). A tool left out is offered neither to a chat nor by the Images API |
@@ -305,7 +305,7 @@ A map of another picture (`control.image`) - its pose, outlines, depth and the l
 - Models without ControlNet (Mage-Flow's edits, HunyuanImage 3.0 and MOSS-Image's other kinds): the map goes in as one more reference image, and the prompt ends with an ask to follow it ("the pose of the person in image 2" and the like). `strength`, `start` and `end` are not taken.
 - Models without edits (MageTrail, Anima, MOSS-Image without edits for kinds other than color and depth) take no `control`.
 - The weights (the Fun ControlNet Union, the maps' networks, MOSS-Image's adapter) are fetched by the server the first time they are used (a 503 with the progress meanwhile).
-- The answer's `xestrata-engine` holds the map's size and its seconds.
+- The answer's `icarus-engine` holds the map's size and its seconds.
 
 ### Changing an image (`POST /v1/images/edits`)
 
@@ -357,11 +357,11 @@ A model without edits (MageTrail, Mage-Flow without its edit model, MOSS-Image w
    - The parts are drawn largest first, one at a time, each on the image as the ones before left it: where they overlap, a later one may change an earlier one's result. A box under 16 pixels on its shorter side, and one of 1024 pixels or more on its shorter side (large enough already), is skipped. With nothing found the image comes back as it was.
    - Part k's seed is the request's seed + k (with `n` of 2 or more, image i's + 1000 i too). The config's `budget_s` is also checked before each part: past that many seconds from the GPU's turn (the finding included) the parts left are skipped and the response says so (a part being drawn is not stopped).
    - `prompt` is what the parts should look like; without one each part's own words ("a detailed, well-drawn face" and so on) are drawn. Not with a mask, `extend` or `upscale`.
-   - The response's `xestrata-engine` `fix` lists the parts drawn (`regions`: the part, its box on the image, the score, the seed, the cut, the size drawn, the seconds; a skipped one its reason), and `detect_s` the finding's time.
+   - The response's `icarus-engine` `fix` lists the parts drawn (`regions`: the part, its box on the image, the score, the seed, the cut, the size drawn, the seconds; a skipped one its reason), and `detect_s` the finding's time.
 - **A region in words (`region`):** `region` with words such as `"hair"` makes the mask instead of painting one: the place the words name is found in the first image and only it is drawn again (the way of "Mask" above). Everything found is joined and grown by 1% of the short side (4 pixels at least). The finding is "Words to masks" below's, its model chosen with `region_model`. It does not go with a mask.
 - **Auxiliary weights:** the weights the tools use (the parts' detectors and so on) are fetched by the server from Hugging Face the first time they are used (at a pinned revision and SHA-256; `HF_ENDPOINT`'s mirror works too), into `image-tools/` in the image models' folder. While one downloads no image is made: the Images API answers 503 (`code` `weights_downloading`, `downloads` with the size, the progress and the license), the chat's tool that it is downloading. Once it is done, asking again works. The web page shows the progress, waits and sends the same request again once they are here (the downloads running: `/metrics`'s `image_aux`). A download that fails (offline, a full disk, a folder that cannot be written) gives the reason. The server's log shows the progress.
-  Setup fetches the weights the tools take by default or fall back to with the image models (`--image-tools yes`, the default; `--tools` with `xestrata images`): for the upscale SeedVR2's 8-bit 7B or 3B as this GPU and the RAM fit, its VAE and RealESRGAN; for the parts' fix the detectors; for a region in words Florence-2 large and base (and SAM 3.1 once its license is agreed to); for the background BiRefNet general and lite; for the control the networks of the control kinds the installed image models take and their own weights (Qwen-Image's ControlNet Union, MOSS-Image's adapter and control LoRAs); Qwen-Image takes no normal or segmentation map, so those two networks are not fetched. With `all` the versions a request chooses as well (SeedVR2's 7B sharp, the other BiRefNets); with `no` each is fetched the first time it is used.
-  SAM 3.1's weights are not fetched until the user has agreed to the SAM License (setup's question or `--image-sam3-license agree` (`--sam3-license agree` with `xestrata images`), the check box in the launcher's image settings, or "SAM 3's license…" in the web page's Images view; the agreement is kept as `image-tools/sam3.accepted`). Until then Florence-2 finds the parts.
+  Setup fetches the weights the tools take by default or fall back to with the image models (`--image-tools yes`, the default; `--tools` with `icarus images`): for the upscale SeedVR2's 8-bit 7B or 3B as this GPU and the RAM fit, its VAE and RealESRGAN; for the parts' fix the detectors; for a region in words Florence-2 large and base (and SAM 3.1 once its license is agreed to); for the background BiRefNet general and lite; for the control the networks of the control kinds the installed image models take and their own weights (Qwen-Image's ControlNet Union, MOSS-Image's adapter and control LoRAs); Qwen-Image takes no normal or segmentation map, so those two networks are not fetched. With `all` the versions a request chooses as well (SeedVR2's 7B sharp, the other BiRefNets); with `no` each is fetched the first time it is used.
+  SAM 3.1's weights are not fetched until the user has agreed to the SAM License (setup's question or `--image-sam3-license agree` (`--sam3-license agree` with `icarus images`), the check box in the launcher's image settings, or "SAM 3's license…" in the web page's Images view; the agreement is kept as `image-tools/sam3.accepted`). Until then Florence-2 finds the parts.
 - **strength:** above 0 and at most 1: how much of the first image to change; the lower, the more of it is kept. As diffusers' img2img, it skips the first floor(steps × (1 − strength)) of the schedule and starts from the image's latent with that point's share of noise (fewer steps run, so it is faster too).
   The default is 1 for an edit (the edits as before), 0.87 for img2img (but no more than 1 − 1/steps, so that it skips one step at least: 0.75 at 4 steps), and 1 for img2img with a mask alone. A value that runs no step is refused. A `denoise` is not taken (a denoise of 0.5 at 20 steps is `strength` 0.5 at 40).
 - **The steps:** for Qwen-Image-2.1 and HunyuanImage 3.0 the same as for generating; for Mage-Flow's edits 4 for Turbo, 30 for the other two, and for its img2img those of generating. MOSS-Image's edits take 30 steps at CFG 5. The 4-step model makes local edits at CFG 1 and 4–8 steps. Both apply the edit adapter at strength 1 (below 1 the image is drawn again rather than edited).
@@ -374,8 +374,8 @@ LocalAI's upscale: a multipart form with `image` (one), `model` and `scale`, or 
 
 - `model` is the upscaler: `realesrgan-x4plus` (RealESRGAN x4plus), `seedvr2-7b`, `seedvr2-7b-sharp` or `seedvr2-3b` (SeedVR2), `lanczos` or `auto` (also when none is given). They are listed in `/v1/models` too. `scale` is 4 by default with RealESRGAN, else 2.
 - vLLM-Omni's common image fields `response_format`, `output_format`, `output_compression` and `seed` are taken too.
-- `extra_params` takes the color correction `color_correction_method` (vLLM-Omni's SeedVR2's name: `none`, `lab`, `adain` or `wavelet`) and XeStrata's own `redraw` (`true`: drawn again by the image model after the upscale; `false` by default), `redraw_strength` (the redraw's strength, 0.35 by default) and `redraw_model` (the image model that draws it again; the default model by default). A redraw needs a `prompt` too.
-- It does what "Upscaling" above does (`upscale`'s `method`, `redraw`, `strength` and `color`). The answer's `xestrata-engine` has `upscale`: the upscaler used, the color correction, the upscale's time (`upscale_s`; of it the model's `model_s`, the resize's `resize_s` and the correction's `color_s`) and, where it ran in tiles, their size and count (`tile`, `tiles`).
+- `extra_params` takes the color correction `color_correction_method` (vLLM-Omni's SeedVR2's name: `none`, `lab`, `adain` or `wavelet`) and Icarus's own `redraw` (`true`: drawn again by the image model after the upscale; `false` by default), `redraw_strength` (the redraw's strength, 0.35 by default) and `redraw_model` (the image model that draws it again; the default model by default). A redraw needs a `prompt` too.
+- It does what "Upscaling" above does (`upscale`'s `method`, `redraw`, `strength` and `color`). The answer's `icarus-engine` has `upscale`: the upscaler used, the color correction, the upscale's time (`upscale_s`; of it the model's `model_s`, the resize's `resize_s` and the correction's `color_s`) and, where it ran in tiles, their size and count (`tile`, `tiles`).
 
 ### Words to masks (`POST /v1/images/segmentations`)
 
@@ -385,10 +385,10 @@ vLLM-Omni's SAM 3 segmentation: a multipart form with `image` (one), `prompt` (t
 - `model` is `sam3.1`, `florence-2-large`, `florence-2-base` or `auto` (also when none is given). They are listed in `/v1/models` too.
    - `sam3.1`: Meta's SAM 3.1 (Comfy-Org's FP16 weights). It finds every instance of what the words name (a concept), highest score first.
    - `florence-2-large`, `florence-2-base`: Microsoft's Florence-2. It reads the words as a referring expression and answers with polygons, filled into the mask. It gives no score: `score` is `null`.
-   - `auto`: SAM 3.1 where the SAM License is agreed to and the words are a concept of at most four words within CLIP's 32 tokens; else (a phrase such as "the girl on the left") Florence-2 large, base where the large does not fit the GPU. The answer's `xestrata-engine` has `fallback`, why it was not SAM 3.1.
-- XeStrata's `task` picks `mask` (the default), `box` (the boxes alone; `mask` is `null`) or `grounding` (Florence-2's phrase grounding: a box and `label` for each phrase of a caption).
+   - `auto`: SAM 3.1 where the SAM License is agreed to and the words are a concept of at most four words within CLIP's 32 tokens; else (a phrase such as "the girl on the left") Florence-2 large, base where the large does not fit the GPU. The answer's `icarus-engine` has `fallback`, why it was not SAM 3.1.
+- Icarus's `task` picks `mask` (the default), `box` (the boxes alone; `mask` is `null`) or `grounding` (Florence-2's phrase grounding: a box and `label` for each phrase of a caption).
 - vLLM-Omni's exemplar boxes (`boxes`) are not taken.
-- The answer's `xestrata-engine` has the seconds taken and the engine's.
+- The answer's `icarus-engine` has the seconds taken and the engine's.
 
 ### Removing the background (`POST /v1/images/remove-background`)
 
@@ -396,20 +396,20 @@ BiRefNet cuts the subject of one image out. A multipart form with `image`, or JS
 
 - `model` is BiRefNet's version: `general` (the default, 1024x1024), `lite` (Swin-T, small), `lite-2k` (2560x1440), `portrait` (people), `matting` (hair, fur, glass, smoke and other soft edges), `hr` (2048x2048) or `dynamic` (the image's own size, 256 to 2304). fal's names (`General Use (Light)` and so on) are taken too. A version that does not fit the GPU gives way to `lite` (`lite-2k` for the large ones), and the answer says so.
 - It takes `operating_resolution` (`1024x1024` and so on: multiples of 32 from 256 to 2304), `refine_foreground` (`true` by default: the foreground's colors estimated, so the old background's color stays off the edge on another background), `mask_only` (the mask alone), `output_mask` (the mask too: `data`'s second, its `role` `mask`), `output_format` (`png`, `webp`, `gif`, `jpeg`) and `response_format` (`b64_json`, `url`).
-- XeStrata's own: `background_color` (`#ffffff` and so on: that color under it instead of transparency), `mask_grow` (pixels; below 0 it shrinks) and `mask_blur` (the blur's radius in pixels).
+- Icarus's own: `background_color` (`#ffffff` and so on: that color under it instead of transparency), `mask_grow` (pixels; below 0 it shrinks) and `mask_blur` (the blur's radius in pixels).
 - Stability's `POST /v2beta/stable-image/edit/remove-background` (`image`, and `output_format` `png` or `webp`) is taken too: with `Accept: application/json` it answers `{"image": base64, "finish_reason": "SUCCESS", "seed": 0}`, else the image itself.
 
 Words to masks and removing the background run in the image jobs' GPU turn and answer at once (not as jobs). Their weights stay for the next tool while a quarter of the GPU's memory is free, and are let go before the next image job.
 
 ### A control map alone (`POST /v1/images/controls`)
 
-Makes and returns the map a `control` would give the model (the web page's "Preview the map"): a multipart form's `image`, `type` and the kind's fields, or JSON (`image` a data: URL or an http(s) URL). The answer is `created`, `type`, `width`, `height`, `data[]` (`b64_json` or `url`) and `xestrata-engine` with the seconds. The map returned can go in a `control` with `preprocess: false` (MOSS-Image's color and depth) or `type: none`, and is not made again.
+Makes and returns the map a `control` would give the model (the web page's "Preview the map"): a multipart form's `image`, `type` and the kind's fields, or JSON (`image` a data: URL or an http(s) URL). The answer is `created`, `type`, `width`, `height`, `data[]` (`b64_json` or `url`) and `icarus-engine` with the seconds. The map returned can go in a `control` with `preprocess: false` (MOSS-Image's color and depth) or `type: none`, and is not made again.
 
 ### The answer
 
 - `data[]`: the images (`b64_json` or `url`), with `revised_prompt`, `seed` and `background` (the value this image was made with: `auto`, `transparent` or `opaque`; `opaque` is an 8-bit RGB PNG with the alpha flattened onto white); `lora` (each adapter's `name` and `scale`) when adapters were applied.
 - `usage`: counted in the image engine's tokens (the prompt's tokens, and one token for each 16x16 pixels of the reference images and the image made). For HunyuanImage 3.0: the prompt's ids, one for each 16x16 pixels of the image made, and a reference image's VAE tokens and 1,024 SigLIP2 slots.
-- `xestrata-engine`: the seconds taken, the steps (those a strength ran), `strength` (when below 1), whether it was img2img (`img2img`) and took a mask (`mask`), whether it took a layout (`layout`), what the prompt's writing out made (`enhance`), CFG's strength, the text encoder's, the sampling's and the VAE's times, and what happened to the text model (`gpu_policy`); when adapters were applied, their count (`lora_n`), their VRAM (`lora_mib`), the names a prompt's tag left out (`lora_unknown`) and the keys of an applied file that name no adapter tensor (`lora_ignored`). For HunyuanImage 3.0 it also has the guidance's strength (`guidance`), the bucket's number (`ratio`), when the size asked for was another, that size (`requested_size`), and when the model chose the size, the seconds the choice took (`size_choice_s`). When the mask's part was cut out and drawn, the size drawn (`made_size`), the part cut out (`crop`: `box` the x, y, width and height on the first image, `whole` whether the whole image was drawn again; `empty` for a mask with nothing painted) and the seconds of the cut and the putting back (`plan`'s `crop_s`). When it was drawn in two passes, the second's part, size and strength (`refine`).
+- `icarus-engine`: the seconds taken, the steps (those a strength ran), `strength` (when below 1), whether it was img2img (`img2img`) and took a mask (`mask`), whether it took a layout (`layout`), what the prompt's writing out made (`enhance`), CFG's strength, the text encoder's, the sampling's and the VAE's times, and what happened to the text model (`gpu_policy`); when adapters were applied, their count (`lora_n`), their VRAM (`lora_mib`), the names a prompt's tag left out (`lora_unknown`) and the keys of an applied file that name no adapter tensor (`lora_ignored`). For HunyuanImage 3.0 it also has the guidance's strength (`guidance`), the bucket's number (`ratio`), when the size asked for was another, that size (`requested_size`), and when the model chose the size, the seconds the choice took (`size_choice_s`). When the mask's part was cut out and drawn, the size drawn (`made_size`), the part cut out (`crop`: `box` the x, y, width and height on the first image, `whole` whether the whole image was drawn again; `empty` for a mask with nothing painted) and the seconds of the cut and the putting back (`plan`'s `crop_s`). When it was drawn in two passes, the second's part, size and strength (`refine`).
 - The image model is listed in `/v1/models` too.
 - A link this server returned goes into the next request's input images as it is: a `url` (with `response_format` `url`: `<scheme>://<Host>/v1/images/files/<name>`) and a chat tool's relative link (`/v1/images/files/<name>`) alike. They are taken by the edits' `image`, `images` and `mask`, the JSON `image` of the upscale, words to masks, removing the background and the control map, a `control`'s `image`, and `/v1/responses`' `image_generation` `input_image_mask`.
    - The server reads the picture of its own link from the store that kept it, without fetching its own address. Its own link is a relative one, or an absolute one whose host and port are the request's `Host` header's (http or https alike).
@@ -445,7 +445,7 @@ Makes and returns the map a `control` would give the model (the web page's "Prev
 
 ### Skills for an external caller (`GET /v1/skills`)
 
-An agent or a client outside XeStrata reads the bundled skills (`serve/skills/`) in the wording of REST requests. The API key is `/v1/models`' own.
+An agent or a client outside Icarus reads the bundled skills (`serve/skills/`) in the wording of REST requests. The API key is `/v1/models`' own.
 
 - `GET /v1/skills`: the list of the bundled skills, `{"object": "list", "data": [...]}`, each with `name`, `description`, `kind` (`always`, `style`, `model` or `tool`) and `chars` (the characters of the file's body). The skills the web page's user added are not in it; the skills switched off in the chat are.
 - `GET /v1/skills/<name>`: the skill's `SKILL.md` turned into the form for outside use, as `text/markdown`.
@@ -460,7 +460,7 @@ An agent or a client outside XeStrata reads the bundled skills (`serve/skills/`)
 
 A server with images set up can also make a video larger (SeedVR2 and the others) and find and follow the objects in a video (SAM 3.1). Both are in the web page's Video tab, in the chat and in the API (vLLM-Omni-compatible).
 
-- Videos are read and written with ffmpeg and ffprobe (the ones on the server's PATH, or those `XESTRATA_FFMPEG` and `XESTRATA_FFPROBE` name). XeStrata does not include them. Without them only the video tools are unavailable, and `xestrata --setup` says how to install them.
+- Videos are read and written with ffmpeg and ffprobe (the ones on the server's PATH, or those `XESTRATA_FFMPEG` and `XESTRATA_FFPROBE` name). Icarus does not include them. Without them only the video tools are unavailable, and `icarus --setup` says how to install them.
 - The videos read: whatever ffmpeg reads (MP4, WebM, MOV, MKV and the like).
    - A rotation in the file is applied as it is read.
    - A video whose frame rate varies (VFR) is read again at its average rate (frames dropped or repeated), and the answer says so.
@@ -500,7 +500,7 @@ vLLM-Omni's video form, multipart:
 - `input_references` (or `video`): the video file.
 - `model`: the image upscale's names (`seedvr2-7b`, `seedvr2-7b-sharp`, `seedvr2-3b`, `realesrgan-x4plus`, `lanczos`, `auto`). The default `auto` is SeedVR2, or RealESRGAN where SeedVR2 does not fit the GPU's memory.
 - `size` (`WIDTHxHEIGHT`) or `scale` (2 by default), and `seed`.
-- `extra_params`: the color correction `color_correction_method` (`none`, `lab`, `adain`, `wavelet`) and XeStrata's `chunk_frames` (SeedVR2's frames a chunk, 4n + 1; by default as many as the GPU holds), `temporal_overlap` (the chunks' overlap in latent frames of 4 frames) and `video_codec` (`h264`, `vp9`, `ffv1`).
+- `extra_params`: the color correction `color_correction_method` (`none`, `lab`, `adain`, `wavelet`) and Icarus's `chunk_frames` (SeedVR2's frames a chunk, 4n + 1; by default as many as the GPU holds), `temporal_overlap` (the chunks' overlap in latent frames of 4 frames) and `video_codec` (`h264`, `vp9`, `ffv1`).
 
 SeedVR2 takes the video in chunks of time, their overlaps blended in the latents. Its VAE carries the edge in time over to the next chunk, so there is no seam, and takes large frames in tiles. RealESRGAN and Lanczos go frame by frame. The color correction matches each frame to its source frame.
 
@@ -518,7 +518,7 @@ vLLM-Omni's video segmentation: multipart `video` (the file), `prompt` (the word
    - `objects[]`: each object's `id` and the words that found it (`prompt`); with `mask_video`, its mask video (white inside, H.264 in MP4) in base64.
    - `frames[]`: each frame's `frame_index` and its objects, `instances[]`: `id`, `score` (when it was found), `box` (pixels x0, y0, x1, y1, x1 and y1 the last pixels) and `mask` (COCO's uncompressed RLE: `size`, and the runs down the columns, the first the background's).
 - Each of the words is looked for on its own, and an object is matched only with the objects its own words found. There are 16 objects at most in all.
-- XeStrata's fields:
+- Icarus's fields:
    - A `prompts` entry `{"prompt": "...", "frame": n}` looks for those words from frame n on.
    - `clicks`: points and boxes, a JSON array of `frame` (or `time`, in seconds), `object` (the ID of an object to fix; without it, a new object), `points` (`[[x, y, 1 or 0], ...]`: 1 in, 0 out) and `box` (`[x0, y0, x1, y1]`), on the video's pixels. A clicked object is followed from that frame on, shown at once, and kept whatever the detector finds. In `objects[]` its `prompt` is empty and its `click` is the entry's index.
    - `outputs`: `["overlay"]` (the video with the objects colored over it, its sound kept) and `["mask"]` (one mask video of every object), in base64 in the answer's `overlay_video` and `mask_union_video`.
@@ -536,7 +536,7 @@ The models that take one are Qwen-Image-2.1 (Turbo and the base model), MOSS-Ima
 - Setup writes `"lora_dir"` in the config's `"images"` (the data folder's `models/loras`). Every model shares the one folder, and each one's listing is narrowed to what its DiT takes. Create the folder when it is not there.
   The files are `.safetensors` and `.gguf`, and subfolders are read too (a name is its path there, `style/gouache`).
 - The folder is read again at once when it changes, and a listing is kept up to 10 seconds. The server need not be stopped.
-- `/health`'s `image_defaults` and `image_models`, and the image models' `defaults.loras` in `/v1/models`, list the files that model can apply. Each has `name` (without the extension; a subfolder by its path), `path` (from the folder), `rank` (0 for an OFT and a whole difference), `scale` (the strength the file's metadata recommends, else 1), `trigger` (its trigger words), `kind` (what it was trained to add: `character`, `style` or `other`, which XeStrata's trainers write in the metadata's `ss_xestrata_kind`; else `null`), `steps` (the metadata's `ss_steps`, the steps up to the save; else `null`), `targets` (the kinds of weight it changes) and `size_mib` (the file's size).
+- `/health`'s `image_defaults` and `image_models`, and the image models' `defaults.loras` in `/v1/models`, list the files that model can apply. Each has `name` (without the extension; a subfolder by its path), `path` (from the folder), `rank` (0 for an OFT and a whole difference), `scale` (the strength the file's metadata recommends, else 1), `trigger` (its trigger words), `kind` (what it was trained to add: `character`, `style` or `other`, which Icarus's trainers write in the metadata's `ss_xestrata_kind`; else `null`), `steps` (the metadata's `ss_steps`, the steps up to the save; else `null`), `targets` (the kinds of weight it changes) and `size_mib` (the file's size).
 - A file with a key that is not this model's weight, or in a form it does not apply, is not listed. Asking for that name is a 400 whose message says why.
 
 ```sh
@@ -562,7 +562,7 @@ curl http://127.0.0.1:8095/v1/images/generations -H 'Content-Type: application/j
 - The prompt's tags `<lora:name:strength>` are read too (in the positive and the negative prompt; the strength may be left out, and is 1.0 then). A tag is taken out of the prompt; when the listing has not the name, that tag is left out of the image and the name is said in the answer's `strata.lora_unknown` and the server's log. A tag's third field (`<lora:name:strength:strength>`) is A1111's text encoder's strength: it is not read (the tag is taken out). A prompt that is only a tag is a 400.
 - The field and the tags together take 4 at most, and a name twice uses the first only (the field, then the positive prompt's tags, then the negative prompt's).
 - `blocks` scales the strength a DiT block (as A1111's LoRA Block Weight does): a list of numbers, one a block of the DiT (each -2 to 2), or a name (`"all"`: every block at 1). Block b's weights take `scale` times `blocks[b]`, the weights outside the blocks `scale`. A count that is not the DiT's blocks' is a 400 that says the DiT's count. The names are Qwen-Image-2.1's and Anima's `character` (the blocks a character's look goes in alone, so that less of the LoRA's style comes along) and `style` (the other blocks). On Anima-2.9B the numbers and the names are in Anima's (2B's) block numbering (the blocks 2.9B added take none of a 2B LoRA). A tag writes them `<lora:name:strength:lbw=0,0,1,...>` or `<lora:name:strength:lbw=name>`.
-- Each image of the answer's `data[]` carries `lora` (the `name` and `scale` applied, and `blocks` where given), and `xestrata-engine` has `lora_n` (their count), `lora_mib` (the VRAM they take), `lora_unknown` (the names a tag left out) and `lora_ignored` (the keys of an applied file that name no adapter tensor, so were not applied: its name, how many, and up to six of them).
+- Each image of the answer's `data[]` carries `lora` (the `name` and `scale` applied, and `blocks` where given), and `icarus-engine` has `lora_n` (their count), `lora_mib` (the VRAM they take), `lora_unknown` (the names a tag left out) and `lora_ignored` (the keys of an applied file that name no adapter tensor, so were not applied: its name, how many, and up to six of them).
 
 **The web page:** the Images tab has a LoRA row (not for a model whose listing is empty). "Add a LoRA…" adds one from the listing, which shows as a chip: its strength can be changed in the chip's number field (-2 to 2, steps of 0.05), a file with `trigger` words has a "Trigger" button that puts them at the end of the prompt (it writes no tag), and × takes it off. 4 at most, and the browser keeps each model's choice and strengths.
 
@@ -595,7 +595,7 @@ A file's key has `diffusion_model.`, `transformer.` or `model.diffusion_model.` 
 - A file whose metadata names two different `lora_alpha` values is refused, as rsLoRA is: a diffusers file that packs a text encoder's and a transformer's adapters in one writes one of these per component (`text_encoder.lora_alpha`, `transformer.lora_alpha`), and which one the image's weights take is not said. The same value under two names is read, and so is a file whose weights all carry a `.alpha` tensor of their own (the metadata reaches none of them).
 - A file with text encoder weights (keys such as `lora_te_`, `text_encoder.`, `te.`) applies those to the text encoder (Qwen-Image-2.1, Mage-Flow, MageTrail, MOSS-Image, Anima). The strength is the image model's; the API has no `scale_text` field (one sent is ignored as `style` and `user` are).
   A request that applies one to the text encoder makes the prompt's states again with that set. When MOSS-Image's text encoder is the chat model's own file, the image engine reads the prompt itself for those requests only.
-- A file of an applied form may still hold keys that name no adapter tensor (PEFT's `base_layer.bias`, an auxiliary projector, a sidecar of another experiment). They are not applied: the request that uses the file says them in its response's `xestrata-engine.lora_ignored` and in the log, and the engine says them in its log too.
+- A file of an applied form may still hold keys that name no adapter tensor (PEFT's `base_layer.bias`, an auxiliary projector, a sidecar of another experiment). They are not applied: the request that uses the file says them in its response's `icarus-engine.lora_ignored` and in the log, and the engine says them in its log too.
 - sd-scripts' `lora_unet_` names and SimpleTuner's `lycoris_` names are applied to every model that takes adapters (Qwen-Image-2.1, Mage-Flow, MageTrail, MOSS-Image, Anima), each by its own weight names. A file of these forms whose name no weight answers is refused with the name as the file wrote it.
 - Anima-2.9B takes the LoRAs made for the official Anima (2B): they skip the 12 blocks 2.9B added and apply to the original 28.
 
@@ -645,11 +645,11 @@ Where the images have a GPU of their own and the text model takes another (two G
 - The images API (`/v1/images/generations`, `/v1/images/edits`, `/v1/images/upscale`, `/v1/images/segmentations`, `/v1/images/remove-background`, `/v1/images/controls`) takes `gpu` (or `extra_params`' `gpu`), the videos API (`/v1/videos`, `/v1/videos/sync`, `/v1/videos/segmentations`) the form's `gpu`, the chat's tools `xestrata_images`' `gpu`.
 - Its values: `auto` (the default), `image` (the image GPU), `text` (the text model's GPU), or a GPU's number in the Monitor or its PCI address. `/health`'s `image_gpus` lists the GPUs to choose from.
 - With `text` the text model makes room for the job as on one shared GPU (`--image-gpu-policy`) and gets it back after; the chat's requests wait meanwhile.
-- `auto` makes it on the image GPU. While a video job or another XeStrata server's image job has the image GPU, and when the image GPU has not the VRAM the job needs free (other programs hold it, say: decided once the job has the GPU's turn and the engine has sized it), the images (generations, edits, upscales, the tools) are made on the text model's GPU instead, and the result says so (the answer's `xestrata.gpu` in the API). Where the text model's GPU cannot be used, and with `image`, a video job's GPU refuses the request with a 503 and about the seconds left, and another server's image job is waited for (the Monitor and the tools' bars say so meanwhile).
+- `auto` makes it on the image GPU. While a video job or another Icarus server's image job has the image GPU, and when the image GPU has not the VRAM the job needs free (other programs hold it, say: decided once the job has the GPU's turn and the engine has sized it), the images (generations, edits, upscales, the tools) are made on the text model's GPU instead, and the result says so (the answer's `xestrata.gpu` in the API). Where the text model's GPU cannot be used, and with `image`, a video job's GPU refuses the request with a 503 and about the seconds left, and another server's image job is waited for (the Monitor and the tools' bars say so meanwhile).
 - On the web page: "GPU that makes it" in the Images, Tools and Video tabs, and "GPU that makes the chat's images and videos" in the Chat settings. The choice stays in the browser alone; the server's settings stay as they are.
 - In the Monitor, while an image is made on the text model's GPU, that GPU's tab carries the Image mark and the speed is the seconds a step.
 
-**The image attention** runs on oneDNN on Intel GPUs and on AOTriton on AMD GPUs (both are in the packages and the 7z), on cuDNN on NVIDIA GPUs where it is installed (contrib-llvm; `xestrata --setup` says how), and on XeStrata's own kernel otherwise.
+**The image attention** runs on oneDNN on Intel GPUs and on AOTriton on AMD GPUs (both are in the packages and the 7z), on cuDNN on NVIDIA GPUs where it is installed (contrib-llvm; `icarus --setup` says how), and on Icarus's own kernel otherwise.
 
 ## Speed
 
@@ -663,7 +663,7 @@ One 1024x1024 image with Turbo (`qwen-image-turbo`), 8 steps, with the engine wa
 
 - Qwen-Image-2.1's base model (40 steps) takes about 5 times as long per image as Turbo.
 - A Qwen-Image-2.1 edit at 1024x1024 on the B70 takes about 46 s with 3 reference images and about 4 minutes with 10.
-- `xestrata --bench` measures it on your PC last ([BENCH](BENCH.md)).
+- `icarus --bench` measures it on your PC last ([BENCH](BENCH.md)).
 
 HunyuanImage 3.0 (`hunyuan-image-3-distil`, w4a8, 1024x1024, 8 steps, one image once the engine is warm):
 
@@ -681,7 +681,7 @@ HunyuanImage 3.0 (`hunyuan-image-3-distil`, w4a8, 1024x1024, 8 steps, one image 
 
 | Message | Cause and what to do |
 | --- | --- |
-| `images_not_set_up` (404) | Image generation is not set up. Run `xestrata --setup --images <model>` |
+| `images_not_set_up` (404) | Image generation is not set up. Run `icarus --setup --images <model>` |
 | `image generation: missing ...` (at start) | Image files are missing. Run setup with `--images` again |
 | `this image needs at least X GiB of VRAM ...` (400) | Not enough VRAM for this image. Use fewer or smaller reference images, or a smaller image |
 | `this image keeps X GiB of its prompt's cache in RAM ...` (400) | Not enough RAM for the reference images' cache. Likewise use fewer or smaller reference images |
@@ -689,21 +689,21 @@ HunyuanImage 3.0 (`hunyuan-image-3-distil`, w4a8, 1024x1024, 8 steps, one image 
 | `image: one image (this image model has no edits ...` (400) | img2img with a model without edits takes one image |
 | `the VAE file has no encoder for a base image` | The VAE file has no encoder, so img2img and masks cannot run. Run setup with `--images` again |
 | `the VRAM budget ... is below the weights that always stay` (400) | HunyuanImage 3.0's weights that always stay and its slots (about 10 GB) do not fit the VRAM. It does not run on this GPU |
-| `the image engine did not start ...`, `the image engine ended` | The image engine did not start, or stopped. See the log the message names (`xestrata-image.log`) |
+| `the image engine did not start ...`, `the image engine ended` | The image engine did not start, or stopped. See the log the message names (`icarus-image.log`) |
 | `Image generation runs the image model at Q6_K instead of Q8_0 ...` | The RAM is short, so setup lowered the size ([Sizes and memory](#sizes-and-memory)) |
-| `faster with NVIDIA's ... cuDNN for the image engine's attention` (setup) | Without cuDNN, the attention on NVIDIA GPUs runs on XeStrata's own kernel. The command shown installs it, which is faster |
+| `faster with NVIDIA's ... cuDNN for the image engine's attention` (setup) | Without cuDNN, the attention on NVIDIA GPUs runs on Icarus's own kernel. The command shown installs it, which is faster |
 | `anima:<name>: not Anima's DiT ...` (setup) | The file in `models/anima` is not in Anima's form. LoRAs go in `models/loras` |
 | `lora: ...` (400) | The name is not listed, the strength is out of range, or more than 4 are named. The message says which |
 | `lora_rejected: image engine: ...` (400) | The engine cannot apply the adapter: the key and the reason (a weight that adds no bias, rsLoRA, MageTrail's modulation, a DoRA, OFT, GLoRA or set_weight overlapping another's rows and the like) follow ([LoRA](#lora-adapters)) |
 | `strata.lora_unknown` | A prompt's tag named a file the listing has not, and the image was made without it |
-| `xestrata-engine.lora_ignored` | An applied file holds keys that name no adapter tensor (`base_layer.bias` and the like); those were not applied |
+| `icarus-engine.lora_ignored` | An applied file holds keys that name no adapter tensor (`base_layer.bias` and the like); those were not applied |
 
 ## Licenses
 
 - Qwen-Image-2.1-Turbo's and Qwen-Image-2.1's weights are under the Qwen Research License, which is not a free software license. Read it before using them commercially.
 - Mage-Flow's weights are under MIT, but Microsoft's README says it is a model for research, not meant for products or services.
-  XeStrata adds neither a content filter nor a watermark to Mage-Flow.
-- MageTrail's weights are under MIT. MageTrail was trained on Danbooru and e621 images, and XeStrata adds no content filter to it either.
+  Icarus adds neither a content filter nor a watermark to Mage-Flow.
+- MageTrail's weights are under MIT. MageTrail was trained on Danbooru and e621 images, and Icarus adds no content filter to it either.
   Its VAE is the Flux2 VAE Black Forest Labs publishes with FLUX.2-klein-4B, under Apache 2.0 (the same VAE in MageTrail's repository is under FLUX.2-dev's non-commercial license, so setup does not take it).
 - HunyuanImage 3.0's weights are under the Tencent Hunyuan Community License Agreement, which does not apply in the European Union, the United Kingdom or South Korea.
   Read [Tencent's license](https://github.com/Tencent-Hunyuan/HunyuanImage-3.0/blob/main/LICENSE), its Acceptable Use Policy included, before you use the images.
@@ -721,7 +721,7 @@ HunyuanImage 3.0 (`hunyuan-image-3-distil`, w4a8, 1024x1024, 8 steps, one image 
   The server fetches the file of the official v0.1.0 release (`RealESRGAN_x4plus.pth`, the same by its SHA-256) from [lllyasviel/Annotators](https://huggingface.co/lllyasviel/Annotators) and converts it to safetensors with `tools/image/esrgan.py` before use: a change of format that keeps the weights' values.
 - The parts' fix's detectors (`face_yolov8m`, `hand_yolov8s`, `person_yolov8m-seg`) are Bingsu's [adetailer](https://huggingface.co/Bingsu/adetailer), under Apache 2.0 by their publisher.
   All were trained with Ultralytics YOLOv8, and Ultralytics holds models trained with YOLO to be under AGPL-3.0 by default ([Ultralytics' license](https://www.ultralytics.com/license); the weights' files say `AGPL-3.0 License` too). Read both before you use them.
-  The server fetches the published `.pt` files and converts them to safetensors with `tools/image/yolo_pt.py` before use: a change of format that keeps the weights' values, the source file's SHA-256 written into the converted one. The detector is XeStrata's own code ([DETAILS](DETAILS.md#credits-and-licenses)).
+  The server fetches the published `.pt` files and converts them to safetensors with `tools/image/yolo_pt.py` before use: a change of format that keeps the weights' values, the source file's SHA-256 written into the converted one. The detector is Icarus's own code ([DETAILS](DETAILS.md#credits-and-licenses)).
 - Words to masks' SAM 3.1 weights are under Meta's SAM License, which is not an open-source license (it binds whoever uses them, and forbids some uses). The server fetches them only once the user has agreed to it, Comfy-Org's [sam3.1](https://huggingface.co/Comfy-Org/sam3.1) FP16 file as it is. CLIP's `tokenizer.json` that reads the words (openai/clip-vit-large-patch14) is under MIT.
 - Florence-2's weights (large and base) and `tokenizer.json` are Microsoft's [Florence-2](https://huggingface.co/microsoft/Florence-2-large), under MIT.
 - The background remover's seven BiRefNet versions are Peng Zheng's [BiRefNet](https://github.com/ZhengPeng7/BiRefNet), under MIT.

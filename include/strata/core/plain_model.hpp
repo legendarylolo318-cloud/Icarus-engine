@@ -187,7 +187,7 @@ struct PlainOptions {
     /// (--expert-cache-remote-placement)
     std::array<int, 3> expert_cache_remote{};
     std::string expert_cache_remote_placement = "stripe";
-    /// --net-experts HOST:PORT: the experts a worker on another machine holds (xestrata-net-worker) are computed there
+    /// --net-experts HOST:PORT: the experts a worker on another machine holds (icarus-net-worker) are computed there
     /// instead of by the CPU (core/net_experts.hpp); --net-experts-fp32: the rows on the wire as FP32 (default FP16)
     std::string net_experts;
     bool net_experts_fp32 = false;

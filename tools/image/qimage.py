@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 """tools/image/qimage.py - Qwen-Image-2.1-Turbo, Qwen-Image-2.1, Mage-Flow, HunyuanImage 3.0 and MOSS-Image for
-XeStrata's image endpoint: the models' files at pinned Hugging Face revisions, and the run config's "images" section
-for XeStrata's own image engine (xestrata-image, built with the text engine).
+Icarus's image endpoint: the models' files at pinned Hugging Face revisions, and the run config's "images" section
+for Icarus's own image engine (icarus-image, built with the text engine).
 
 setup.py (--images, IMAGE_MODELS) and tools/image/install.py use these pieces; serve/images.py runs the result.
 The two share the VAE, the text encoders and the vision encoder; only the DiT differs, the base model's (Turbo's
@@ -909,18 +909,18 @@ SETUP_DEFAULT = ("mage-flow-turbo-uncensored", "qwen-image-turbo-uncensored", "m
 # Parameter counts are the DiT's; the Anima 2.9B preview is named at its version level.
 IMAGE_FAMILIES = (
     ("Qwen-Image 2.1 (7B)", "Unsloth GGUF", (("qwen-image-turbo", "Turbo"), ("qwen-image-base", "Base"))),
-    ("Mage-Flow (4B)", "Original files, quantized by XeStrata when read",
+    ("Mage-Flow (4B)", "Original files, quantized by Icarus when read",
      (("mage-flow-turbo", "Turbo"), ("mage-flow", "Instruct"), ("mage-flow-base", "Base"))),
-    ("MageTrail (2.9B)", "Original files, quantized by XeStrata when read", (("magetrail", "MageTrail"),)),
-    ("MOSS-Image (5B)", "Original files, quantized by XeStrata when read",
+    ("MageTrail (2.9B)", "Original files, quantized by Icarus when read", (("magetrail", "MageTrail"),)),
+    ("MOSS-Image (5B)", "Original files, quantized by Icarus when read",
      (("moss-image-sft", "SFT"), ("moss-image-base", "Base"), ("moss-image-sft-4-step", "SFT 4-step"))),
-    ("Anima (2B)", "Original files, quantized by XeStrata when read",
+    ("Anima (2B)", "Original files, quantized by Icarus when read",
      (("anima-base", "Anima"), ("anima-aesthetic", "Aesthetic"), ("anima-turbo", "Turbo"),
       ("anima-2.9b", "2.9B (preview)"))),
     ("HunyuanImage 3.0 (80B-A13B)", "PedroMarinhoDev quantization",
      (("hunyuan-image-3-distil", "Instruct-Distil"),)),
 )
-IMAGE_ORIGIN_KEYS = {"Unsloth GGUF": "unsloth", "Original files, quantized by XeStrata when read": "original",
+IMAGE_ORIGIN_KEYS = {"Unsloth GGUF": "unsloth", "Original files, quantized by Icarus when read": "original",
                      "PedroMarinhoDev quantization": "pedro"}
 # what a front end (setup --describe, the Windows launcher) says of each choice without -uncensored
 ABOUT = {"qwen-image-turbo": "Everyday images and edits (recommended), 8 steps",
@@ -1066,7 +1066,7 @@ AUX = {
     "moss-control": {"file": "moss-control", "convert": None, "out": "moss-color-depth-control.safetensors",
                      "license": _MOSS_CONTROL_LICENSE},
 }
-# the control images (xestrata-image's CONTROL kinds) and the AUX weights each needs, in the order the engine's W:, W2:
+# the control images (icarus-image's CONTROL kinds) and the AUX weights each needs, in the order the engine's W:, W2:
 CNET_KINDS = {"canny": (), "gray": (), "scribble": (), "scribble_xdog": (), "scribble_hed": ("cnet-hed",),
               "hed": ("cnet-hed",), "lineart": ("cnet-lineart",), "lineart_coarse": ("cnet-lineart-coarse",),
               "mlsd": ("cnet-mlsd",), "depth": ("cnet-depth",), "pose": ("cnet-yolox", "cnet-dwpose"),
@@ -1108,7 +1108,7 @@ ANIMA_29_MAP = tuple(b for b in range(40) if b not in ANIMA_29_INSERTED)
 MF_Q8_SHARE = 34 / 64      # Mage-Flow's DiT in RAM: its bf16 blocks quantized to Q8_0 (34 bytes a 32 values)
 # every model's files in one folder (named after the first one): they share all but the DiT
 MODEL_DIR = "qwen-image-2.1-turbo"
-IMAGE_EXE = "xestrata-image.exe" if os.name == "nt" else "xestrata-image"
+IMAGE_EXE = "icarus-image.exe" if os.name == "nt" else "icarus-image"
 DEFAULT_QUANT = "Q8_0"
 DEFAULT_TEXT_QUANT = "Q8_0"
 HOST_GB = 2.0          # the image engine's own RAM besides its files (its process, the pinned relay, the prompt states)

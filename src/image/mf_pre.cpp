@@ -464,7 +464,7 @@ int main(int argc, char** argv) {
         if (what == "anima-text" && argc == 5) return anima_text(argv[2], argv[3], argv[4]);
         if (what == "qi-prep" && argc == 5) return qi_prep(argv[2], argv[3], argv[4]);
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata-image-mf-pre: %s\n", e.what());
+        std::fprintf(stderr, "icarus-image-mf-pre: %s\n", e.what());
         return 1;
     }
     std::fprintf(stderr,

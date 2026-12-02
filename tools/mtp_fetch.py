@@ -321,7 +321,7 @@ def resolve_repo():
     except urllib.error.HTTPError as e:
         if e.code == 404 and "/resolve/%s/" % REVISION in REPO:
             if (envvars.get("ALLOW_UNPINNED") or "").strip() != "1":
-                sys.exit("the pinned version of the checkpoint (%s) is no longer on Hugging Face: update XeStrata"
+                sys.exit("the pinned version of the checkpoint (%s) is no longer on Hugging Face: update Icarus"
                          % REVISION)
             print("XESTRATA_ALLOW_UNPINNED=1: the checkpoint's pinned revision %s is gone: reading its current files "
                   "(main); every tensor is still checked against the pinned SHA256" % REVISION, file=sys.stderr)
@@ -447,7 +447,7 @@ def fetch(out, only):
             if attempt > 1:
                 if "/resolve/main/" in REPO and REPO != PINNED:   # XESTRATA_ALLOW_UNPINNED=1's current files (#31)
                     sys.exit("%s: sha256 %s is not the pinned checkpoint's %s - the repository's current files have "
-                             "changed since this version pinned them: update XeStrata" % (r["name"], digest, want))
+                             "changed since this version pinned them: update Icarus" % (r["name"], digest, want))
                 sys.exit("%s: sha256 %s is not the checkpoint's %s - the download source sends wrong data (a mirror "
                          "that ignores Range requests?)" % (r["name"], digest, want))
             print("%s: wrong bytes (sha256 %s...), fetching it again" % (r["name"], digest[:12]), file=sys.stderr)

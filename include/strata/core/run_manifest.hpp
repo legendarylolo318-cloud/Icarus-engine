@@ -141,7 +141,7 @@ public:
         }
         if (!ok && !warned_) {
             warned_ = true;
-            std::fprintf(stderr, "xestrata: XESTRATA_MANIFEST: cannot write %s\n", file_.c_str());
+            std::fprintf(stderr, "icarus: XESTRATA_MANIFEST: cannot write %s\n", file_.c_str());
         }
         std::lock_guard<std::mutex> lk(mu_);
         if (ok) dirty_ = false;

@@ -6,7 +6,7 @@
     tools/package/check_device_code.py PACKAGE.deb|PACKAGE.rpm|ENGINE
 
 Every source with device code carries a mark made when it is compiled for an architecture
-(include/strata/kernels/device_arch_tag.hpp: "xestrata-device-arch:<architecture>:<source>").  The name a device image
+(include/strata/kernels/device_arch_tag.hpp: "icarus-device-arch:<architecture>:<source>").  The name a device image
 is filed under (an AMD code object's bundle id, an NVIDIA cubin's arch) comes from the link and stays right when the
 link is handed another architecture's code, so the marks are compared with it: every architecture must hold the marks
 of the same sources, each one its own.  Within a family too (gfx1100 against gfx1151, sm_86 against sm_89), which the
@@ -26,7 +26,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-MARK = re.compile(rb"xestrata-device-arch:([A-Za-z0-9_]+):([A-Za-z0-9_]+)")
+MARK = re.compile(rb"icarus-device-arch:([A-Za-z0-9_]+):([A-Za-z0-9_]+)")
 FATBIN = bytes.fromhex("50ed55ba")
 BUNDLE = b"__CLANG_OFFLOAD_BUNDLE__"
 
@@ -44,7 +44,7 @@ def tool(name: str) -> str:
 
 
 def engine_of(path: Path, tmp: Path) -> Path:
-    """The xestrata-engine executable: the path itself, or the one inside a deb or rpm."""
+    """The icarus-engine executable: the path itself, or the one inside a deb or rpm."""
     if path.suffix not in (".deb", ".rpm"):
         return path
     root = tmp / "root"
@@ -54,9 +54,9 @@ def engine_of(path: Path, tmp: Path) -> Path:
     else:
         rpm = subprocess.run(["rpm2cpio", str(path)], check=True, capture_output=True).stdout
         subprocess.run(["cpio", "-idm", "--quiet"], input=rpm, cwd=root, check=True)
-    found = [p for p in root.rglob("xestrata-engine") if p.is_file() and p.parent.name == "engine"]
+    found = [p for p in root.rglob("icarus-engine") if p.is_file() and p.parent.name == "engine"]
     if not found:
-        sys.exit(f"no engine/xestrata-engine in {path}")
+        sys.exit(f"no engine/icarus-engine in {path}")
     return found[0]
 
 

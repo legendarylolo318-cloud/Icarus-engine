@@ -157,7 +157,7 @@ static std::string human(uint64_t b) {
 
 int main(int argc, char** argv) {
     bool selftest = false, list = false, selectors = false, do_bench = false;
-    const char* version = "XeStrata " STRATA_VERSION " (backend " STRATA_BACKEND
+    const char* version = "Icarus " STRATA_VERSION " (backend " STRATA_BACKEND
         ", upstream Strata " STRATA_UPSTREAM_VERSION ", " STRATA_UPSTREAM_COMMIT ")";
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--selftest") == 0) selftest = true;
@@ -167,7 +167,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--cpu") == 0) return cpu_report();
         else if (std::strcmp(argv[i], "--version") == 0) { std::puts(version); return 0; }
         else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
-            std::printf("usage: xestrata-device [--selftest] [--list-devices] [--list-device-selectors] [--bench] [--cpu] [--version]\n");
+            std::printf("usage: icarus-device [--selftest] [--list-devices] [--list-device-selectors] [--bench] [--cpu] [--version]\n");
             return 0;
         } else {
             std::fprintf(stderr, "unknown argument: %s\n", argv[i]);
@@ -212,11 +212,11 @@ int main(int argc, char** argv) {
             } catch (const strata::core::DeviceError&) {
                 std::printf("selftest: over-allocation refused as required\n");
             }
-            std::printf("xestrata-device selftest OK\n");
+            std::printf("icarus-device selftest OK\n");
         }
         return 0;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata-device: %s\n", e.what());
+        std::fprintf(stderr, "icarus-device: %s\n", e.what());
         return 1;
     }
 }

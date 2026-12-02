@@ -578,7 +578,7 @@ bool PlainModel::load(const PlainOptions& opt, std::string& err) {
         opt_.spec = 0;   // the MTP layer reads the last block's rows on the GPU: not with a CPU tail
         cpu_tail_ = std::make_unique<PlainCpu>();
         if (!cpu_tail_->load(*model_, spec_, opt_, err, le_, nl)) return false;
-        std::fprintf(stderr, "xestrata plain: blocks %lld .. %lld on the CPU (%s), the first %lld and the head on the GPU\n",
+        std::fprintf(stderr, "icarus plain: blocks %lld .. %lld on the CPU (%s), the first %lld and the head on the GPU\n",
                      (long long) le_, (long long) (nl - 1), cpu_tail_->describe().c_str(), (long long) le_);
     }
     // --expert-cache-device1..3: the first GPUs no stage runs on, their contexts made before the experts' RAM copy is
@@ -599,7 +599,7 @@ bool PlainModel::load(const PlainOptions& opt, std::string& err) {
                   (next >= Runtime::count() ? std::string("no GPU left that runs no stage") : err);
             return false;
         }
-        std::fprintf(stderr, "xestrata plain: helper GPU %d (%s), %.2f GiB free before the experts' RAM copy\n", next,
+        std::fprintf(stderr, "icarus plain: helper GPU %d (%s), %.2f GiB free before the experts' RAM copy\n", next,
                      strata::gpu::device_name(next).c_str(), free_gib);
         helper_dev_[(size_t) r] = next++;
     }
@@ -629,7 +629,7 @@ bool PlainModel::load(const PlainOptions& opt, std::string& err) {
         for (PlainModel* st : chain())
             where += (where.empty() ? "" : ", ") + strata::gpu::device_name(st->dev_) + " blocks " +
                      std::to_string(st->lb_) + ".." + std::to_string(st->le_ - 1);
-        std::fprintf(stderr, "xestrata plain: a layer split: %s\n", where.c_str());
+        std::fprintf(stderr, "icarus plain: a layer split: %s\n", where.c_str());
     }
     return true;
 }
@@ -683,7 +683,7 @@ void PlainModel::auto_kv_format(Fits fits, KvRow kv_row, int64_t nl) {
     }
     opt_.kv_int8 = take->i8;
     opt_.kv_tcq = take->tcq;
-    std::fprintf(stderr, "xestrata plain: the K/V cache in %s (with FP16's, the GPU would hold %lld of the %lld "
+    std::fprintf(stderr, "icarus plain: the K/V cache in %s (with FP16's, the GPU would hold %lld of the %lld "
                          "blocks; --kv fp16 keeps it)\n", take->name, (long long) f16, (long long) nl);
 }
 
@@ -782,18 +782,18 @@ bool PlainModel::auto_gpu_layers(std::string& err) {
         if (opt_.kv_tcq != 0) {
             opt_.kv_tcq = 0;
             opt_.kv_int8 = fits(kv_row(false, 0, 0), nullptr) < nl;
-            std::fprintf(stderr, "xestrata plain: the K/V cache in %s for KV streaming\n", opt_.kv_int8 ? "int8" : "fp16");
+            std::fprintf(stderr, "icarus plain: the K/V cache in %s for KV streaming\n", opt_.kv_int8 ? "int8" : "fp16");
         }
         total = 0;
         fit = fits(kv_row(opt_.kv_int8, opt_.kv_q4, opt_.kv_tcq), &total);
         kv_stream_auto_ = true;
         if (first())
-            std::fprintf(stderr, "xestrata plain: the resident K/V does not fit beside the weights: KV streaming "
+            std::fprintf(stderr, "icarus plain: the resident K/V does not fit beside the weights: KV streaming "
                                  "(auto), the last 32768 cells a layer in VRAM\n");
     }
     if (fit == nl) return true;   // every block on the GPU (gpu_layers stays -1)
     opt_.gpu_layers = head + reserve > free_b ? 0 : fit;   // below the head and the reserve: the CPU alone
-    std::fprintf(stderr, "xestrata plain: %.2f GiB of VRAM free, the head and a reserve %.2f GiB, the blocks %.2f GiB: %s\n",
+    std::fprintf(stderr, "icarus plain: %.2f GiB of VRAM free, the head and a reserve %.2f GiB, the blocks %.2f GiB: %s\n",
                  static_cast<double>(free_b) / 1073741824.0, static_cast<double>(head + reserve) / 1073741824.0,
                  static_cast<double>(total) / 1073741824.0,
                  opt_.gpu_layers == 0 ? "the CPU alone" : ("the first " + std::to_string(fit) + " blocks on the GPU").c_str());
@@ -843,7 +843,7 @@ bool PlainModel::split_auto_points(std::string& err) {
     }
     if ((int) opt_.split_at.size() != n - 1) opt_.split_at.clear();
     for (int d = 0; d < n; ++d)
-        std::fprintf(stderr, "xestrata plain: --layer-split auto: %s, %.1f GiB for experts, %.1f GB/s from the host: %lld "
+        std::fprintf(stderr, "icarus plain: --layer-split auto: %s, %.1f GiB for experts, %.1f GB/s from the host: %lld "
                              "MoE layers\n", strata::gpu::device_name(split_devs_[(size_t) d]).c_str(),
                      room[(size_t) d] / 1073741824.0, link[(size_t) d] / 1e9, (long long) count[(size_t) d]);
     return split_auto_role(err);
@@ -881,7 +881,7 @@ bool PlainModel::split_auto_role(std::string& err) {
     if (!read_expert_profile(opt_.profile, M, E, prof, pslots, perr)) {
         std::string perr2;
         if (!read_expert_profile(opt_.profile, M + 1, E, prof, pslots, perr2)) {
-            std::fprintf(stderr, "xestrata plain: --layer-split auto: %s; the split by memory stands\n", perr.c_str());
+            std::fprintf(stderr, "icarus plain: --layer-split auto: %s; the split by memory stands\n", perr.c_str());
             return true;
         }
         prof.erase(std::remove_if(prof.begin(), prof.end(), [&](const auto& p) { return p.first >= M; }), prof.end());
@@ -937,11 +937,11 @@ bool PlainModel::split_auto_role(std::string& err) {
         const core::MissRate miss =
             core::split_miss_rate(facts, {opt_.pool_workers, opt_.pool_host_works, opt_.pool_tasks}, cpu_bw);
         if (miss.expert_ms > 0.0)
-            std::fprintf(stderr, "xestrata plain: --layer-split auto: the CPU pool computes an expert of this model in "
+            std::fprintf(stderr, "icarus plain: --layer-split auto: the CPU pool computes an expert of this model in "
                                  "%.3f ms (%.0f GB/s)%s\n", miss.expert_ms, miss.expert_rate / 1e6,
                          miss.rate < cpu_bw ? ": the misses are priced by it" : "");
         else
-            std::fprintf(stderr, "xestrata plain: --layer-split auto: the CPU pool's time an expert is not measured "
+            std::fprintf(stderr, "icarus plain: --layer-split auto: the CPU pool's time an expert is not measured "
                                  "(%s): the RAM's read rate prices the misses\n",
                          have_layout ? miss.why.c_str() : lerr.c_str());
         cpu_bw = miss.rate;
@@ -1001,7 +1001,7 @@ bool PlainModel::split_auto_role(std::string& err) {
     const double split_ms = split_r.startable ? split_r.ms : 1e30;
     const double alone_ms = alone_r.startable ? alone_r.ms : 1e30;
     const bool alone_holds_all = alone_r.startable && alone_r.held == (int64_t) prof.size();
-    std::fprintf(stderr, "xestrata plain: --layer-split auto: %s alone would take %.1f ms per window (its cache holds "
+    std::fprintf(stderr, "icarus plain: --layer-split auto: %s alone would take %.1f ms per window (its cache holds "
                          "%lld of %zu profiled pairs, ~%.1f%% of the routed mass%s)\n",
                  strata::gpu::device_name(split_devs_[0]).c_str(), alone_r.ms, (long long) alone_r.held, prof.size(),
                  100.0 * alone_r.held_mass, alone_holds_all ? ": every pair" : "");
@@ -1065,21 +1065,21 @@ bool PlainModel::split_auto_role(std::string& err) {
     ri.role = role;
     const core::SplitRoleChoice choice = core::choose_split_role(ri);
     if (helper_eligible)
-        std::fprintf(stderr, "xestrata plain: --layer-split auto: %s as a helper expert cache instead: %.1f ms per window "
+        std::fprintf(stderr, "icarus plain: --layer-split auto: %s as a helper expert cache instead: %.1f ms per window "
                              "(%lld more experts there, ~%.1f%% of the routed mass on the GPUs) against %.1f split -> %s\n",
                      strata::gpu::device_name(split_devs_[1]).c_str(), hc.ms, (long long) hc.held, 100.0 * hc.kept_mass,
                      split_ms, choice.helper_chosen ? "the helper" : "the split");
     if (choice.role == core::SplitRole::SkipIfFits) {
-        std::fprintf(stderr, "xestrata plain: layer split skipped (--split-skip-if-fits): %s holds every one of the %zu "
+        std::fprintf(stderr, "icarus plain: layer split skipped (--split-skip-if-fits): %s holds every one of the %zu "
                              "profiled pairs - one GPU\n", strata::gpu::device_name(split_devs_[0]).c_str(), prof.size());
         opt_.split_at.clear();
     } else if (choice.role == core::SplitRole::Helper) {
         opt_.expert_cache_remote[0] = (int) hc.held;
         opt_.split_at.clear();
-        std::fprintf(stderr, "xestrata plain: --layer-split auto: the second GPU a helper expert cache (%lld experts)\n",
+        std::fprintf(stderr, "icarus plain: --layer-split auto: the second GPU a helper expert cache (%lld experts)\n",
                      (long long) hc.held);
     } else if (choice.role == core::SplitRole::Alone) {
-        std::fprintf(stderr, "xestrata plain: --layer-split auto: %s alone (%.1f ms per window) - the second GPU's role is "
+        std::fprintf(stderr, "icarus plain: --layer-split auto: %s alone (%.1f ms per window) - the second GPU's role is "
                              "not predicted %.0f%% shorter (XESTRATA_SPLIT_GAIN_PCT, XESTRATA_SPLIT_ROLE)\n",
                      strata::gpu::device_name(split_devs_[0]).c_str(), alone_ms, 100.0 * gain);
         opt_.split_at.clear();
@@ -1435,7 +1435,7 @@ bool PlainModel::load_qwen(std::string& err) {
         }
         pl_ready_ = ok;
         if (!ok)
-            std::fprintf(stderr, "xestrata plain: --pipeline-windows 2: no VRAM for the guessed windows' copies on %s; the "
+            std::fprintf(stderr, "icarus plain: --pipeline-windows 2: no VRAM for the guessed windows' copies on %s; the "
                                  "decode stays serial\n", strata::gpu::device_name(dev_).c_str());
     }
     // the drafts' head over a token subset (Qwen3.8's draft head, mtp.cpp): on the RX 9060 XT the whole Q8_0 head of
@@ -1448,7 +1448,7 @@ bool PlainModel::load_qwen(std::string& err) {
         const size_t row = head_.type == kBF16 ? (size_t) head_.n_in * 2
                                                : k::cpu::native_row_bytes(gguf_type, head_.n_in);
         subset_ = std::make_unique<DraftSubset>();   // the shared part (core/draft_head), as Qwen3.8's drafter's
-        if (!subset_->load(opt_.draft_vocab, n_vocab_, head_.data, row, cs_, "xestrata plain", err)) return false;
+        if (!subset_->load(opt_.draft_vocab, n_vocab_, head_.data, row, cs_, "icarus plain", err)) return false;
         if (subset_->size() > 0) {
             dhead_ = const_cast<uint8_t*>(subset_->rows());
             dvocab_ = subset_->ids();
@@ -1473,7 +1473,7 @@ bool PlainModel::load_qwen(std::string& err) {
         const int64_t pages = (s.swa_window + run + qs.page_size - 1) / qs.page_size;
         if (pages < n_pages_) ring_pages_ = pages;
         if (ring_pages_ > 0 && first())
-            std::fprintf(stderr, "xestrata plain: the sliding-window layers' K/V in a ring of %lld cells (window %lld)\n",
+            std::fprintf(stderr, "icarus plain: the sliding-window layers' K/V in a ring of %lld cells (window %lld)\n",
                          (long long) ring_pages_ * qs.page_size, (long long) s.swa_window);
     }
     // --kv-resident: resolve auto/off/N, then plan the streamed layers' ring (the trailing cells in VRAM, the rest in
@@ -1493,7 +1493,7 @@ bool PlainModel::load_qwen(std::string& err) {
         }
     }
     if (kv_stream_slots_ > 0 && first())
-        std::fprintf(stderr, "xestrata plain: KV streaming: the last %lld cells a layer in VRAM, the rest in RAM "
+        std::fprintf(stderr, "icarus plain: KV streaming: the last %lld cells a layer in VRAM, the rest in RAM "
                              "(~%.2f GiB of host copy)\n", (long long) kv_resident_cells_,
                      (double) kv_host_bytes() / 1073741824.0);
     // --kv not given, a MoE model: the same auto pick as the dense one (auto_kv_format), the same order.  The K/V is
@@ -1580,10 +1580,10 @@ bool PlainModel::load_qwen(std::string& err) {
                         : !vmm_available() ? "no virtual memory it can use on this GPU"
                         : opt_.vram_segment_mib < 64 ? "--vram-segment-mib is below 64" : nullptr;
         const bool grow = asked && why == nullptr;
-        if (opt_.kv_grow > 0 && !grow) std::fprintf(stderr, "xestrata plain: --kv-grow is off: %s\n", why);
+        if (opt_.kv_grow > 0 && !grow) std::fprintf(stderr, "icarus plain: --kv-grow is off: %s\n", why);
         if (grow) opt_.vram_elastic = true;   // the tier in segments it can give up (vram)
         if (grow)
-            std::fprintf(stderr, "xestrata plain: the elastic K/V: a parked conversation's cells %s\n",
+            std::fprintf(stderr, "icarus plain: the elastic K/V: a parked conversation's cells %s\n",
                          strata::core::kv_grow_hold() ? "stay while it waits" : "go back after each request");
         // #5715: the room this stage's K/V cache has, read before any of it is allocated, so a start that does not fit
         // says the largest context that does (context_fit.hpp) instead of the number of cells it stopped at
@@ -2119,7 +2119,7 @@ bool PlainModel::open_experts(std::string& err) {
             if (detail::host_available_memory(hm) &&
                 !detail::resident_pin_fits(need, 0, beside, std::min(hm.available - std::min(hm.available, cma),
                                                                      hm.cgroup_limit), why)) {
-                std::fprintf(stderr, "xestrata plain: the experts need %.1f GiB of RAM and %.1f GiB beside them, %.1f GiB "
+                std::fprintf(stderr, "icarus plain: the experts need %.1f GiB of RAM and %.1f GiB beside them, %.1f GiB "
                                      "is available: read in place\n",
                              (double) need / 1073741824.0, (double) beside / 1073741824.0,
                              (double) std::min(hm.available, hm.cgroup_limit) / 1073741824.0);
@@ -2134,8 +2134,8 @@ bool PlainModel::open_experts(std::string& err) {
             strata::gpu::pin_reserve_release_soft();
             if (!arena_ok) return false;
             if (!arena->ram_warning().empty())
-                std::fprintf(stderr, "xestrata plain: WARNING: %s\n", arena->ram_warning().c_str());
-            std::fprintf(stderr, "xestrata plain: experts in RAM, %.2f GiB at %.2f GiB/s\n",
+                std::fprintf(stderr, "icarus plain: WARNING: %s\n", arena->ram_warning().c_str());
+            std::fprintf(stderr, "icarus plain: experts in RAM, %.2f GiB at %.2f GiB/s\n",
                          (double) lay.total / 1073741824.0, arena->load_gib_per_second());
             src_own_ = std::move(arena);
         } else {
@@ -2161,7 +2161,7 @@ bool PlainModel::open_experts(std::string& err) {
                         : opt_.vram_segment_mib < 64 ? "--vram-segment-mib is below 64"
                         : !strata::gpu::vmem_usable() ? "this GPU's runtime has no virtual memory it can use" : nullptr;
         if (why != nullptr) {
-            std::fprintf(stderr, "xestrata plain: --vram-elastic is off: %s\n", why);
+            std::fprintf(stderr, "icarus plain: --vram-elastic is off: %s\n", why);
             opt_.vram_elastic = false;
         }
     }
@@ -2171,7 +2171,7 @@ bool PlainModel::open_experts(std::string& err) {
     if (!opt_.vram_elastic && opt_.draft_windows_wide > n_snap_) {
         std::string e;
         if (!set_window_drafts(opt_.draft_windows_wide, e))
-            std::fprintf(stderr, "xestrata plain: %s: DFlash2's windows stay at %d rows\n", e.c_str(), n_snap_ + 1);
+            std::fprintf(stderr, "icarus plain: %s: DFlash2's windows stay at %d rows\n", e.c_str(), n_snap_ + 1);
     }
     // the VRAM tier: what the device has left, less the window's arena and a reserve, in slots of each layer's blob,
     // the same number for every layer of this stage
@@ -2202,12 +2202,12 @@ bool PlainModel::open_experts(std::string& err) {
             prompt_host_ = nullptr;
         }
         if (prompt_host_ == nullptr) {
-            std::fprintf(stderr, "xestrata plain: no pinned memory for the prompt path's chunks (%lld tokens asked): "
+            std::fprintf(stderr, "icarus plain: no pinned memory for the prompt path's chunks (%lld tokens asked): "
                                  "prompts are read through the decode windows\n", (long long) asked);
             opt_.prompt_chunk = 0;
         } else {
             if (opt_.prompt_chunk != asked)
-                std::fprintf(stderr, "xestrata plain: the prompt path's chunks are %lld tokens (the pinned memory for %lld "
+                std::fprintf(stderr, "icarus plain: the prompt path's chunks are %lld tokens (the pinned memory for %lld "
                                      "was not there)\n", (long long) opt_.prompt_chunk, (long long) asked);
             prompt_carve(opt_.prompt_chunk, pb_, nullptr, (uint8_t*) prompt_host_, db, hb);
         }
@@ -2281,7 +2281,7 @@ bool PlainModel::open_experts(std::string& err) {
                 slot_bytes.pop_back();
             }
             if (slot_bytes.size() < before)
-                std::fprintf(stderr, "xestrata plain: %lld MiB of VRAM free now, less than when the tier was planned: "
+                std::fprintf(stderr, "icarus plain: %lld MiB of VRAM free now, less than when the tier was planned: "
                                      "%zu slots instead of %zu\n", (long long) (now >> 20), slot_bytes.size(), before);
         }
     }
@@ -2404,7 +2404,7 @@ bool PlainModel::open_experts(std::string& err) {
     int64_t filled = 0;
     if (!fill_tier(want, filled, err)) return false;
     if (!opt_.profile.empty())
-        std::fprintf(stderr, "xestrata plain: the VRAM tier filled from %s: %lld experts\n", opt_.profile.c_str(),
+        std::fprintf(stderr, "icarus plain: the VRAM tier filled from %s: %lld experts\n", opt_.profile.c_str(),
                      (long long) filled);
     // the slots the prompt path lends for its longest chunk (prompt_borrow): their experts are kept in RAM too
     lend_from_ = -1;
@@ -2417,7 +2417,7 @@ bool PlainModel::open_experts(std::string& err) {
         while (off != nullptr && lend_from_ > lowest && off[n_slots_] - off[lend_from_] < db) --lend_from_;
     }
     if (!prompt_dev_.at.empty())
-        std::fprintf(stderr, "xestrata plain: the prompt's buffers beside the tier, chunks of up to %lld tokens\n",
+        std::fprintf(stderr, "icarus plain: the prompt's buffers beside the tier, chunks of up to %lld tokens\n",
                      (long long) prompt_dev_T_);
     // upstream 3220dbc0e0, a5104df5bf (as generate.cpp's): the processor's own graphics (its memory is the system RAM)
     // with every expert in its tier: the model file's cached pages are a second copy of the tier's bytes in the same
@@ -2433,7 +2433,7 @@ bool PlainModel::open_experts(std::string& err) {
             return sl < 0 || sl >= keep_from;   // not in the tier (read from the file), or lent
         });
         if (freed > 0)
-            std::fprintf(stderr, "xestrata plain: this GPU shares the system RAM and holds every expert: the model file's "
+            std::fprintf(stderr, "icarus plain: this GPU shares the system RAM and holds every expert: the model file's "
                                  "cached pages of %.2f GiB of experts are given back (%.1f ms; XESTRATA_UMA_DROP_PAGES=0 "
                                  "keeps them)\n", (double) freed / 1073741824.0,
                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -2489,11 +2489,11 @@ bool PlainModel::open_dense(std::string& err) {
             prompt_host_ = nullptr;
         }
         if (prompt_host_ == nullptr) {
-            std::fprintf(stderr, "xestrata plain: no memory for the prompt path's chunks (%lld tokens asked): prompts are "
+            std::fprintf(stderr, "icarus plain: no memory for the prompt path's chunks (%lld tokens asked): prompts are "
                                  "read through the decode windows\n", (long long) asked);
             opt_.prompt_chunk = 0;
         } else if (opt_.prompt_chunk != asked) {
-            std::fprintf(stderr, "xestrata plain: the prompt path's chunks are %lld tokens (the memory for %lld was not "
+            std::fprintf(stderr, "icarus plain: the prompt path's chunks are %lld tokens (the memory for %lld was not "
                                  "there)\n", (long long) opt_.prompt_chunk, (long long) asked);
         }
     }
@@ -2535,7 +2535,7 @@ void PlainModel::auto_prompt_chunk(uint64_t beside) {
     prompt_carve(c, pb_, nullptr, nullptr, db, hb);
     void* h = nullptr;
     if (!strata::gpu::alloc_host(&h, hb)) {
-        std::fprintf(stderr, "xestrata plain: prompt chunks of %lld tokens would fit the tier, but not their %llu MiB of "
+        std::fprintf(stderr, "icarus plain: prompt chunks of %lld tokens would fit the tier, but not their %llu MiB of "
                              "pinned memory: %lld\n", (long long) c, (unsigned long long) (hb >> 20),
                      (long long) opt_.prompt_chunk);
         return;
@@ -2544,7 +2544,7 @@ void PlainModel::auto_prompt_chunk(uint64_t beside) {
     prompt_host_ = h;
     opt_.prompt_chunk = c;
     prompt_carve(c, pb_, nullptr, (uint8_t*) prompt_host_, db, hb);
-    std::fprintf(stderr, "xestrata plain: prompt chunks of %lld tokens (the largest the tier lends, --prompt-chunk sets "
+    std::fprintf(stderr, "icarus plain: prompt chunks of %lld tokens (the largest the tier lends, --prompt-chunk sets "
                          "it)\n", (long long) c);
 }
 
@@ -2566,14 +2566,14 @@ void PlainModel::pinned_split() {
     const bool fixed = opt_.pcie_frac >= 0.0 && opt_.pcie_split;
     if (fixed) keep = "--pcie-frac is given";
     const bool measured = setup_pcie_split(disp_, n_moe_, split_, false, keep, fixed ? opt_.pcie_frac : 0.0,
-                                           "xestrata plain");   // overlap: after the hits
+                                           "icarus plain");   // overlap: after the hits
     if (fixed) {   // --pcie-frac: that share in every window, read where the GPU can read it
         disp_.pcie_split = nullptr;
         disp_.pcie_num = (int) std::lround(std::clamp(opt_.pcie_frac, 0.0, 1.0) * 256.0);
         pcie_probe_ = -1;
         std::string why;
         if (disp_.pcie_num > 0 && !src_->make_kernel_readable(why)) {
-            std::fprintf(stderr, "xestrata plain: the experts stay registered for copies (%s): the CPU takes every "
+            std::fprintf(stderr, "icarus plain: the experts stay registered for copies (%s): the CPU takes every "
                                  "missed expert\n", why.c_str());
             disp_.pcie_num = 0;
         }
@@ -2596,7 +2596,7 @@ void PlainModel::pinned_split() {
     for (int f = 1; f <= 16 && !any; ++f) any = pcie_split_m(split_, false, f, f) > 0;
     std::string why;
     if (any && !src_->pcie_layer(split_.layer) && !src_->make_kernel_readable(why)) {
-        std::fprintf(stderr, "xestrata plain: the experts stay registered for copies (%s): the CPU takes every "
+        std::fprintf(stderr, "icarus plain: the experts stay registered for copies (%s): the CPU takes every "
                              "missed expert\n", why.c_str());
         disp_.pcie_split = nullptr;
         disp_.pcie_num = 0;
@@ -2677,7 +2677,7 @@ bool PlainModel::open_helpers(std::string& err) {
             err.insert(0, "plain model: ");
             return false;
         }
-        std::fprintf(stderr, "xestrata plain: helper GPU %d holds %lld more experts (%.2f GiB), placed %s\n",
+        std::fprintf(stderr, "icarus plain: helper GPU %d holds %lld more experts (%.2f GiB), placed %s\n",
                      helper_dev_[(size_t) r], (long long) h->resident(), h->gib(),
                      opt_.expert_cache_remote_placement.c_str());
         for (PlainModel* st : chain())
@@ -2744,7 +2744,7 @@ bool PlainModel::open_net_experts(std::string& err) {
         file->set_elsewhere(elsewhere);
     }
     const auto& hm = net->client().held_memory();
-    if (net->online()) std::fprintf(stderr, "xestrata plain: network worker %s (%u threads) holds %lld of the experts this machine would "
+    if (net->online()) std::fprintf(stderr, "icarus plain: network worker %s (%u threads) holds %lld of the experts this machine would "
                  "read from its files (loaded in %.1f s; %.2f GiB in its RAM, %.2f GiB in its VRAM, %.2f GiB of RAM "
                  "and %.2f GiB of VRAM left free there), rows as %s\n", opt_.net_experts.c_str(),
                  net->client().info().threads, (long long) held,
@@ -2759,7 +2759,7 @@ bool PlainModel::open_net_experts(std::string& err) {
 void PlainModel::finish_experts() {
     if (dense_) {   // no experts: every stage's weights in its VRAM
         for (PlainModel* st : chain())
-            std::fprintf(stderr, "xestrata plain: a dense model, every weight in VRAM, %lld MiB free after it, prompt "
+            std::fprintf(stderr, "icarus plain: a dense model, every weight in VRAM, %lld MiB free after it, prompt "
                                  "chunks of %lld tokens\n", (long long) (st->free_b_ >> 20), (long long) st->opt_.prompt_chunk);
         return;
     }
@@ -2803,7 +2803,7 @@ void PlainModel::finish_experts() {
             const uint64_t extra = headroom - (8ull << 30), avail = mem ? mem->available : 0;
             const uint64_t base = net_->copy_headroom(outside, avail > extra ? avail - extra : 0, budget, 8ull << 30, why);
             headroom -= (8ull << 30) - base;
-            std::fprintf(stderr, "xestrata plain: the RAM copy beside the network worker: %s\n", why.c_str());
+            std::fprintf(stderr, "icarus plain: the RAM copy beside the network worker: %s\n", why.c_str());
         }
         headroom = detail::ram_headroom(headroom);   // the RAM the user asked to leave free (--ram-reserve-mib)
         // the order the RAM takes them in: the profile's, else each layer's experts in turn
@@ -2822,13 +2822,13 @@ void PlainModel::finish_experts() {
         const uint64_t budget = opt_.resident_gib > 0 ? (uint64_t) (opt_.resident_gib * 1073741824.0)
                                                       : FileExpertSource::kResidentWhatFits;
         if (!file->pin_complement(n_slots_, held, slots, why, pin, others, lend_from_, headroom, budget, &order)) {
-            std::fprintf(stderr, "xestrata plain: the experts outside the VRAM tier do not fit in RAM (%s): read in "
+            std::fprintf(stderr, "icarus plain: the experts outside the VRAM tier do not fit in RAM (%s): read in "
                                  "place\n", why.c_str());
         } else {
             if (opt_.adapt_every > 0 && opt_.adapt_swaps > 0 && !file->reserve_exchanges(opt_.adapt_swaps, why))
-                std::fprintf(stderr, "xestrata plain: no exchange buffers (%s): an expert the adaptive tier evicts is "
+                std::fprintf(stderr, "icarus plain: no exchange buffers (%s): an expert the adaptive tier evicts is "
                                      "read in place after\n", why.c_str());
-            std::fprintf(stderr, "xestrata plain: the experts outside the VRAM tier in RAM: %.2f GiB (%lld experts%s)\n",
+            std::fprintf(stderr, "icarus plain: the experts outside the VRAM tier in RAM: %.2f GiB (%lld experts%s)\n",
                          (double) file->resident_bytes() / 1073741824.0, (long long) file->resident_count(),
                          file->complement_pinned() ? ", pinned" : "");
             for (PlainModel* st : chain()) st->complement_ = file;
@@ -2851,7 +2851,7 @@ void PlainModel::finish_experts() {
             std::string ferr;
             const OnDevice on(st->dev_);
             const bool ok = st->fill_tier(want, filled, ferr);
-            std::fprintf(stderr, "xestrata plain: %s: %s's copies from RAM are pageable, its VRAM tier stays as it is "
+            std::fprintf(stderr, "icarus plain: %s: %s's copies from RAM are pageable, its VRAM tier stays as it is "
                                  "filled now (%lld experts%s)\n", why.c_str(), strata::gpu::device_name(st->dev_).c_str(),
                          (long long) filled, ok ? "" : ("; " + ferr).c_str());
         }
@@ -2863,7 +2863,7 @@ void PlainModel::finish_experts() {
     }
     for (PlainModel* st : chain()) {
         const OnDevice on(st->dev_);
-        std::fprintf(stderr, "xestrata plain: %lld MoE layers x %lld experts, %lld VRAM slots (%lld a layer, %.2f GiB), "
+        std::fprintf(stderr, "icarus plain: %lld MoE layers x %lld experts, %lld VRAM slots (%lld a layer, %.2f GiB), "
                              "%d CPU workers, %lld MiB free before the tier\n",
                      (long long) st->moe_local_.size(), (long long) E, (long long) st->n_slots_,
                      (long long) (st->moe_local_.empty() ? 0 : st->n_slots_ / (int64_t) st->moe_local_.size()),
@@ -3055,7 +3055,7 @@ bool PlainModel::resolve_kv_resident(std::string& err) {
     kv_resident_cells_ = 0;
     if (glm_ || opt_.cpu || cpu_tail_ != nullptr || opt_.encoder || opt_.batch_slots > 0) {
         if (opt_.kv_resident > 0 && first())
-            std::fprintf(stderr, "xestrata plain: --kv-resident is off: %s\n",
+            std::fprintf(stderr, "icarus plain: --kv-resident is off: %s\n",
                          glm_ ? "GLM-5.3-Flash's DSA caches stream with --kv-ram"
                               : opt_.encoder ? "an encoder reads no decode context"
                               : opt_.batch_slots > 0 ? "--batch" : "the CPU's forward");
@@ -3064,7 +3064,7 @@ bool PlainModel::resolve_kv_resident(std::string& err) {
     }
     if (opt_.kv_tcq != 0) {   // the trellis-coded pools have no host copy (kv_q8.hpp)
         if (opt_.kv_resident > 0 && first())
-            std::fprintf(stderr, "xestrata plain: --kv-resident is off: the trellis-coded K/V (tcq4/tcq5) has no host copy\n");
+            std::fprintf(stderr, "icarus plain: --kv-resident is off: the trellis-coded K/V (tcq4/tcq5) has no host copy\n");
         opt_.kv_resident = 0;
         return true;
     }
@@ -3096,7 +3096,7 @@ bool PlainModel::resolve_kv_resident(std::string& err) {
         const auto avail = strata::core::available_host_bytes();
         if (!avail || *avail < need) {
             if (first())
-                std::fprintf(stderr, "xestrata plain: KV streaming off: the experts and the KV host copy need %.1f GiB "
+                std::fprintf(stderr, "icarus plain: KV streaming off: the experts and the KV host copy need %.1f GiB "
                                      "of RAM, %.1f GiB is available\n", (double) need / 1073741824.0,
                              avail ? (double) *avail / 1073741824.0 : 0.0);
             opt_.kv_resident = 0;
@@ -3233,7 +3233,7 @@ bool PlainModel::kv_grow_to(int64_t cells, std::string& err) {
         if (!vram(reserve + (int64_t) (need >> 20) + 1, answer, err)) return false;
     }
     if (!kv_map(target, err)) return false;
-    std::fprintf(stderr, "xestrata plain: the K/V grown to %lld cells (%.2f GiB more); the expert tier %lld -> %lld slots, "
+    std::fprintf(stderr, "icarus plain: the K/V grown to %lld cells (%.2f GiB more); the expert tier %lld -> %lld slots, "
                          "in %.0f ms\n", (long long) kv_cells_, (double) need / 1073741824.0, (long long) slots0,
                  (long long) cache_.slots(),
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -3258,7 +3258,7 @@ bool PlainModel::kv_trim(int64_t cells, int64_t hold, std::string& err) {
     kv_cells_ = pages * qs.page_size;
     std::string answer;
     if (cache_.segmented() && !vram(-1, answer, err)) return false;   // the tier takes the VRAM back
-    std::fprintf(stderr, "xestrata plain: the K/V trimmed from %lld to %lld cells; the expert tier %lld -> %lld slots\n",
+    std::fprintf(stderr, "icarus plain: the K/V trimmed from %lld to %lld cells; the expert tier %lld -> %lld slots\n",
                  (long long) from, (long long) kv_cells_, (long long) slots0, (long long) cache_.slots());
     return true;
 }
@@ -3403,7 +3403,7 @@ bool PlainModel::vram(int64_t reserve_mib, std::string& answer, std::string& err
             if (!taken[(size_t) s]) free_[(size_t) slot_layer_[(size_t) s]].push_back((int32_t) s);
     }
     strata::gpu::mem_info(&free_b, &total_b);
-    std::fprintf(stderr, "xestrata plain: VRAM %lld MiB kept free: the expert tier %lld -> %lld of %lld slots (%.2f of "
+    std::fprintf(stderr, "icarus plain: VRAM %lld MiB kept free: the expert tier %lld -> %lld of %lld slots (%.2f of "
                          "%.2f GiB), %lld MiB free now, in %.0f ms%s\n", (long long) reserve_mib, (long long) before,
                  (long long) cache_.slots(), (long long) cache_.full_slots(),
                  (double) cache_.mapped_bytes() / 1073741824.0, (double) cache_.full_bytes() / 1073741824.0,
@@ -3541,7 +3541,7 @@ bool PlainModel::cpu_load(std::string& err) {
         return false;
     }
     n_vocab_ = cpu_->vocab();
-    std::fprintf(stderr, "xestrata plain: the forward on the CPU: %s\n", cpu_->describe().c_str());
+    std::fprintf(stderr, "icarus plain: the forward on the CPU: %s\n", cpu_->describe().c_str());
     return true;
 }
 
@@ -3980,7 +3980,7 @@ bool PlainModel::alloc_batch_slots(std::string& err) {
     }
     bslot_snaps_ = snaps;
     if (!strata::gpu::stream_sync(cs_)) { err = std::string("plain model: ") + strata::gpu::last_error(); return false; }
-    std::fprintf(stderr, "xestrata plain: %d of %d batch slots (%zu MiB each%s)\n", (int) bslots_.size(),
+    std::fprintf(stderr, "icarus plain: %d of %d batch slots (%zu MiB each%s)\n", (int) bslots_.size(),
                  opt_.batch_slots, one >> 20,
                  (int) bslots_.size() < opt_.batch_slots
                      ? opt_.batch_slots > opt_.max_t ? ", a window holds --max-t rows" : ", half the VRAM free at most"
@@ -4819,7 +4819,7 @@ void PlainModel::setup_int2() {
     if (file_row == 0 || !h->build(type, n, head_.n_in, [&](int64_t i) {
             return src + (size_t) (dhead_ != nullptr ? dvocab_[(size_t) i] : i) * file_row;
         }, row, e)) {
-        std::fprintf(stderr, "xestrata plain: the drafts' head stays as it is (%s)\n", e.c_str());
+        std::fprintf(stderr, "icarus plain: the drafts' head stays as it is (%s)\n", e.c_str());
         return;
     }
     const void* rows = dhead_ != nullptr ? dhead_ : head_.data;
@@ -4835,7 +4835,7 @@ void PlainModel::setup_int2() {
     const bool on = s != nullptr && strata::gpu::memset(hn_, 0, (size_t) n_in * 4) &&
                     h->choose(hn_, static_cast<const uint8_t*>(rows), exact,
                               [&](float* out, void* st) { exact(static_cast<const uint8_t*>(rows), (int) n, out, st); },
-                              logits_, s, "xestrata plain");
+                              logits_, s, "icarus plain");
     if (s != nullptr) strata::gpu::stream_destroy(s);
     if (on) int2_ = std::move(h);
 }
@@ -5125,7 +5125,7 @@ bool PlainModel::stage_forward(const int32_t* tokens, int T, int64_t pos, const 
     }
     res_count();
     const double win_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    if (timing) step_form_.timed(win_ms, "xestrata plain", "the decode windows");
+    if (timing) step_form_.timed(win_ms, "icarus plain", "the decode windows");
     pcie_probe_after(win_ms, T);
     if (disp_.failed) {
         err = std::string("plain model: the CPU experts: ") + (disp_.fail ? disp_.fail : "failed");
@@ -5457,11 +5457,11 @@ bool PlainModel::after_rows(int rows, int64_t pos0, std::string& err) {
         // a token, and scaling the decay to the period gave 36.3-37.9
         const double share = win > 0.0 ? pool / win : 0.0;
         if (spec_.arch == ModelArch::Qwen3Moe)
-            std::fprintf(stderr, "xestrata plain: adaptive tier every %lld tokens: the CPU pool took %.0f%% of the verify "
+            std::fprintf(stderr, "icarus plain: adaptive tier every %lld tokens: the CPU pool took %.0f%% of the verify "
                                  "windows, and this model keeps the period (--adapt-every sets it)\n",
                          (long long) adapt_period_, 100.0 * share);
         else
-            set_adapt_period(auto_adapt_period(share, adapt_period_, from_files, "xestrata plain"));
+            set_adapt_period(auto_adapt_period(share, adapt_period_, from_files, "icarus plain"));
     }
     // a round at fixed positions of the text (window-invariant swaps, #152), a layer split's stages in turn
     // (adapt_phase_), so that one's copies land before the next's
@@ -5539,7 +5539,7 @@ void PlainModel::pcie_probe_after(double ms, int T) {
     const double b = pcie_probe_ms_[0] / (double) std::max<int64_t>(pcie_probe_tok_[0], 1);
     disp_.pcie_num = a <= b ? 256 : 0;
     pcie_probe_ = -1;
-    std::fprintf(stderr, "xestrata plain: the decode's PCIe share: %.2f ms a token with it, %.2f without: %s\n", a, b,
+    std::fprintf(stderr, "icarus plain: the decode's PCIe share: %.2f ms a token with it, %.2f without: %s\n", a, b,
                  a <= b ? "on" : "off");
 }
 

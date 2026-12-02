@@ -1433,7 +1433,7 @@ int serve(si::ImagePipeline& p) {
         try {
             p.generate(r);
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "xestrata-image: no warm-up (%s)\n", e.what());
+            std::fprintf(stderr, "icarus-image: no warm-up (%s)\n", e.what());
         }
         p.release(true);   // idle, the engine holds next to nothing on the GPU: the first request opens the parts
     }
@@ -1647,7 +1647,7 @@ int serve(si::ImagePipeline& p) {
                 const uint64_t ups0 = m.held();
                 strata::gpu::device_peak_reset();
                 const auto told_peak = [&](const char* how) {
-                    std::fprintf(stderr, "xestrata-image: video upscale %s: room %llu MiB (budget %llu, the image "
+                    std::fprintf(stderr, "icarus-image: video upscale %s: room %llu MiB (budget %llu, the image "
                                  "model's %llu, free %llu, the upscaler's %llu at the start), the process held %llu "
                                  "MiB then and %llu at most\n", how, (unsigned long long) (avail >> 20),
                                  (unsigned long long) (p.budget() >> 20), (unsigned long long) (p.held() >> 20),
@@ -2050,7 +2050,7 @@ int serve(si::ImagePipeline& p) {
                 try {
                     p.release(false);
                 } catch (const std::exception& e2) {
-                    std::fprintf(stderr, "xestrata-image: release after a failed request: %s\n", e2.what());
+                    std::fprintf(stderr, "icarus-image: release after a failed request: %s\n", e2.what());
                 }
             }
             std::string m = e.what();
@@ -2060,7 +2060,7 @@ int serve(si::ImagePipeline& p) {
             // a video's upscale too: refused past its plan (another program took the VRAM meanwhile), it starts again
             // once with every weight let go, its file written anew
             if ((auxiliary || op == "UPSV") && refused && !retried_aux) {
-                std::fprintf(stderr, "xestrata-image: %s allocation refused, releasing resident weights: %s\n",
+                std::fprintf(stderr, "icarus-image: %s allocation refused, releasing resident weights: %s\n",
                              op == "UPSV" ? "a video's" : "auxiliary", m.c_str());
                 p.release(true);
                 detectors.release(true);
@@ -2362,7 +2362,7 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
         }
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata-image: %s\n", e.what());
+        std::fprintf(stderr, "icarus-image: %s\n", e.what());
         return 1;
     }
     return 0;

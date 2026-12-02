@@ -49,7 +49,7 @@ def main() -> int:
     messages: list = []
     pending: list = []
     think = "none" if a.no_think else a.think
-    print(f"XeStrata chat ({url}).  /image <path> = attach a picture, /think none|low|medium|high (now: {think}), "
+    print(f"Icarus chat ({url}).  /image <path> = attach a picture, /think none|low|medium|high (now: {think}), "
           f"/reset = new conversation, /quit = leave.")
     while True:
         try:

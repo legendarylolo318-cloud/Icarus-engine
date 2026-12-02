@@ -14,8 +14,8 @@ of a cell that moved).
 An image model's cell: one image from its fixed prompt, IMAGE_SIZE, IMAGE_STEPS and IMAGE_SEED; the md5 is of the PNG.
 
 XE: the text engine (its binary, or `env K=V ...` around it, as in the merge's scripts).  XE_ROOT: the tree the image
-models' code runs from (default this tree).  XE_IMAGE_EXE and XE_LIB_DIRS: xestrata-image and its runtime's folders
-(a build folder; default <XE_ROOT>/engine/xestrata-image with its BUILD.json).  XE_IMAGE_PCI: the GPU's PCI address
+models' code runs from (default this tree).  XE_IMAGE_EXE and XE_LIB_DIRS: icarus-image and its runtime's folders
+(a build folder; default <XE_ROOT>/engine/icarus-image with its BUILD.json).  XE_IMAGE_PCI: the GPU's PCI address
 (XESTRATA_GPU_PCI, as setup writes it).  PY: the Python that runs the tree's image code (default this one).  QUANT:
 the image denoiser's quant (default Q8_0).  XE_PROFILE: the shipped expert profile, as the merge's runs pass it.
 EXTRA: options both engines take besides.  MODELS (default "q38 ornith q36 q35 llmjp"), TIERS (default "1k 32k"),
@@ -168,7 +168,7 @@ def llm_cells(rows: list[dict], meta: dict) -> None:
 def image_cells(rows: list[dict], meta: dict) -> None:
     root = Path(os.environ.get("XE_ROOT") or TREE)
     exe = Path(os.environ.get("XE_IMAGE_EXE") or
-               root / "engine" / ("xestrata-image.exe" if os.name == "nt" else "xestrata-image"))
+               root / "engine" / ("icarus-image.exe" if os.name == "nt" else "icarus-image"))
     if os.environ.get("XE_IMAGE_EXE"):
         lib_dirs = [d for d in os.environ.get("XE_LIB_DIRS", "").split(os.pathsep) if d]
     else:
@@ -191,7 +191,7 @@ def image_cells(rows: list[dict], meta: dict) -> None:
     for folder in ("images", "logs"):
         (out / folder).mkdir(parents=True, exist_ok=True)
     for fam in image_models:
-        cfg = B.image_config(engine, "xestrata-image", meta["image"]["quant"], str(exe), str(data / "models"),
+        cfg = B.image_config(engine, "icarus-image", meta["image"]["quant"], str(exe), str(data / "models"),
                              model=fam)
         if "error" in cfg:
             sys.exit(f"{fam}: its image config: {cfg['error']}")

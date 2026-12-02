@@ -55,9 +55,9 @@ private:
     std::unique_ptr<Impl> i_;
 };
 
-/// `xestrata-engine --net-pair HOST:PORT`: asks for the code on the terminal (or reads it from standard input) and pairs.
+/// `icarus-engine --net-pair HOST:PORT`: asks for the code on the terminal (or reads it from standard input) and pairs.
 int net_pair_main(const std::string& address);
-/// `xestrata-engine --net-check HOST:PORT`, for setup: 0 a paired worker answers, 3 something answers that is not paired
+/// `icarus-engine --net-check HOST:PORT`, for setup: 0 a paired worker answers, 3 something answers that is not paired
 /// with this machine (or does not encrypt), 4 nothing answers, 1 this machine's own keys cannot be read.
 int net_check_main(const std::string& address);
 

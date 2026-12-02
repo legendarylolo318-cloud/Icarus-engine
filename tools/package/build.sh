@@ -19,7 +19,7 @@
 # the packages and BUILDINFO (the commit, the image, the packages the build had).  Rootless, the container's root is
 # this user, so what it writes to the mounted folders is this user's.
 #
-# gui builds the xestrata-gui package (the launcher's window for Linux, tools/package/gui.sh): one for every variant,
+# gui builds the icarus-gui package (the launcher's window for Linux, tools/package/gui.sh): one for every variant,
 # its NuGet packages kept in build/pkg-cache/<distro>/nuget.
 #
 # windows builds the Windows 7z in the same way, in Ubuntu 26.04's image (tools/package/windows.sh): all of it

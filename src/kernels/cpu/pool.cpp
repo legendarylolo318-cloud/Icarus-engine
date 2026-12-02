@@ -128,19 +128,19 @@ uint64_t umwait_cycles() {
         const long long asked = aut ? 0 : std::strtoll(e, nullptr, 10);
         if (!aut && asked <= 0) return (uint64_t) 0;   // "0": the spin
         if (!cpu_waitpkg()) {
-            if (!aut) std::fprintf(stderr, "xestrata: XESTRATA_POOL_UMWAIT: this CPU has no WAITPKG, the workers spin\n");
+            if (!aut) std::fprintf(stderr, "icarus: XESTRATA_POOL_UMWAIT: this CPU has no WAITPKG, the workers spin\n");
             return (uint64_t) 0;
         }
         const uint64_t cycles = asked > 1 ? (uint64_t) asked : kUmwaitCycles;
         if (!aut) {
-            std::fprintf(stderr, "xestrata: XESTRATA_POOL_UMWAIT: parked workers wait with UMWAIT (%lld cycles)\n", asked);
+            std::fprintf(stderr, "icarus: XESTRATA_POOL_UMWAIT: parked workers wait with UMWAIT (%lld cycles)\n", asked);
             return cycles;
         }
         // auto: the two ways in turn; UMWAIT is taken unless it adds more than 2% to a wake (the power it saves is
         // a laptop's, where a spinning core takes the GPU's budget; a core that wakes slowly keeps the spin)
         const double spin = umwait_wake_us(cycles, false), wait = umwait_wake_us(cycles, true);
         const bool on = wait <= spin * 1.02;
-        std::fprintf(stderr, "xestrata: the CPU pool's park: a publish wakes a spinning worker in %.2f us, a UMWAIT one in "
+        std::fprintf(stderr, "icarus: the CPU pool's park: a publish wakes a spinning worker in %.2f us, a UMWAIT one in "
                              "%.2f us: the %s (XESTRATA_POOL_UMWAIT=0/1 picks one)\n",
                      spin, wait, on ? "UMWAIT" : "spin");
         return on ? cycles : (uint64_t) 0;
@@ -310,7 +310,7 @@ void pin_this_thread(int core) {
     target.Group = (WORD) (core / 64);
     target.Mask = KAFFINITY(1) << (core & 63);
     if (!SetThreadGroupAffinity(GetCurrentThread(), &target, nullptr))
-        std::fprintf(stderr, "xestrata cpu pool: affinity for processor %d failed: %lu; previous affinity kept\n", core,
+        std::fprintf(stderr, "icarus cpu pool: affinity for processor %d failed: %lu; previous affinity kept\n", core,
                      (unsigned long) GetLastError());
 #else
     cpu_set_t set;
@@ -332,7 +332,7 @@ ThreadAffinity pin_current_thread(int core) {
     previous.cpu_sets.resize(count);
     if ((count != 0 && !GetThreadSelectedCpuSets(GetCurrentThread(), previous.cpu_sets.data(), count, &count)) ||
         !cpu_set_for_core(core, target) || !SetThreadSelectedCpuSets(GetCurrentThread(), &target, 1)) {
-        std::fprintf(stderr, "xestrata cpu pool: host CPU Set selection for processor %d failed: %lu; previous placement "
+        std::fprintf(stderr, "icarus cpu pool: host CPU Set selection for processor %d failed: %lu; previous placement "
                              "kept\n", core, (unsigned long) GetLastError());
         return {};
     }
@@ -355,7 +355,7 @@ void restore_thread_affinity(const ThreadAffinity& previous) {
     // an empty selection puts the thread back on the process defaults
     if (!SetThreadSelectedCpuSets(GetCurrentThread(), previous.cpu_sets.empty() ? nullptr : previous.cpu_sets.data(),
                                   (ULONG) previous.cpu_sets.size()))
-        std::fprintf(stderr, "xestrata cpu pool: host CPU Set restoration failed: %lu\n", (unsigned long) GetLastError());
+        std::fprintf(stderr, "icarus cpu pool: host CPU Set restoration failed: %lu\n", (unsigned long) GetLastError());
 #else
     cpu_set_t set;
     CPU_ZERO(&set);
@@ -447,10 +447,10 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, int first_core,
         static std::atomic<bool> told{false};   // (a second pool, --batch-cpu-split's, checks the same list again)
         const bool say = !told.exchange(true);
         if (say)
-            for (const std::string& w : chk.warnings) std::fprintf(stderr, "xestrata cpu pool: --pool-cores: %s\n", w.c_str());
+            for (const std::string& w : chk.warnings) std::fprintf(stderr, "icarus cpu pool: --pool-cores: %s\n", w.c_str());
         if (chk.cpus.empty()) {
             if (say)
-                std::fprintf(stderr, "xestrata cpu pool: --pool-cores: no usable logical processor in the list; the pool "
+                std::fprintf(stderr, "icarus cpu pool: --pool-cores: no usable logical processor in the list; the pool "
                                      "uses its default placement\n");
         } else {
             cores = chk.cpus;
@@ -596,7 +596,7 @@ int ExpertPool::claim(uint32_t epoch) {
 
 uint32_t ExpertPool::begin_batch(int n) {
     if (n < 0 || n > 0xffff) {
-        std::fprintf(stderr, "xestrata: expert pool batch of %d jobs is out of range\n", n);
+        std::fprintf(stderr, "icarus: expert pool batch of %d jobs is out of range\n", n);
         std::abort();
     }
     // Every job of the previous batch has completed (`wait_done`), and a claim of it can no longer succeed, so
@@ -619,7 +619,7 @@ void ExpertPool::wait_parked(const char* what) {
         const auto now = std::chrono::steady_clock::now();
         if (spins == 1024u) t0 = now;
         else if (now - t0 > kStall) {
-            std::fprintf(stderr, "xestrata: the CPU expert pool stalled %s (%u of %d workers parked) - stopping the engine "
+            std::fprintf(stderr, "icarus: the CPU expert pool stalled %s (%u of %d workers parked) - stopping the engine "
                                  "so the server can start it again (issue #29)\n",
                          what, parked_.load(), n_);
             strata::core::release_gpu_waits(stderr);   // #267: the GPU may be spinning on this layer's flag
@@ -642,7 +642,7 @@ void ExpertPool::wait_done(int n) {
         const auto now = std::chrono::steady_clock::now();
         if (spins == 1024u || d != seen) { t0 = now; seen = d; }     // progress restarts the clock
         else if (now - t0 > kStall) {
-            std::fprintf(stderr, "xestrata: the CPU expert pool stalled: %u of %d jobs done, %u of %d workers parked - "
+            std::fprintf(stderr, "icarus: the CPU expert pool stalled: %u of %d jobs done, %u of %d workers parked - "
                                  "stopping the engine so the server can start it again (issue #29)\n",
                          d, n, parked_.load(), n_);
             strata::core::release_gpu_waits(stderr);   // #267

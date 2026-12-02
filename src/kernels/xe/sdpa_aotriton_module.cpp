@@ -115,7 +115,7 @@ bool aotriton(sycl::queue& q, const uint16_t* q16, const uint16_t* k16, const ui
     const hipStream_t hs = sycl::get_native<sycl::backend::ext_oneapi_hip>(q);
     const hipError_t e = ao::v3::flash::attn_fwd(p, ao::v3::flash::attn_fwd_params::kVersion, ao::Stream(hs));
     if (e != hipSuccess) {
-        std::fprintf(stderr, "xestrata-image: aotriton's attention is not taken on this GPU (HIP error %d): the engine's "
+        std::fprintf(stderr, "icarus-image: aotriton's attention is not taken on this GPU (HIP error %d): the engine's "
                              "own kernel\n", (int) e);
         d.failed = true;
         return false;
@@ -204,7 +204,7 @@ bool aotriton_train(sycl::queue& q, bool bwd, const uint16_t* q16, const uint16_
         e = ao::v3::flash::attn_bwd(p, ao::v3::flash::attn_bwd_params::kVersion, ao::Stream(hs));
     }
     if (e != hipSuccess) {
-        std::fprintf(stderr, "xestrata-image: aotriton's training attention is not taken on this GPU (HIP error %d)\n",
+        std::fprintf(stderr, "icarus-image: aotriton's training attention is not taken on this GPU (HIP error %d)\n",
                      (int) e);
         return false;
     }

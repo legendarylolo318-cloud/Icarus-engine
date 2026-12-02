@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// xestrata-net-bench: the network expert link between two machines, with synthetic experts (no model).
+// icarus-net-bench: the network expert link between two machines, with synthetic experts (no model).
 //
-//   xestrata-net-bench server   [--port 5555] [--bind ADDR] [geometry] [--workers N]
-//   xestrata-net-bench client HOST [--port 5555] [geometry] [--windows 200] [--tokens 1] [--k 4] [--tail 48] [--fp16]
-//   xestrata-net-bench loopback [same as client]            both ends in one process on 127.0.0.1
-//   xestrata-net-bench compare HOST:PORT HOST:PORT --n-embd N --layers L --experts E [--windows 20] [--tokens 4] [--k 8]
+//   icarus-net-bench server   [--port 5555] [--bind ADDR] [geometry] [--workers N]
+//   icarus-net-bench client HOST [--port 5555] [geometry] [--windows 200] [--tokens 1] [--k 4] [--tail 48] [--fp16]
+//   icarus-net-bench loopback [same as client]            both ends in one process on 127.0.0.1
+//   icarus-net-bench compare HOST:PORT HOST:PORT --n-embd N --layers L --experts E [--windows 20] [--tokens 4] [--k 8]
 //                                                             the same requests to two workers serving one model (a CPU
 //                                                             worker and one with --gpu-experts): their rows side by side
 //
@@ -88,11 +88,11 @@ bool parse(int argc, char** argv, Options& o) {
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: xestrata-net-bench server [--port P] [--bind ADDR] [geometry] [--workers N]\n"
-                 "       xestrata-net-bench client HOST [--port P] [geometry] [--windows W] [--tokens T] [--k K] "
+                 "usage: icarus-net-bench server [--port P] [--bind ADDR] [geometry] [--workers N]\n"
+                 "       icarus-net-bench client HOST [--port P] [geometry] [--windows W] [--tokens T] [--k K] "
                  "[--tail N] [--fp16]\n"
-                 "       xestrata-net-bench loopback [same as client]\n"
-                 "       xestrata-net-bench compare HOST:PORT HOST:PORT --n-embd N --layers L --experts E [--windows W] "
+                 "       icarus-net-bench loopback [same as client]\n"
+                 "       icarus-net-bench compare HOST:PORT HOST:PORT --n-embd N --layers L --experts E [--windows W] "
                  "[--tokens T] [--k K]\n"
                  "geometry: --layers 48 --experts 512 --held 256 --blobs 64 --gu-type 2 --down-type 2\n");
 }

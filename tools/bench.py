@@ -125,7 +125,7 @@ def engine_lines(text: str) -> list[str]:
             if "session is up" in line:
                 out.append(line)
             break
-        if line.startswith(("xestrata", "strata", "INFO ")) or line.startswith(" " * 8):   # upstream's engine too
+        if line.startswith(("icarus", "xestrata", "strata", "INFO ")) or line.startswith(" " * 8):   # upstream's engine too
             out.append(line.rstrip())
     return out
 
@@ -138,7 +138,7 @@ def busy_engines() -> list[str]:
         if pid == os.getpid() or not words:
             continue
         exe = os.path.basename(words[0])
-        engine = exe.startswith(("xestrata", "strata"))   # XeStrata's or upstream's
+        engine = exe.startswith(("icarus", "xestrata", "strata"))   # XeStrata's or upstream's
         if (engine and "--serve" in words) or \
                 any(w.replace("\\", "/").endswith("serve/server.py") for w in words):
             found.append(f"{pid} {' '.join(words[:3])}")
@@ -318,7 +318,7 @@ def model_files(args: list[str]) -> list[str]:
 
 
 def hw_bench(exe: str, env: dict, cwd: str | None, args: list[str], log: Path) -> dict:
-    """The engine's measurement of this machine (xestrata-engine --hw-bench): the RAM's read bandwidth with the expert
+    """The engine's measurement of this machine (icarus-engine --hw-bench): the RAM's read bandwidth with the expert
     pool's threads and with one, the copies over PCIe each way, the SSD under the model.  `HW key value` lines."""
     cmd = [exe, "--hw-bench", *model_files(args)]
     try:
@@ -344,7 +344,7 @@ KERNEL_VARIANTS: tuple[tuple[str, dict[str, str]], ...] = (
 
 
 def kernel_bench(exe: str, env: dict, cwd: str | None, pack: str | None, log: Path) -> list[dict]:
-    """The prompt path's products on synthetic data of the model's shapes (xestrata-engine --kernel-bench, `KB <kernel>
+    """The prompt path's products on synthetic data of the model's shapes (icarus-engine --kernel-bench, `KB <kernel>
     <path> <shape> <us>` lines), once on each of KERNEL_VARIANTS; "default" is the path the engine takes on this
     device."""
     rows: list[dict] = []
@@ -443,7 +443,7 @@ def judge(gen: dict, hw: dict, telemetry: dict) -> list[str]:
 # ------------------------------------------------------------------------------------------------ the tables
 def mark(xe, up, kind: str) -> str:
     """The difference column of the release notes: the prompt as a ratio, the output as a percentage, the time to
-    the first token as a percentage the other way (shorter is better); ✅ where XeStrata is better."""
+    the first token as a percentage the other way (shorter is better); ✅ where Icarus is better."""
     if not xe or not up:
         return "-"
     if kind == "ratio":
@@ -479,8 +479,8 @@ def summary_md(rec: dict) -> str:
                      for g in m["gpus"])
     comp = m["xestrata"].get("compiler") or {}
     out = ["<!-- 中身を確認してから貼ってください。パスとホスト名は伏せてあります。 -->", "",
-           f"## xestrata --bench ({rec['date']})", "",
-           f"- XeStrata: {m['xestrata'].get('version')} (" + ", ".join(x for x in (
+           f"## icarus --bench ({rec['date']})", "",
+           f"- Icarus: {m['xestrata'].get('version')} (" + ", ".join(x for x in (
                m["xestrata"].get("license"),
                f"{comp.get('id') or ''} {str(comp.get('version') or '').split(' build based')[0]}".strip()) if x)
            + ")",
@@ -579,7 +579,7 @@ def xe_engine(cfg: dict) -> C.Engine:
         version = json.loads((Path(cfg["exe"]).parent / "BUILD.json").read_text()).get("version")
     except (OSError, ValueError):
         version = None
-    return C.Engine(f"XeStrata {version or ''}".strip(), "xe", [cfg["exe"]],
+    return C.Engine(f"Icarus {version or ''}".strip(), "xe", [cfg["exe"]],
                     arg_of(cfg["args"], "--expert-profile") or str(ROOT / "data" / "expert-profile.bin"),
                     env=child_env(cfg), cwd=cfg.get("cwd"), root=ROOT, py=sys.executable)
 
@@ -610,7 +610,7 @@ def run(cfg_path: Path, data: Path, gpus: list[dict], verbose: bool = False, ori
             cfg["split_pci"] = cards[1:]
     busy = busy_engines()
     if busy:
-        raise BenchError("an XeStrata engine or server is running and would share the GPU with the measurements; stop "
+        raise BenchError("an Icarus engine or server is running and would share the GPU with the measurements; stop "
                          "it first (" + "; ".join(busy[:3]) + ")")
     out = data / "records" / f"bench-{time.strftime('%Y%m%d-%H%M%S')}"
     extra_dir = out / "verbose"

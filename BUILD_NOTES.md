@@ -1,4 +1,4 @@
-# XeStrata build notes (desktop: RX 9070 XT, gfx1201)
+# Icarus build notes (desktop: RX 9070 XT, gfx1201)
 
 Built 2026-11-30, commit as cloned from `MistVVK/XeStrata` (`xe0.2.20-1`, upstream Strata 0.2.20). No model weights downloaded,
 no inference run, no upstream source modified.
@@ -11,7 +11,7 @@ through oneMath's rocBLAS backend + hipBLASLt. Free and contrib-llvm are identic
 build step (the same binary also drives it via Level Zero if `intel-compute-runtime` is installed; it is not).
 
 ROCm on this box is 10.2 (Arch): `rocm-hip-sdk 10.2`, `rocblas 10.2`, `hipblaslt 10.2`, `rocm-llvm 10.2`, `hip-runtime-amd 10.1`.
-**gfx1201 is supported**: `rocminfo` lists it and rocBLAS/hipBLASLt ship gfx1201 code. `xestrata-device` reports
+**gfx1201 is supported**: `rocminfo` lists it and rocBLAS/hipBLASLt ship gfx1201 code. `icarus-device` reports
 `AMD Radeon RX 9070 XT (HIP 71600.0), 32 CUs, 15.9 GiB VRAM`.
 
 ## Dependencies
@@ -23,7 +23,7 @@ ROCm on this box is 10.2 (Arch): `rocm-hip-sdk 10.2`, `rocblas 10.2`, `hipblaslt
 - yay/AUR: none. pip/venv: none (no `chat.py` use needed for a build-only task).
 - From source: intel/llvm v7.2.1 (`tools/intel_llvm_build.py --yes --keep-build`, into `.tools/intel-llvm/install`; downloads
   ~1 GB and compiles ~4,750 objects; includes ROCm device libs built on its own LLVM, `install/amdgcn/bitcode`).
-  oneMath (XeStrata fork, tag `xestrata-13`) and other deps are fetched by CMake itself.
+  oneMath (Icarus fork, tag `xestrata-13`) and other deps are fetched by CMake itself.
 - llama.cpp pinned `3cf03257f219afbe7334045ff7c6a06ac68c627d`: fetched with setup.py's own `get_llama_cpp()` (zip + tree SHA-256
   check) into `third_party/main/llama.cpp`.
 
@@ -48,7 +48,7 @@ on 30 GiB instead of `-j$(nproc)` (24). Deliberate deviation. The full build too
 
 ## Results
 
-- Engine: `build/free/xestrata-engine` (`--help` prints, exit 0, no model); also `xestrata-device`, `xestrata-load`, `xestrata-plan`, `xestrata-vision`.
+- Engine: `build/free/icarus-engine` (`--help` prints, exit 0, no model); also `icarus-device`, `xestrata-load`, `xestrata-plan`, `icarus-vision`.
   The `/health` HTTP server is the Python `serve/`, launched by `./setup.sh`; not exercised.
 - `ctest -j8 -LE slow`: **188/188 passed** in 41 s (GPU tests ran on the 9070 XT). 9 skipped: `platform_memory_test` and
   `io_priority_test` (memlock `ulimit -l` is 8 MiB; raise it, see below), `remote_experts_test`, `expert_multi_test` (AVX-512,
@@ -60,7 +60,7 @@ on 30 GiB instead of `-j$(nproc)` (24). Deliberate deviation. The full build too
 
 1. First `cmake` configure: `third_party/main/llama.cpp/ggml` missing. setup.py normally fetches it; ran its fetch function. Fixed.
 2. The machine rebooted/shut down mid-session (`claude-idle-off` watchdog: 45 min without input or Claude file activity powers off).
-   The intel/llvm install had already finished, so only the XeStrata build was affected. Mitigation used for the run:
+   The intel/llvm install had already finished, so only the Icarus build was affected. Mitigation used for the run:
    `touch /run/user/1000/stay-on` plus `systemd-inhibit`; both removed afterwards. Make sure to use `stay-on` for long builds.
 3. No build errors otherwise (7 compiler warning lines, not investigated).
 

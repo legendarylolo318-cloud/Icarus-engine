@@ -101,7 +101,7 @@ if [ "$rocm" != fedora ] && [ -n "$gfx" ]; then
   echo "/opt/rocm/core-$rocm/lib" > /etc/ld.so.conf.d/xestrata-rocm.conf
   ldconfig
 fi
-# NVIDIA's from pip, where xestrata --setup would name them for the data folder: into the image, whose linker finds
+# NVIDIA's from pip, where icarus --setup would name them for the data folder: into the image, whose linker finds
 # them (setup then names nothing); without its dependencies, which are among them or the host's driver
 pip=$(python3 -c 'import json, sys
 print(" ".join((json.load(open(sys.argv[1])).get("runtime") or {}).get("nvidia_pip") or []))' \

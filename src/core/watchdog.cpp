@@ -320,7 +320,7 @@ void stall_report(std::FILE* f, uint64_t layers_during) {
     if (want_stacks) stall_stacks::collect();   // first: the stacks as they were when the stall was noticed
 #endif
     Progress& p = progress();
-    std::fprintf(f, "xestrata serve: stall report (engine %s): stage \"%s\" for %lld s; %llu layers served since the "
+    std::fprintf(f, "icarus serve: stall report (engine %s): stage \"%s\" for %lld s; %llu layers served since the "
                     "last finished step (0 = stopped, more = slow)\n", STRATA_VERSION, stage_text().c_str(),
                  (long long) ((progress_now_ms() - p.since_ms.load()) / 1000),
                  (unsigned long long) layers_during);
@@ -415,7 +415,7 @@ void start_serve_watchdog() {
                     if (now - io_active_at < std::chrono::seconds(10)) {
                         if (!io_noted) {
                             io_noted = true;
-                            std::fprintf(stderr, "xestrata serve: no step finished for %d s, but the file tier is still being read "
+                            std::fprintf(stderr, "icarus serve: no step finished for %d s, but the file tier is still being read "
                                                  "(slow storage or low RAM): waiting while it is, up to %d s in all (XESTRATA_WATCHDOG_IO_S) (#1407)\n",
                                          limit, io_limit);
                         }
@@ -425,7 +425,7 @@ void start_serve_watchdog() {
                     if (now - tick_at < std::chrono::seconds(limit)) {
                         if (!tick_noted) {
                             tick_noted = true;
-                            std::fprintf(stderr, "xestrata serve: no step finished for %d s, but its layers still "
+                            std::fprintf(stderr, "icarus serve: no step finished for %d s, but its layers still "
                                                  "do (a slow host): waiting while they do, up to %d s in all "
                                                  "(XESTRATA_WATCHDOG_IO_S)\n", limit, io_limit);
                         }
@@ -442,7 +442,7 @@ void start_serve_watchdog() {
                               ? "; the allowance of " + std::to_string(io_limit) + " s (XESTRATA_WATCHDOG_IO_S) is used up"
                               : "; no file-tier read for " + std::to_string(secs(io_active_at)) + " s and no layer "
                                 "finished for " + std::to_string(secs(tick_at)) + " s";
-                std::fprintf(stderr, "xestrata serve: no progress for %lld s during a request (%s)%s - stopping "
+                std::fprintf(stderr, "icarus serve: no progress for %lld s during a request (%s)%s - stopping "
                                      "the engine so the server starts it again (issue #29)\n",
                              secs(since), stage_text().c_str(), why.c_str());
                 stall_report(stderr, p.ticks.load() - ticks_at);

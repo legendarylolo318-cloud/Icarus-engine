@@ -311,7 +311,7 @@ bool Dflash2Drafter::load(const std::string& path, int device, std::string& err)
             if (!strata::gpu::copy(blob_ + t.off, stage.data(), t.bytes)) { err = "dflash2: tensor upload"; return false; }
         }
     }
-    std::fprintf(stderr, "xestrata dflash2: %s pack, %d layers, taps", sel_q4_ ? "Q4_0 + Q4_0 selector" : "Q4_0/Q8_0", L_);
+    std::fprintf(stderr, "icarus dflash2: %s pack, %d layers, taps", sel_q4_ ? "Q4_0 + Q4_0 selector" : "Q4_0/Q8_0", L_);
     for (int l : taps_) std::fprintf(stderr, " %d", l);
     std::fprintf(stderr, ", window %d\n", window_);
     loaded = alloc(err);
@@ -382,7 +382,7 @@ bool Dflash2Drafter::alloc(std::string& err) {
             strata::gpu::free(h_logq_); h_logq_ = nullptr;
             strata::gpu::free(h_logd_); h_logd_ = nullptr;
             log_on_ = false;
-            std::fprintf(stderr, "xestrata dflash2: the ring log's staging does not fit in host memory: the log is off\n");
+            std::fprintf(stderr, "icarus dflash2: the ring log's staging does not fit in host memory: the log is off\n");
         }
     }
     history_.configure(log_on_, stash_budget_);
@@ -489,13 +489,13 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const ModelGeometry& g, const N
         }
         vram_ += (uint64_t) (capacity_rows_ - 1) * (uint64_t) n_dvocab_ * 4;
         bound_ = true;
-        std::fprintf(stderr, "xestrata dflash2: %lld-token draft head shared with the MTP, drafter %.0f MiB of VRAM\n",
+        std::fprintf(stderr, "icarus dflash2: %lld-token draft head shared with the MTP, drafter %.0f MiB of VRAM\n",
                      (long long) n_dvocab_, (double) vram_ / 1048576.0);
         return true;
     }
     if (DraftSubset::file_tokens(vocab_file) > 0) {
         auto sub = std::make_shared<DraftSubset>();
-        if (!sub->load(vocab_file, head_rows, head->weights(), head->row_bytes(), cs_, "xestrata dflash2", err))
+        if (!sub->load(vocab_file, head_rows, head->weights(), head->row_bytes(), cs_, "icarus dflash2", err))
             return false;
         if (sub->size() > 0) {
             subset_ = sub;
@@ -507,7 +507,7 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const ModelGeometry& g, const N
     if (!bind_raw(std::move(embed), std::move(head_fn), head->type(), subset_ ? subset_->size() : head_rows, {}, err))
         return false;
     if (subset_) dvocab_ = subset_->ids_device();   // the subset's own device ids (it owns them)
-    std::fprintf(stderr, "xestrata dflash2: %lld-token draft head (%.1f MiB), drafter %.0f MiB of VRAM\n",
+    std::fprintf(stderr, "icarus dflash2: %lld-token draft head (%.1f MiB), drafter %.0f MiB of VRAM\n",
                  (long long) n_dvocab_, (double) ((int64_t) n_dvocab_ * row_bytes) / 1048576.0, (double) vram_ / 1048576.0);
     return true;
 }
@@ -779,9 +779,9 @@ bool Dflash2Drafter::begin_request(const int32_t* ids, int64_t n, int64_t resume
     ring_stats = history_.stats;
     last_rebuilt = history_.last_rebuilt; last_missing = history_.last_missing;
     last_ms = history_.last_ms; last_swapped = history_.last_swapped;
-    if (!err.empty()) std::fprintf(stderr, "xestrata dflash2: %s: the ring starts over for this request\n", err.c_str());
+    if (!err.empty()) std::fprintf(stderr, "icarus dflash2: %s: the ring starts over for this request\n", err.c_str());
     if (log_on_ && strata::env_get("DF2_RING_STATS") != nullptr)
-        std::fprintf(stderr, "xestrata dflash2 ring: request %lld resume %lld of %lld: live log %.1f MiB (%lld positions), "
+        std::fprintf(stderr, "icarus dflash2 ring: request %lld resume %lld of %lld: live log %.1f MiB (%lld positions), "
                              "parked %zu lineages %.1f MiB, rebuilt %lld rows (missing %lld) in %.2f ms%s\n",
                      (long long) ring_stats.requests, (long long) std::max<int64_t>(0, std::min(resume, n)), (long long) n,
                      (double) history_.log_bytes() / 1048576.0, (long long) history_.history_size(), history_.stash_size(),

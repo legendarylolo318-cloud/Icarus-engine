@@ -503,7 +503,7 @@ bool library_bwd(const uint16_t* q16, const uint16_t* k16, const uint16_t* v16, 
     gpu::stream_sync(stream);
     if (!gpu::copy(&flag, bad, 4)) throw std::runtime_error("image engine: the attention's check read back");
     if (flag != 0) {
-        std::fprintf(stderr, "xestrata-image: the library's attention gradients passed FP16's range; the engine's own "
+        std::fprintf(stderr, "icarus-image: the library's attention gradients passed FP16's range; the engine's own "
                              "kernels take the step\n");
         return false;
     }

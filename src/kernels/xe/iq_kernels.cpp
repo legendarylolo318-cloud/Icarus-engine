@@ -3675,7 +3675,7 @@ void native_expert_latent_a_tune(const NativeExpertLayout& L, void* stream) {
         const auto m = core::timed_choice(tc, [&] { q.wait_and_throw(); }, 5, 1.05, 0.3);
         const auto best = m.pick >= 0 ? cands[(size_t) m.pick] : std::pair<int, int>{GU_LPR, kEntriesPass};
         g_latent_a_choices.put(q.get_device(), key, best);
-        std::fprintf(stderr, "xestrata: latent A gate/up type %d width %lld: LPR %d, entries %d\n",
+        std::fprintf(stderr, "icarus: latent A gate/up type %d width %lld: LPR %d, entries %d\n",
                      L.gu_type, (long long) L.n_embd, best.first, best.second);
         q.wait_and_throw();
         for (void* p : allocated) sycl::free(p, q);
@@ -3683,7 +3683,7 @@ void native_expert_latent_a_tune(const NativeExpertLayout& L, void* stream) {
         try {
             q.wait();
         } catch (const std::exception& w) {   // the timing's failure is said below; the queue is drained for the frees
-            std::fprintf(stderr, "xestrata: latent A timing: %s\n", w.what());
+            std::fprintf(stderr, "icarus: latent A timing: %s\n", w.what());
         }
         for (void* p : allocated) sycl::free(p, q);
         g_latent_a_choices.put(q.get_device(), key, std::pair<int, int>{GU_LPR, kEntriesPass});

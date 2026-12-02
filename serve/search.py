@@ -48,7 +48,7 @@ SEARCH_TIMEOUT_S = 20                    # a server asks its engines in parallel
 FETCH_TIMEOUT_S = 15
 FETCH_BYTES = 2 << 20                    # a page read for its text: 2 MiB of HTML is far more than its words
 REDIRECTS = 5
-AGENT = "XeStrata (web search)"
+AGENT = "Icarus (web search)"
 
 TOOLS = [
     {"name": "web_search",

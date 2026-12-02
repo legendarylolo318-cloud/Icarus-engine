@@ -62,7 +62,7 @@ class ProcessRoom(unittest.TestCase):
     def test_synchronized_read_and_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             svc = mock.Mock()
-            svc.images.default.cfg = {"exe": str(Path(tmp) / "xestrata-image")}
+            svc.images.default.cfg = {"exe": str(Path(tmp) / "icarus-image")}
             svc.status = {"busy": False, "queued": 0}
             svc.live_reqs = None
             jobs = lora_train.TrainJobs(Path(tmp) / "jobs", svc)

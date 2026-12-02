@@ -6,7 +6,7 @@
 half as the prompt (BOS first, as llama-perplexity evaluates it) and follows the rest (--spec-follow), its logits
 dumped (--dump-logits); the rows llama-perplexity scored (the second half) are compared.
 
-    python tools/kld_compare.py BASE.kld --engine build/contrib-llvm/xestrata-engine --model M.gguf [--chunks N]
+    python tools/kld_compare.py BASE.kld --engine build/contrib-llvm/icarus-engine --model M.gguf [--chunks N]
                                 [--engine-arg ARG]...
 
 Prints, over every compared row, the mean and largest KL divergence (reference || engine), the share of rows whose

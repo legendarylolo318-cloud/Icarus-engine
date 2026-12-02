@@ -167,7 +167,7 @@ bool latent_manifest_read(const std::string& path, LatentManifest& m, std::strin
                 const char* p = line.c_str() + sizeof kHead - 1;
                 int64_t v = 0;
                 if (line.rfind(kHead, 0) != 0 || !manifest_number(p, v) || *p != ':') {
-                    err = path + ": not a strata native experts manifest (XeStrata's xs manifests go to expert_layout_load)";
+                    err = path + ": not a strata native experts manifest (Icarus's xs manifests go to expert_layout_load)";
                     return false;
                 }
                 if (v < 3 || v > 6) {

@@ -2,12 +2,12 @@
 SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 SPDX-License-Identifier: LGPL-3.0-or-later
 -->
-# Building XeStrata
+# Building Icarus
 
 English | [日本語](BUILD.ja.md)
 
-How to install XeStrata from the source, the engine's build modes, what setup does and the packages it needs, how the deb and rpm packages are made, and the Podman container.
-How to install the packages and use XeStrata is in the [README](../README.md).
+How to install Icarus from the source, the engine's build modes, what setup does and the packages it needs, how the deb and rpm packages are made, and the Podman container.
+How to install the packages and use Icarus is in the [README](../README.md).
 The Japanese version ([BUILD.ja.md](BUILD.ja.md)) is the original; this is its translation.
 
 ## Installing from the source
@@ -29,7 +29,7 @@ setup checks the GPU, RAM and CPU, chooses a SYCL compiler and builds the engine
   contrib-llvm uses parts that are not free software (oneMKL, and for NVIDIA GPUs the CUDA toolkit).
   `--license free` builds with free software only (Intel and AMD GPUs).
 - **Time**: the first run takes a while for the download (60-110 GB) and the build. If it stops, the next run continues.
-- **Where things go**: the model files in `XeStrata-data` next to the XeStrata folder, the model configs
+- **Where things go**: the model files in `XeStrata-data` next to the Icarus folder, the model configs
   (`xestrata-<model>.json`) in `~/.config/xestrata` and the logs in `~/.local/state/xestrata` (as with the packages).
 
 **Afterwards**, `./setup.sh` starts the model right away.
@@ -65,8 +65,8 @@ The engine builds in two modes (AGENTS.md, "Free and non-free builds"), chosen b
   Validated: CTest passes on an RX 9060 XT (gfx1200, Fedora 44, ROCm 7.1.1).
   Validated to build and run on a gfx1030 card (RX 6800 XT, CachyOS (Arch), ROCm 7.2.4): the setup unit tests pass, and IQ3_XXS decodes at ~64-68 tok/s (2000-token runs, 262144 context, ~65 tok/s with ~215K tokens loaded).
 - **contrib-llvm** (the default, `-DSTRATA_LICENSE=contrib`): intel/llvm built with its CUDA target (`tools/intel_llvm_build.py --contrib`), and with `STRATA_CUDA_ARCHS` (`sm_89`, for example) the code for NVIDIA GPUs as well.
-  XeStrata's source is the free mode's and stays free software,
-  but the build needs NVIDIA's CUDA toolkit and a run NVIDIA's driver, neither of them free software (XeStrata ships neither).
+  Icarus's source is the free mode's and stays free software,
+  but the build needs NVIDIA's CUDA toolkit and a run NVIDIA's driver, neither of them free software (Icarus ships neither).
   Validated to build for sm_89 with Ubuntu 26.04's `nvidia-cuda-toolkit` 12.4 and intel/llvm v7.2.1.
   Validated to run on an RTX 4070 (sm_89).
   The engine links no maker's driver library: the SYCL runtime and oneMath open the ones that are there at run time.
@@ -84,7 +84,7 @@ With GPUs of different generations, each runs the newest code it can.
 That needs intel/llvm built by `tools/intel_llvm_build.py --contrib` (with the fix `cuda-select-binary-2`); with another intel/llvm, `auto` builds the code for the oldest architecture only.
 On a PC with several CUDA toolkits (a distribution's `/usr/lib/cuda` and NVIDIA's `/usr/local/cuda-X.Y`, say), clang takes `/usr/local/cuda` first and CMake's FindCUDA the `nvcc` on PATH, and the GPU code and cuBLAS came from different versions.
 `STRATA_CUDA_PATH`'s default, `auto`, tries each toolkit found (`CUDA_PATH`, `CUDA_HOME`, `CUDA_ROOT`, `/usr/local/cuda-*`, `/opt/cuda`, `/usr/lib/cuda`, the `nvcc` on PATH) and takes the one that builds code for the most of this PC's NVIDIA GPUs, then the newest architectures for them, then has cuBLAS, then is the newest (`cmake/StrataCuda.cmake`).
-The GPU code and oneMath's cuBLAS both use it; a toolkit without cuBLAS gets no cuBLAS backend, and the dense products run on XeStrata's own kernels.
+The GPU code and oneMath's cuBLAS both use it; a toolkit without cuBLAS gets no cuBLAS backend, and the dense products run on Icarus's own kernels.
 Each GPU gets code for its architecture, or the newest older one the toolkit builds, and the driver compiles that PTX for the GPU.
 intel/llvm 7.2.0's SYCL has no name above sm_90, so an architecture without one (an RTX 50's sm_120) is built through the generic NVIDIA target (`nvptx64-nvidia-cuda` with `--cuda-gpu-arch`); an executable takes it once, for the oldest GPU that needs it. A toolkit before CUDA 12.8 cannot build it, and the GPU gets sm_90 code.
 oneMath's cuBLAS backend takes one architecture, the oldest (the products themselves run inside cuBLAS).
@@ -96,7 +96,7 @@ A driver older than the toolkit cannot load it, so `STRATA_CUDA_PTX`'s default, 
 A PTX 7.8 build passed its 52 CTest tests on an RTX 4070.
 The driver needs CUDA 12.0 or later (525 or later) for the functions intel/llvm's CUDA adapter calls (SYCL graphs: `cuGraphAddKernelNode_v2`).
 Both variables default to `auto`; a value given is used as it is (to build for another machine).
-CMake fetches oneMath from XeStrata's fork on GitHub when it configures ([MistVVK/oneMath](https://github.com/MistVVK/oneMath), tag `xestrata-13`, checking the archive's SHA-256): oneMath with XeStrata's changes (cuBLAS's BF16 product, hipBLASLt in the rocBLAS backend, the int8 products in the rocBLAS and cuBLAS backends, the cuBLAS and rocBLAS backends' targets kept apart, so that one build makes both, the rocBLAS backend without what HIP and SYCL deprecate, and Windows built by the GNU-style clang++ of the cross build, its cuBLAS and rocBLAS backends with Windows' import libraries, and oneMKL's SYCL link there without `-fsycl-allow-device-image-dependencies`, and the rocBLAS backend's work recorded into a SYCL graph), with oneMath's `develop` merged into it.
+CMake fetches oneMath from Icarus's fork on GitHub when it configures ([MistVVK/oneMath](https://github.com/MistVVK/oneMath), tag `xestrata-13`, checking the archive's SHA-256): oneMath with Icarus's changes (cuBLAS's BF16 product, hipBLASLt in the rocBLAS backend, the int8 products in the rocBLAS and cuBLAS backends, the cuBLAS and rocBLAS backends' targets kept apart, so that one build makes both, the rocBLAS backend without what HIP and SYCL deprecate, and Windows built by the GNU-style clang++ of the cross build, its cuBLAS and rocBLAS backends with Windows' import libraries, and oneMKL's SYCL link there without `-fsycl-allow-device-image-dependencies`, and the rocBLAS backend's work recorded into a SYCL graph), with oneMath's `develop` merged into it.
 On a machine without the network, give it the same archive with `STRATA_ONEMATH_SOURCE` (a local file or URL).
 The changes are listed in [third_party/main/README.md](../third_party/main/README.md).
 Where oneMath has no backend for the GPU the own kernels take the products.
@@ -144,7 +144,7 @@ The kernels for the tensor cores compile an empty body in code for an architectu
 Built with sm_60 code only and run on the RTX 4070 (the driver compiles the PTX), CTest passed its 59 tests, and with the matrix engines left out (`XESTRATA_NO_XMX=1`)
 IQ2_XS gave the same answers as sm_89 code on all 8 questions (the expert cache size pinned; decode 3-5% slower).
 On a GPU of compute capability 6.0 (GP100: the P100), `XESTRATA_DOWN_WS=1` copies the routed experts' IQ4_NL and Q2_0 down weight rows into the work-group's local memory before their products (upstream 6a6d58ad0, opt-in; the output is bitwise the same, and other GPUs ignore it).
-Maxwell and older (compute capability below 6.0) do not run it: the SYCL runtime reports no FP16 for an NVIDIA GPU below 5.3, and the engine takes no GPU without FP16 (`xestrata --setup` says so).
+Maxwell and older (compute capability below 6.0) do not run it: the SYCL runtime reports no FP16 for an NVIDIA GPU below 5.3, and the engine takes no GPU without FP16 (`icarus --setup` says so).
 
 On Volta (sm_70), `XESTRATA_SM70_TABLE=1` takes two decode kernels upstream measured on a V100 (opt-in until confirmed, as in upstream's c85b7c87).
 One is the routed experts' "mode 8": gate/up, SwiGLU and the q8_1 quantization in one pass, with the codebook grid and the activations in the work-group's local memory (`src/kernels/xe/iq_kernels.cpp`, upstream f6330507: 227 -> 159 µs on a V100).
@@ -170,7 +170,7 @@ cmake -S . -B build/free -G Ninja \
   -DSTRATA_ENABLE_XE=ON \
   -DSTRATA_NATIVE_EXPERTS=OFF \
   -DSTRATA_BUILD_TESTS=ON
-cmake --build build/free --target xestrata-device xestrata-load elementwise_parity \
+cmake --build build/free --target icarus-device xestrata-load elementwise_parity \
   gguf_reader_test suffix_drafter_test controller_test draft_policy_test conv_cache_test \
   platform_memory_test ple_reader_test -j4
 ```
@@ -188,7 +188,7 @@ cmake --build build/free --target xestrata-device xestrata-load elementwise_pari
 
 ### The engine
 
-The engine (the `xestrata-engine` executable) uses llama.cpp for the native i-quant experts.
+The engine (the `icarus-engine` executable) uses llama.cpp for the native i-quant experts.
 llama.cpp goes in `third_party/main/llama.cpp` at the pinned commit (`3cf03257f219afbe7334045ff7c6a06ac68c627d`).
 setup.py fetches it.
 
@@ -207,7 +207,7 @@ cmake -S . -B build/contrib-llvm -G Ninja -DCMAKE_CXX_COMPILER=$C/bin/clang++ -D
   -DSTRATA_LICENSE=contrib \
   -DSTRATA_ENABLE_XE=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_GGML_DIR=$PWD/third_party/main/llama.cpp
 cmake --build build/contrib-llvm --target strata -j6
-LD_LIBRARY_PATH=$C/lib build/contrib-llvm/xestrata-device
+LD_LIBRARY_PATH=$C/lib build/contrib-llvm/icarus-device
 ```
 
 For another machine, `STRATA_CUDA_ARCHS` lists the GPUs' architectures (`sm_89` for the RTX 40 series, `sm_86` for the RTX 30).
@@ -348,7 +348,7 @@ It prints other choices too, as in `./setup.sh --packages fedora45/intel,amd --l
   No compiler brings that header in (a fresh Fedora (44 and 45) lacks it, as Arch does).
 - oneMKL is not in Arch's repositories: install Intel's offline installer for it if it is wanted.
   The contrib-llvm mode hands an Intel GPU's dense products to oneMKL, so it needs oneMKL for an Intel GPU.
-  Without it, use the free mode: it builds intel/llvm from the source, and an Intel GPU's dense products are XeStrata's own kernels' work.
+  Without it, use the free mode: it builds intel/llvm from the source, and an Intel GPU's dense products are Icarus's own kernels' work.
 
 #### Other distributions
 
@@ -442,22 +442,22 @@ The Windows 7z is built with the same `tools/package/build.sh`, in a disposable 
 tools/package/build.sh windows cuda12.4      # XeStrata-<version>-windows-x64.7z
 ```
 
-- All of it is cross-built on Linux for Windows: intel/llvm (the Linux contrib toolchain and the SYCL runtime for Windows), the engine (the contrib-llvm mode, the NVIDIA code as the cuda12.4 deb's), the picture reader (`xestrata-vision.exe`), the .NET launchers (`dotnet-sdk-10.0`), and Python's embeddable distribution with the wheels; `tools/package/windows_bundle.py` makes the folder and the 7z.
+- All of it is cross-built on Linux for Windows: intel/llvm (the Linux contrib toolchain and the SYCL runtime for Windows), the engine (the contrib-llvm mode, the NVIDIA code as the cuda12.4 deb's), the picture reader (`icarus-vision.exe`), the .NET launchers (`dotnet-sdk-10.0`), and Python's embeddable distribution with the wheels; `tools/package/windows_bundle.py` makes the folder and the 7z.
 - The MSVC CRT and the Windows SDK come from Microsoft through xwin, its license accepted (they are not free software and do not go into the 7z). Neither do the Windows CUDA headers and import libraries.
 - It uses the Ubuntu 26.04 packages' ccache (`build/pkg-ccache/ubuntu26.04/`) and keeps xwin's and NuGet's downloads in `build/pkg-cache/windows/`.
 - Every exe, DLL and Python package in the 7z must be one of `windows_bundle.py`'s components; a Visual C++ runtime or an NVIDIA library in it stops the build.
   `THIRD-PARTY-NOTICES.md` names each component, its version, license and source, and `licenses/` holds the license texts.
 - What comes out: the 7z and `BUILDINFO` in `build/pkg/windows-cuda12.4/`.
 
-### The window's package (xestrata-gui)
+### The window's package (icarus-gui)
 
 Linux's window (`launcher/`) is built with the same `tools/package/build.sh`, in a throwaway container of the
 distribution (`tools/package/gui.sh`).
 
 ```bash
-tools/package/build.sh ubuntu26.04 gui   # xestrata-gui_<version>_amd64.deb
-tools/package/build.sh fedora44 gui      # xestrata-gui-<version>-<release>.fc44.x86_64.rpm
-tools/package/build.sh fedora45 gui      # xestrata-gui-<version>-<release>.fc45.x86_64.rpm
+tools/package/build.sh ubuntu26.04 gui   # icarus-gui_<version>_amd64.deb
+tools/package/build.sh fedora44 gui      # icarus-gui-<version>-<release>.fc44.x86_64.rpm
+tools/package/build.sh fedora45 gui      # icarus-gui-<version>-<release>.fc45.x86_64.rpm
 ```
 
 - The distribution's `dotnet-sdk-10.0` (Ubuntu's archive, Fedora's updates) publishes the window for linux-x64,
@@ -469,12 +469,12 @@ tools/package/build.sh fedora45 gui      # xestrata-gui-<version>-<release>.fc45
   The packages and the Windows 7z restore with `RestoreLockedMode`, which takes nothing the lock files do not name.
   After a version is changed, `dotnet restore launcher/Tests --force-evaluate` writes the lock files again.
   The packages fetched are kept in `build/pkg-cache/<distro>/nuget/`.
-- It holds `/usr/lib/xestrata/launcher/` (`xestrata-gui` and its DLLs, `libSkiaSharp.so`, `libHarfBuzzSharp.so`), the
-  menu's entry and icon, and `THIRD-PARTY-NOTICES.md` and `licenses/` in `/usr/share/doc/xestrata-gui/`
+- It holds `/usr/lib/xestrata/launcher/` (`icarus-gui` and its DLLs, `libSkiaSharp.so`, `libHarfBuzzSharp.so`), the
+  menu's entry and icon, and `THIRD-PARTY-NOTICES.md` and `licenses/` in `/usr/share/doc/icarus-gui/`
   (`tools/package/launcher_notices.py`, which stops on a library of the window's folder that is in no component).
 - The window draws its fields from setup's `--describe`, so it depends on the main package of the same version: each
-  variant provides `xestrata-engine` at its version, and `xestrata-gui` depends on that.
-  The main package only suggests `xestrata-gui`, and depends neither on .NET nor on the window.
+  variant provides `icarus-engine` at its version, and `icarus-gui` depends on that.
+  The main package only suggests `icarus-gui`, and depends neither on .NET nor on the window.
 - Its parts are all free software (of Adobe's DNG SDK in libSkiaSharp.so the code only, none of its documentation,
   whose terms are not free), so the same one package goes with the free and the contrib-llvm main packages.
 
@@ -486,12 +486,12 @@ xe0.1.43.1-1 is `0.1.43.1-1` (for rpm, Version 0.1.43.1 and Release 1).
 
 | What | Where |
 | --- | --- |
-| the `xestrata` command (setup.py), the server, the web app, the tools setup runs, llama.cpp's gguf-py, the data files, a systemd user unit | `/usr/share/xestrata`, `/usr/bin/xestrata`, `/usr/lib/systemd/user/xestrata.service` |
-| the engine (`xestrata-engine`), the image encoders, intel/llvm's SYCL runtime (`libsycl.so.9`, UR's loader, its Level Zero and HIP (AMD) adapters and in the cuda variants its CUDA adapter, `libumf`), oneMath (its rocBLAS backend, and in the cuda variants its oneMKL and cuBLAS backends) | `<libdir>/xestrata/engine` |
+| the `xestrata` command (setup.py), the server, the web app, the tools setup runs, llama.cpp's gguf-py, the data files, a systemd user unit | `/usr/share/xestrata`, `/usr/bin/xestrata`, `/usr/lib/systemd/user/icarus.service` |
+| the engine (`icarus-engine`), the image encoders, intel/llvm's SYCL runtime (`libsycl.so.9`, UR's loader, its Level Zero and HIP (AMD) adapters and in the cuda variants its CUDA adapter, `libumf`), oneMath (its rocBLAS backend, and in the cuda variants its oneMKL and cuBLAS backends) | `<libdir>/xestrata/engine` |
 
-- The packages provide `xestrata-engine` at their version and conflict with it: one is installed at a time, and
+- The packages provide `icarus-engine` at their version and conflict with it: one is installed at a time, and
   installing another replaces it.
-  They only suggest the window's package `xestrata-gui` ([the window's package](#the-windows-package-xestrata-gui)).
+  They only suggest the window's package `icarus-gui` ([the window's package](#the-windows-package-icarus-gui)).
 - Neither Ubuntu 26.04 (`dpclang` up to 6) nor Fedora (44 and 45) has libsycl 9, so the packages carry it.
   intel/llvm's `libsycl-jit` (157 MB) is opened only to compile kernels from source, which the engine does not: it is left out.
 - The dependencies are the distribution's.
@@ -524,7 +524,7 @@ xe0.1.43.1-1 is `0.1.43.1-1` (for rpm, Version 0.1.43.1 and Release 1).
 
 ## Podman
 
-The Containerfile and the compose files in `container/` run XeStrata in a rootless Podman container (how to use it: [README](../README.md#podman)).
+The Containerfile and the compose files in `container/` run Icarus in a rootless Podman container (how to use it: [README](../README.md#podman)).
 The image is built on the user's PC and not distributed: the contrib packages' image holds cuBLAS and oneMKL, which are not free software.
 
 - **What it holds**: the Fedora 45 image `tools/package/build.sh` uses (pinned by digest), with the release's rpm, checked against `SHA256SUMS`.
@@ -541,7 +541,7 @@ The image is built on the user's PC and not distributed: the contrib packages' i
 | --- | --- | --- |
 | `XESTRATA_VERSION` | `latest` | the release's tag (`xe0.1.43.1`, for example) |
 | `XESTRATA_VARIANT` | `contrib-cuda13.5` | the rpm's variant |
-| `XESTRATA_NONFREE` | `1` | `0` leaves out oneMKL and NVIDIA's cuBLAS and cuDNN (Intel's and NVIDIA's dense products and NVIDIA's image attention then run on XeStrata's own kernels) |
+| `XESTRATA_NONFREE` | `1` | `0` leaves out oneMKL and NVIDIA's cuBLAS and cuDNN (Intel's and NVIDIA's dense products and NVIDIA's image attention then run on Icarus's own kernels) |
 | `XESTRATA_ROCM` | `10.1` | the ROCm version for AMD GPUs (AMD's repository's; `10.1` for now); `fedora` installs Fedora's (7.2). Both are free software, installed with `XESTRATA_NONFREE=0` as well |
 
 - **A local rpm**: one rpm in `container/rpm/` is installed instead of the release's.

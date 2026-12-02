@@ -5,8 +5,8 @@
 """One command that measures this Strata install the way it is used, and writes a report you can share.
 
 XeStrata: upstream Strata's benchmark mode (v0.1.43), kept as it is so a report compares with upstream's community
-reports; `xestrata --setup --bench-original-compat [ARGS]` runs it (`--bench` is XeStrata's own measurement).  What
-differs: the model configs (xestrata-*.json), the version it reports (XeStrata's), and where it writes (the data
+reports; `icarus --setup --bench-original-compat [ARGS]` runs it (`--bench` is Icarus's own measurement).  What
+differs: the model configs (xestrata-*.json), the version it reports (Icarus's), and where it writes (the data
 folder's records/, from setup).
 
     BENCH.bat                      (Windows)        ./bench.sh        (Linux)        python tools/strata_bench.py
@@ -84,7 +84,7 @@ def usable_key(value) -> str:
 
 
 def redactor(extra: tuple[str, ...] = (), key: str = ""):
-    """-> f(text) -> text with this machine's home folders, user and host names, the XeStrata folder, IP addresses and
+    """-> f(text) -> text with this machine's home folders, user and host names, the Icarus folder, IP addresses and
     the API key replaced.  Applied to everything that is written or printed from the server's or the machine's own
     text.  The key is replaced only where it stands as a whole token and in its own case (#4483): a short key is also a
     common word or a part of a hash.  A hyphen next to it does not make it part of a longer word (`pack-<key>`,
@@ -620,7 +620,7 @@ def config_view(cfg: dict) -> dict:
 
 def launch_line(view: dict) -> str:
     args = " ".join(f'"{a}"' if " " in str(a) else str(a) for a in view.get("args", []))
-    return f"{view.get('exe', 'xestrata-engine')} {args}".strip()
+    return f"{view.get('exe', 'icarus-engine')} {args}".strip()
 
 
 def detect_quant(view: dict) -> str | None:
@@ -715,7 +715,7 @@ def collect_machine(base: str, key: str, cfg: dict | None, gpu_arg: str | None =
         "python": platform.python_version(),
         "strata_version": project_version(), "strata_commit": git_commit(),
         "engine_version": (eng.get("version") or status.get("engine")
-                           or str(props.get("build_info", "")).replace("XeStrata ", "") or None),
+                           or str(props.get("build_info", "")).replace("Icarus ", "") or None),
         "model": view.get("model_name") or status.get("model") or props.get("model_alias"),
         "quant": detect_quant(view) if view else None,
         "context": n_ctx or eng.get("max_context"), "parallel_slots": props.get("total_slots"),
@@ -728,7 +728,7 @@ def collect_machine(base: str, key: str, cfg: dict | None, gpu_arg: str | None =
 
 # --------------------------------------------------------------------------------------------------- the server
 def config_folders() -> list[Path]:
-    """XeStrata: setup's folder for the model configs (the user's, serve/places.py), then this Strata folder, where an
+    """Icarus: setup's folder for the model configs (the user's, serve/places.py), then this Strata folder, where an
     earlier setup wrote them."""
     sys.path.insert(0, str(ROOT))
     from serve import places
@@ -737,7 +737,7 @@ def config_folders() -> list[Path]:
 
 def find_configs(folders: list[Path] | None = None) -> list[Path]:
     out, names = [], set()
-    for p in [q for f in (folders or config_folders()) for q in f.glob("xestrata-*.json")]:   # XeStrata: its configs
+    for p in [q for f in (folders or config_folders()) for q in f.glob("xestrata-*.json")]:   # Icarus: its configs
         if p.name.endswith(".shared-settings.json") or p.name in names:
             continue
         try:
@@ -857,7 +857,7 @@ def log_excerpt(path: Path, limit: int = 80) -> list[str]:
         return []
     keep = re.compile(r"(?i)expert cache|slots|vram|ready|resident|kv |context|backend|gpu|prefill|mtp|spec|batch|"
                       r"version|hit")
-    out = [x for x in lines if keep.search(x) and "[xestrata] done:" not in x]
+    out = [x for x in lines if keep.search(x) and "[icarus] done:" not in x]
     return out[:limit]
 
 
@@ -947,7 +947,7 @@ def render_readme(res: dict) -> str:
          f"installed RAM: {mc.get('ram_gib') or '?'} GiB; storage: not measured",
          f"- OS: {mc.get('os')}; GPU driver: {mc.get('gpu_driver') or 'not read'}; "
          f"CUDA: {mc.get('cuda') or 'not read'}",
-         f"- XeStrata (--bench-original-compat): {mc.get('strata_version') or '?'}, "
+         f"- Icarus (--bench-original-compat): {mc.get('strata_version') or '?'}, "
          f"commit {mc.get('strata_commit') or 'not a git checkout'}; "
          f"engine {mc.get('engine_version') or 'not read'}",
          "- Background workloads and power limits: not recorded", "",
@@ -963,7 +963,7 @@ def render_readme(res: dict) -> str:
     if env:
         L += ["Environment of the config: " + ", ".join(f"`{k}={v}`" for k, v in env.items()), ""]
     L += ["## Method", "",
-          f"Run by `{p['command']}` against the HTTP API of an XeStrata server "
+          f"Run by `{p['command']}` against the HTTP API of an Icarus server "
           f"({'started by the benchmark from the install configuration' if p['started_server'] else 'already running'}"
           f"); model loading is not timed. One warm-up chat and a 1K prompt are discarded first. Every prompt starts "
           f"with a unique tag, so the conversation cache cannot help the fresh-prompt tests.", "",
@@ -1071,7 +1071,7 @@ def server_base(host, port) -> str:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Measure this XeStrata install and write a shareable report (see the top "
+    ap = argparse.ArgumentParser(description="Measure this Icarus install and write a shareable report (see the top "
                                              "of this file).")
     ap.add_argument("--config", help="the model config to run (default: the newest xestrata-*.json setup wrote)")
     ap.add_argument("--url", help="use the server already running at this address (http://127.0.0.1:8080) instead of "
@@ -1113,7 +1113,7 @@ def main(argv=None) -> int:
                     say(f"Several models are installed; using {cfg_path.name} (the one used last). Pick another with "
                         "--config FILE.")
         if cfg_path is None or not cfg_path.is_file():
-            print("No model is set up: run xestrata --setup first, "
+            print("No model is set up: run icarus --setup first, "
                   "or give --url of a running server.", file=sys.stderr)
             return 2
         cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
@@ -1129,13 +1129,13 @@ def main(argv=None) -> int:
     try:
         with term_is_interrupt():
             if is_strata(base, key):
-                say(f"Using the XeStrata server already running at {base}.")
+                say(f"Using the Icarus server already running at {base}.")
             elif a.url:
-                print(f"No XeStrata server answers at {base}.", file=sys.stderr)
+                print(f"No Icarus server answers at {base}.", file=sys.stderr)
                 return 2
             else:
                 if try_json(base, "/health", key, 3) is not None:
-                    print(f"Port {port} is used by something that is not XeStrata: pass --port N.", file=sys.stderr)
+                    print(f"Port {port} is used by something that is not Icarus: pass --port N.", file=sys.stderr)
                     return 2
                 assert cfg_path is not None
                 log_path = Path(tempfile.gettempdir()) / f"xestrata-bench-{os.getpid()}.log"

@@ -192,7 +192,7 @@ bool time_layout(sycl::queue& q, const void* weights, const void* x_q8_1, float*
         const bool row = us[rule ? 1 : 0] >= kTuneFloorUs && worse < kTuneMargin ? !rule : rule;
         static const bool log_all = strata::env_get("MMVQ_TUNE_LOG") != nullptr;
         if (row != rule || log_all)
-            std::fprintf(stderr, "xestrata: the decode products of %s %d -> %d on %s: %s a row (timed: %.1f us a "
+            std::fprintf(stderr, "icarus: the decode products of %s %d -> %d on %s: %s a row (timed: %.1f us a "
                                  "work-group, %.1f a sub-group; the other's rounds at %.3f of the rule's or less "
                                  "but one)\n", format_name(std::type_index(typeid(F))), n_in, n_out,
                          dev.get_info<sycl::info::device::name>().c_str(), row ? "a sub-group" : "a work-group",
@@ -200,7 +200,7 @@ bool time_layout(sycl::queue& q, const void* weights, const void* x_q8_1, float*
         if (span != nullptr) sycl::free(span, q);
         return row;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xestrata: timing the decode products of %s %d -> %d: %s\n",
+        std::fprintf(stderr, "icarus: timing the decode products of %s %d -> %d: %s\n",
                      format_name(std::type_index(typeid(F))), n_in, n_out, e.what());
         if (span != nullptr) {
             q.wait();

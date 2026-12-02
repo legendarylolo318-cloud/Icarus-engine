@@ -1,29 +1,29 @@
 #!/bin/sh
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# XeStrata's installer for Linux without administrator rights: run from the unpacked portable archive
+# Icarus's installer for Linux without administrator rights: run from the unpacked portable archive
 # (tools/package/portable.sh).  It asks for no password and changes nothing outside this user's home.
 #
-#   ./install.sh             install or update; then `xestrata` sets a model up
+#   ./install.sh             install or update; then `icarus` sets a model up
 #   ./install.sh --helper    the same, and this PC becomes another PC's helper (docs/NET_EXPERTS.md)
-#   ./install.sh --uninstall take the program out (models, settings and pairings stay: `xestrata --remove-data` first)
+#   ./install.sh --uninstall take the program out (models, settings and pairings stay: `icarus --remove-data` first)
 #
-# The program goes to ~/.local/lib/xestrata, its command to ~/.local/bin/xestrata.
+# The program goes to ~/.local/lib/icarus, its command to ~/.local/bin/icarus.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-lib=$HOME/.local/lib/xestrata
+lib=$HOME/.local/lib/icarus
 bin=$HOME/.local/bin
-die() { echo "XeStrata cannot be installed: $1" >&2; exit 1; }
+die() { echo "Icarus cannot be installed: $1" >&2; exit 1; }
 
 helper=0
 case "${1:-}" in
   "") ;;
   --helper) helper=1 ;;
   --uninstall)
-    if [ -x "$bin/xestrata" ]; then "$bin/xestrata" --helper off || true; fi
+    if [ -x "$bin/icarus" ]; then "$bin/icarus" --helper off || true; fi
     rm -rf "$lib"
-    rm -f "$bin/xestrata"
-    echo "XeStrata is removed.  Models, settings and pairings are still in ~/.local/share/xestrata and ~/.config/xestrata."
+    rm -f "$bin/icarus"
+    echo "Icarus is removed.  Models, settings and pairings are still in ~/.local/share/xestrata and ~/.config/xestrata."
     exit 0 ;;
   *) echo "usage: $0 [--helper|--uninstall]" >&2; exit 2 ;;
 esac
@@ -42,6 +42,12 @@ if [ -e /proc/driver/nvidia/version ] && ! grep -q '"license": *"contrib"' "$her
   echo "Note: this PC has an NVIDIA GPU, which this archive (free) does not compute on.  Take the contrib archive for it."
 fi
 
+# an installation under the project's earlier name: its program goes, the settings, models and pairings stay
+if [ -d "$HOME/.local/lib/xestrata" ] && [ -f "$bin/xestrata" ] && grep -q "installer" "$bin/xestrata"; then
+  echo "replacing the earlier installation (xestrata) ..."
+  rm -rf "$HOME/.local/lib/xestrata"
+  rm -f "$bin/xestrata"
+fi
 echo "installing into $lib ..."
 mkdir -p "$(dirname "$lib")" "$bin"
 new=$lib.new
@@ -64,9 +70,9 @@ rm -rf "$old"
 [ ! -d "$lib" ] || mv "$lib" "$old"
 mv "$new" "$lib"
 rm -rf "$old"
-cat > "$bin/xestrata" <<EOF
+cat > "$bin/icarus" <<EOF
 #!/bin/sh
-# written by XeStrata's installer
+# written by Icarus's installer
 PYTHONDONTWRITEBYTECODE=1
 export PYTHONDONTWRITEBYTECODE
 app="$lib/app"
@@ -78,18 +84,18 @@ case "\${1:-}" in
 esac
 exec "\$python" "\$app/setup.py" "\$@"
 EOF
-chmod +x "$bin/xestrata"
-if systemctl --user is-enabled xestrata-helper.service > /dev/null 2>&1; then systemctl --user restart xestrata-helper.service; fi
+chmod +x "$bin/icarus"
+if systemctl --user is-enabled icarus-helper.service > /dev/null 2>&1; then systemctl --user restart icarus-helper.service; fi
 
 echo
-echo "XeStrata is installed."
+echo "Icarus is installed."
 case ":$PATH:" in
-  *":$bin:"*) cmd=xestrata ;;
-  *) cmd=$bin/xestrata; echo "Your shell does not look in $bin: use the whole path below, or log in again." ;;
+  *":$bin:"*) cmd=icarus ;;
+  *) cmd=$bin/icarus; echo "Your shell does not look in $bin: use the whole path below, or log in again." ;;
 esac
 if [ "$helper" = 1 ]; then
-  "$bin/xestrata" --helper on
-  "$bin/xestrata" --helper pair
+  "$bin/icarus" --helper on
+  "$bin/icarus" --helper pair
 else
   echo "Set a model up and start it:  $cmd"
   echo "Make this PC a helper:        $cmd --helper on"

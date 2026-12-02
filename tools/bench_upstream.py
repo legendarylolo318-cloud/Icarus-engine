@@ -22,7 +22,7 @@ upstream's sycl/ port in TREE on the Level Zero device SELECTOR, for a wrapper t
 port's own sycl/serve/strata-sycl.sh (the release's up-sycl.sh): the environment (K=V, the wrapper's defaults
 included), then `--`, then the arguments, each ended by a NUL byte.
 
-Upstream's prebuilt CUDA engine and its oneAPI image are not free software: a free build of XeStrata does not fetch
+Upstream's prebuilt CUDA engine and its oneAPI image are not free software: a free build of Icarus does not fetch
 them (AGENTS.md); the AMD comparison is free.  Nothing here is bundled: it is fetched when the user asks for it.
 """
 from __future__ import annotations
@@ -246,7 +246,7 @@ def nvidia(tag: str, src: Path, data: Path, gpu: dict, say: Callable) -> dict:
 def amd(tag: str, src: Path, data: Path, gpu: dict, say: Callable) -> dict:
     if not Path("/opt/rocm/bin/hipcc").exists():
         raise UpstreamError("upstream's AMD engine is compiled with HIP: it needs the system's ROCm 7 (/opt/rocm with "
-                            "hipcc and hipBLAS); xestrata --setup lists what to install")
+                            "hipcc and hipBLAS); icarus --setup lists what to install")
     if not gpu.get("gfx"):
         raise UpstreamError("the AMD GPU's architecture (gfx...) is not known")
     mod = load_setup(src)
@@ -316,7 +316,7 @@ def prepare(tag: str, data: Path, gpus: list[dict], license: str, profile: str, 
     if license == "free" and vendor in ("intel", "nvidia"):
         what = "its oneAPI image" if vendor == "intel" else "the CUDA runtime"
         raise UpstreamError(f"this XeStrata is the free build: upstream's engine for this GPU is not free software "
-                            f"({what}), so it is not fetched; a contrib build of XeStrata can compare them")
+                            f"({what}), so it is not fetched; a contrib build of Icarus can compare them")
     src = fetch(tag, data, say)
     how = {"nvidia": nvidia, "amd": amd, "intel": intel}.get(vendor)
     if how is None:

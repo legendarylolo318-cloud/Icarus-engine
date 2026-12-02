@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Tests for setup.py's part of the launcher's window on Linux: what `xestrata gui` says is missing
+"""Tests for setup.py's part of the launcher's window on Linux: what `icarus gui` says is missing
 (gui_runtime_problem), by the distribution and by what is installed.  No .NET is run.
 
     python -m unittest tools.test_setup_gui
@@ -52,8 +52,8 @@ class GuiRuntime(unittest.TestCase):
 
     def test_the_package_named_where_it_is_missing(self):
         with mock.patch.object(setup, "PACKAGED", {"engine": "/usr/lib/xestrata/engine"}), \
-                mock.patch.object(setup, "GUI_PACKAGED", Path("/nonexistent/xestrata-gui")):
-            self.assertIn("install xestrata-gui", setup.gui_runtime_problem())
+                mock.patch.object(setup, "GUI_PACKAGED", Path("/nonexistent/icarus-gui")):
+            self.assertIn("install icarus-gui", setup.gui_runtime_problem())
 
     def test_none_with_the_runtime(self):
         with mock.patch.object(setup, "PACKAGED", None), mock.patch.object(setup, "dotnet_has", return_value=True):

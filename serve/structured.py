@@ -93,7 +93,7 @@ def jsonschema_modules():
                 from jsonschema.exceptions import SchemaError
             except ImportError:
                 _jsonschema = False
-                print("[xestrata] json_schema and strict tools: the Python package jsonschema is not installed, so "
+                print("[icarus] json_schema and strict tools: the Python package jsonschema is not installed, so "
                       "strict requests are refused and other json_schema answers are only checked to be one JSON "
                       "object (the distribution's python3-jsonschema, or ./setup.sh again)", flush=True)
             else:
@@ -282,7 +282,7 @@ def validated_json(text, validator, finish):
                 value = json.loads(repair_latex_escapes(extract_json(text)), object_pairs_hook=pairs,
                                    parse_constant=constant)
                 canonical = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-                print("[xestrata] structured output: repaired backslashes that were not valid JSON escapes", flush=True)
+                print("[icarus] structured output: repaired backslashes that were not valid JSON escapes", flush=True)
             except (ValueError, TypeError):
                 value = None
         if value is None:

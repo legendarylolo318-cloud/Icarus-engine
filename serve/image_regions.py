@@ -20,9 +20,9 @@ estimated (BiRefNet's blur fusion) so a cut-out laid on another background has n
 that does not fit the GPU gives way to lite (lite-2k for the large ones).
 
 Both run in the image jobs' GPU turn (images.gpu_turn), synchronously, the engine's AUXNEED its need.  The entry
-points: POST /v1/images/segmentations (vLLM-Omni's: its fields and answer, `task` XeStrata's), POST
+points: POST /v1/images/segmentations (vLLM-Omni's: its fields and answer, `task` Icarus's), POST
 /v1/images/remove-background (vLLM-Omni's images answer, fal's BiRefNet fields, and background_color, mask_grow and
-mask_blur XeStrata's) and Stability's /v2beta/stable-image/edit/remove-background; the chat's find_region,
+mask_blur Icarus's) and Stability's /v2beta/stable-image/edit/remove-background; the chat's find_region,
 edit_region and remove_background (images.ImageTools); and the edits' `region` (region_mask: the instances' union
 grown a little, as OpenAI's mask).
 """
@@ -158,7 +158,7 @@ def segmenters(gen, prompt: str, task: str, model: str | None) -> list[str]:
 
 def sam3_consent_words() -> str:
     return ("SAM 3.1 is under the SAM License, which you have not agreed to here: read it and agree on the web page's "
-            "Images view (or with xestrata --setup) - Florence-2 (MIT) finds regions until then")
+            "Images view (or with icarus --setup) - Florence-2 (MIT) finds regions until then")
 
 
 def aux_job(gen, kind: str, path: str, picture: bytes, need_args=()) -> dict:
@@ -663,7 +663,7 @@ def _number(fields: dict, name: str, default: float, lo: float, hi: float) -> fl
 
 def segmentation_response(svc, gen, fields: dict, picture: bytes, cancel=None) -> dict:
     """POST /v1/images/segmentations: vLLM-Omni's form fields (prompt, score_threshold, mask_threshold, mask_format
-    png or rle, model) and XeStrata's task (mask, box, grounding) -> its answer (created, model, width, height,
+    png or rle, model) and Icarus's task (mask, box, grounding) -> its answer (created, model, width, height,
     mask_format, data [{score, box, mask}]; a label where Florence-2 named one; the task and "xestrata" figures)."""
     if fields.get("boxes") not in (None, "", "[]"):
         raise img.ImageRequestError("boxes: exemplar boxes are not taken here (SAM 3's text prompt alone)")
@@ -699,7 +699,7 @@ def _compression(fields: dict):
 def remove_background_request(fields: dict) -> dict:
     """POST /v1/images/remove-background's fields -> matte's and cut_out's arguments: fal's BiRefNet model (a version
     or fal's name; default general), operating_resolution, refine_foreground (default true), mask_only, output_mask,
-    output_format (png, webp, gif, jpeg); XeStrata's background_color, mask_grow (pixels, below 0 shrinks) and
+    output_format (png, webp, gif, jpeg); Icarus's background_color, mask_grow (pixels, below 0 shrinks) and
     mask_blur (pixels); OpenAI's response_format (b64_json, url)."""
     fmt = str(fields.get("output_format") or "png").lower().replace("jpg", "jpeg")
     if fmt not in OUTPUT_FORMATS:

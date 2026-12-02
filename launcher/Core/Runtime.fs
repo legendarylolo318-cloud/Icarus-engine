@@ -27,16 +27,16 @@ let problem () =
     | [], [] -> None
     | [], dlls ->
         Some(
-            I18n.trf "runtime.vc" "The Microsoft Visual C++ runtime is not installed (missing: {dlls}).\nInstall it from {url} and start XeStrata again."
+            I18n.trf "runtime.vc" "The Microsoft Visual C++ runtime is not installed (missing: {dlls}).\nInstall it from {url} and start Icarus again."
                 [ "dlls", box (String.concat ", " dlls); "url", box vcRedistUrl ]
         )
     | files, _ when Platform.isWindows ->
         Some(
-            I18n.trf "runtime.files" "XeStrata's files are incomplete (missing: {files}).\nUnpack the whole 7z again, into an empty folder."
+            I18n.trf "runtime.files" "Icarus's files are incomplete (missing: {files}).\nUnpack the whole 7z again, into an empty folder."
                 [ "files", box (String.concat ", " files) ]
         )
     | files, _ ->
         Some(
-            I18n.trf "runtime.filesLinux" "XeStrata's files are not where the window looks for them (missing: {files}).\nOpen the window with xestrata gui (the packages) or ./setup.sh gui (the source)."
+            I18n.trf "runtime.filesLinux" "Icarus's files are not where the window looks for them (missing: {files}).\nOpen the window with icarus gui (the packages) or ./setup.sh gui (the source)."
                 [ "files", box (String.concat ", " files) ]
         )

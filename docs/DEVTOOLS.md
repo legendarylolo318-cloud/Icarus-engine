@@ -6,7 +6,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later
 
 English | [日本語](DEVTOOLS.ja.md)
 
-The tools a developer installs to lint, check and measure XeStrata.
+The tools a developer installs to lint, check and measure Icarus.
 What building and running it needs is in [BUILD.md](BUILD.md#setup).
 Nothing here is needed to build, run or test the engine, and nothing here is bundled.
 The tools come from the distribution, or from their own projects into folders git ignores.
@@ -149,7 +149,7 @@ python3 tools/intel_llvm_build.py --contrib --keep-build
   Thirteenth, where the system's Level Zero is older than 1.32 (Ubuntu 26.04's libze 1.28, where the packages are built), the Level Zero adapters link the loader statically, and the static loader hands the stable record and replay graph functions on to the system's loader at run time.
   The 1.28 loader lacks them, and the static one answered the first call UNSUPPORTED and called a null pointer on the next (the static loader's ze_libapi.cpp, 1.32 to 1.34).
   The adapter took the functions as there, the static loader's own entry points being not null, and with a driver that announces the stable graph extension (compute-runtime 26.35.39758.10) the query made at every submission to a queue (`urQueueIsGraphCaptureEnabledExp` in `handler::finalize`) went through.
-  oneMKL's GEMM takes that path, so with oneMKL installed the engine stopped with SIGSEGV at its first product on an Arc Pro B70 (XeStrata issue #12).
+  oneMKL's GEMM takes that path, so with oneMKL installed the engine stopped with SIGSEGV at its first product on an Arc Pro B70 (Icarus issue #12).
   Fixed, with the static loader the graph functions are used only when the system's loader (`libze_loader.so.1`, `ze_loader.dll`) has them (`l0-static-graph`).
   Fourteenth, the device libraries (libdevice) depended on the compiler being built and all its tools (`sycl-compiler`) even when `LIBCLC_CUSTOM_LLVM_TOOLS_BINARY_DIR` gives the tools that compile them.
   The cross build for Windows (`--windows`) built a Windows `clang.exe` and tools nobody runs, most of its time.
@@ -165,10 +165,10 @@ python3 tools/intel_llvm_build.py --contrib --keep-build
   Fixed, AMD's libspirv defines the four GroupNonUniform shuffles for the scalar types with SubgroupShuffle*INTEL (`hip-group-shuffle`).
   Eighteenth, the HIP adapter answered every virtual memory call (`urVirtualMem*`, `urPhysicalMem*`) with UNSUPPORTED and reported no support, so SYCL's `ext_oneapi_virtual_mem` was not there on AMD GPUs, and `--vram-elastic` and `--kv-grow` fell back to one allocation.
   intel/llvm implemented them after the release (commit c13ad6c7e3, "[UR][HIP] Implement virtual and physical memory management", pull request 22671): with HIP's virtual memory (`hipMemAddressReserve`, `hipMemCreate`, `hipMemMap` and the others) as the CUDA adapter implements them with CUDA's, the support reported as HIP's `hipDeviceAttributeVirtualMemoryManagementSupported` says.
-  The patch applies that commit's diff to v7.2.1 as it is (`hip-virtual-mem`; nothing of XeStrata's in it, and it goes when intel/llvm is raised to a release that has the commit).
+  The patch applies that commit's diff to v7.2.1 as it is (`hip-virtual-mem`; nothing of Icarus's in it, and it goes when intel/llvm is raised to a release that has the commit).
   Nineteenth, a SYCL kernel that asks for a global id calls `__spirv_BuiltInGlobalOffset`, which the GlobalOffset pass replaces in codegen (with a parameter of the kernel's `_with_offset` clone, or 0).
-  The AMDGPU attributor runs before that and took the call as an unknown callee, so every such kernel kept all the implicit inputs, the hostcall buffer among them (14,304 of XeStrata 0.2.2's 32,556 AMD kernels; 0 of 48,084 with v7.1.1).
-  HIP launches no kernel with a hostcall buffer on a GPU without PCIe atomics (one passed through to a virtual machine, or in a slot behind a chipset), so the first kernel stopped with `hipErrorIllegalState` (XeStrata's issues #40 and #54).
+  The AMDGPU attributor runs before that and took the call as an unknown callee, so every such kernel kept all the implicit inputs, the hostcall buffer among them (14,304 of Icarus 0.2.2's 32,556 AMD kernels; 0 of 48,084 with v7.1.1).
+  HIP launches no kernel with a hostcall buffer on a GPU without PCIe atomics (one passed through to a virtual machine, or in a slot behind a chipset), so the first kernel stopped with `hipErrorIllegalState` (Icarus's issues #40 and #54).
   Fixed, the attributor takes the builtin as reading no implicit argument (`amdgpu-global-offset-hostcall`).
   Twentieth, linked without RDC (`-fno-sycl-rdc`), a static library's device code goes through `sycl-post-link` once per object in it, and the output is a list of file tables.
   The SPIR-V path extracts the code column of each table and merges the lists and the tables; the NVIDIA and AMD path extracted the code column from the list itself, so every link of a program with a static library of SYCL code for an NVIDIA or AMD GPU stopped with "column not found Code".
@@ -245,7 +245,7 @@ It needs three things:
 - lld-link (LLVM's `lld`): `sudo apt install lld-21` (21.1)
 - the MSVC CRT and the Windows SDK: downloaded from Microsoft with [xwin](https://github.com/Jake-Shadle/xwin) (0.10.0).
   They are not free software; Microsoft's license is accepted with `--accept-license`. They do not go into the repository.
-- intel/llvm's Windows SYCL tree (headers, import libraries, the runtime's DLLs): `tools/intel_llvm_build.py --windows` cross-builds the release XeStrata uses (v7.2.1), with XeStrata's patches, for Windows here ("intel/llvm for Windows" below).
+- intel/llvm's Windows SYCL tree (headers, import libraries, the runtime's DLLs): `tools/intel_llvm_build.py --windows` cross-builds the release Icarus uses (v7.2.1), with Icarus's patches, for Windows here ("intel/llvm for Windows" below).
 
 ```sh
 mkdir -p .tools/xwin
@@ -297,7 +297,7 @@ For oneMKL add `-DSTRATA_ONEMKL=ON -DMKL_ROOT=<oneMKL for Windows' Library/>`: o
 ### Running on a Windows PC
 
 Put `build/win`'s `xestrata*.exe` in one folder with `.tools/intel-llvm-win/install/bin`'s `sycl9.dll`, `ur_win_proxy_loader.dll`, the adapter of the GPU (`ur_adapter_cuda.dll` for NVIDIA, `ur_adapter_level_zero.dll` for Intel) and `xptifw.dll`.
-When `xestrata-device.exe --list-devices` lists the GPU, the engine runs.
+When `icarus-device.exe --list-devices` lists the GPU, the engine runs.
 
 ## Intel SDE (the AVX-512 paths)
 
@@ -329,8 +329,8 @@ The reproducer and the checks are in the data folder's `records/igc-gep-check/`.
 - The runtime sets `IGC_EnableGEPSimplification=0` in its environment before the SYCL runtime lists the devices (`engine_devices` in `src/core/device.cpp`), unless the user set the variable; IGC reads it when it first compiles a kernel, which the runtime does as it lists the devices.
 - Off, the pass costs the B70 5 to 10% of the decode of a 1K prompt and nothing at 32K (generate, 2026-10-19), so the variable is set only where the `libigc.so.2` the loader finds is 2.25 to 2.31 by its file name (`libigc.so.2.28.4+0`) or carries no version, and a GPU on the xe driver is Xe2 or later by its graphics IP (`xe_gpu_from_xe2`: the main GT's `ip_ver_major` of `DRM_XE_DEVICE_QUERY_GT_LIST` 20 or more; 0, a GPU without GMD_ID, is Alchemist or older; asked of the kernel driver before Level Zero loads).
 - Linux only: Windows sets nothing and keeps its driver's compiler as it is.
-- The start log says so (`IGC's GEP simplification is off`), the engine reports it as `INFO igc_workaround=<version>` (the web app's notice and its About page), and `xestrata --setup` (`check_igc` in `setup.py`, on the same two conditions) warns of it. They send the user to Fedora 44 or 45 (IGC 2.32 or later) or the Podman container (Fedora 45 inside); setup, the documents (BUILD's packages, DETAILS's troubleshooting) and the release notes name Intel's graphics PPA as well (compute-runtime 26.31 and IGC 2.40 for Ubuntu 24.04/26.04): with the HWE kernel straight to the PPA, from the GA kernel to the HWE kernel first (the PPA installs the driver with the IGC, and that driver is the one for the HWE kernel).
-- The same `xestrata --setup` (`check_level_zero`) stops the start when the Level Zero driver predates the build that stops it refusing device memory while the VRAM is free (26.22.38646.4; intel/compute-runtime #916, xe's kernel bug fixed in Linux 7.1; on XeStrata's side #34 and #15) on Ubuntu 24.04/26.04 with the HWE kernel (`--old-driver` starts anyway); on the GA kernel and elsewhere it only says so and goes on.
+- The start log says so (`IGC's GEP simplification is off`), the engine reports it as `INFO igc_workaround=<version>` (the web app's notice and its About page), and `icarus --setup` (`check_igc` in `setup.py`, on the same two conditions) warns of it. They send the user to Fedora 44 or 45 (IGC 2.32 or later) or the Podman container (Fedora 45 inside); setup, the documents (BUILD's packages, DETAILS's troubleshooting) and the release notes name Intel's graphics PPA as well (compute-runtime 26.31 and IGC 2.40 for Ubuntu 24.04/26.04): with the HWE kernel straight to the PPA, from the GA kernel to the HWE kernel first (the PPA installs the driver with the IGC, and that driver is the one for the HWE kernel).
+- The same `icarus --setup` (`check_level_zero`) stops the start when the Level Zero driver predates the build that stops it refusing device memory while the VRAM is free (26.22.38646.4; intel/compute-runtime #916, xe's kernel bug fixed in Linux 7.1; on Icarus's side #34 and #15) on Ubuntu 24.04/26.04 with the HWE kernel (`--old-driver` starts anyway); on the GA kernel and elsewhere it only says so and goes on.
 
 ### Writing and checking kernels
 

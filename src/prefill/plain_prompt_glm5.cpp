@@ -349,7 +349,7 @@ bool PlainModel::prompt_chunks_glm5(const int32_t* tokens, int64_t n, int64_t po
     if (c_end < n) return true;   // a layer split's chunk: the stage's part of the prompt goes on with the next
     windows_ += (n + opt_.max_t - 1) / opt_.max_t;
     if (profile)
-        std::fprintf(stderr, "xestrata plain: GLM prompt of %lld tokens: KDA %.1f ms (projections %.1f, convolutions and "
+        std::fprintf(stderr, "icarus plain: GLM prompt of %lld tokens: KDA %.1f ms (projections %.1f, convolutions and "
                              "gates %.1f, recurrence %.1f, output %.1f), DSA %.1f, grouping %.1f, experts %.1f, shared and "
                              "dense FFN %.1f, staging %.1f, head %.1f, the rest %.1f; experts not in VRAM %lld, on the CPU %lld "
                              "(%lld rows)\n",

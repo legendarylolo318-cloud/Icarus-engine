@@ -29,10 +29,10 @@ namespace {
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: xestrata-image-mf-train info --dit <safetensors>\n"
-                 "       xestrata-image-mf-train loss --dit <safetensors> --data <export dir> --stem <sample> "
+                 "usage: icarus-image-mf-train info --dit <safetensors>\n"
+                 "       icarus-image-mf-train loss --dit <safetensors> --data <export dir> --stem <sample> "
                  "[--sigma F] [--seed N]\n"
-                 "       xestrata-image-mf-train train --dit <safetensors> --data <export dir> --out <prefix> "
+                 "       icarus-image-mf-train train --dit <safetensors> --data <export dir> --out <prefix> "
                  "[--method lora|lokr|dora] [--rank N] [--alpha F] [--steps N] [--lr F] [--seed N] [--accum N] "
                  "[--checkpoint N] [--trigger S] [--title S] [--timesteps linear|logit-normal|shifted] [--sigma-max F] "
                  "[--caption-dropout F] [--warmup N] [--eps F] [--weight-decay F] [--mod 1|0] [--base int8|bf16] "

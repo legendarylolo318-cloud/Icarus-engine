@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// xestrata-net-worker: serves a model's routed experts to another machine's engine (--net-experts HOST:PORT).
+// icarus-net-worker: serves a model's routed experts to another machine's engine (--net-experts HOST:PORT).
 //
-//   xestrata-net-worker --pair      shows a code that pairs one host within 10 minutes, and ends
-//   xestrata-net-worker [--allow ADDR[,ADDR...]] [--cache DIR|off] [--cache-gib G] [options]
-//   xestrata-net-worker --model MODEL.gguf [--allow ADDR...] [--from-layer N] [--hold-all] [--mtp] [options]
+//   icarus-net-worker --pair      shows a code that pairs one host within 10 minutes, and ends
+//   icarus-net-worker [--allow ADDR[,ADDR...]] [--cache DIR|off] [--cache-gib G] [options]
+//   icarus-net-worker --model MODEL.gguf [--allow ADDR...] [--from-layer N] [--hold-all] [--mtp] [options]
 //   options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D] [--ram-gib G]
 //
 // Without --model the worker needs no model files and serves any model: the host sends its experts' layout, and during a
@@ -214,7 +214,7 @@ public:
         // systemd-inhibit holds the block as long as its command runs: cat, which ends when this pipe closes, also when
         // this process is killed
         if (pipe_ == nullptr)
-            pipe_ = popen("exec systemd-inhibit --what=sleep:idle --who=XeStrata --why='a PC is using this one as its helper' "
+            pipe_ = popen("exec systemd-inhibit --what=sleep:idle --who=Icarus --why='a PC is using this one as its helper' "
                           "--mode=block cat > /dev/null 2>&1", "we");
 #endif
     }
@@ -225,7 +225,7 @@ public:
         if (pipe_ == nullptr) return;
         if (pclose(pipe_) != 0 && !told_) {
             told_ = true;
-            std::printf("xestrata-net-worker: this system did not let the worker keep it awake (systemd-inhibit)\n");
+            std::printf("icarus-net-worker: this system did not let the worker keep it awake (systemd-inhibit)\n");
         }
         pipe_ = nullptr;
 #endif
@@ -243,9 +243,9 @@ void on_signal(int) { g_stop = true; }
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: xestrata-net-worker --pair      shows a code that pairs one host within 10 minutes, and ends\n"
-                 "       xestrata-net-worker [--allow ADDR[,ADDR...]] [--cache DIR|off] [--cache-gib G] [options]\n"
-                 "       xestrata-net-worker --model MODEL.gguf [--allow ADDR...] [--from-layer N] [--hold-all] [--mtp] [options]\n"
+                 "usage: icarus-net-worker --pair      shows a code that pairs one host within 10 minutes, and ends\n"
+                 "       icarus-net-worker [--allow ADDR[,ADDR...]] [--cache DIR|off] [--cache-gib G] [options]\n"
+                 "       icarus-net-worker --model MODEL.gguf [--allow ADDR...] [--from-layer N] [--hold-all] [--mtp] [options]\n"
                  "--insecure: no encryption and no pairing (not recommended); without --model it needs --allow\n"
                  "--no-keep-awake: this machine may go to sleep while a host uses it\n"
                  "options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D] [--ram-gib G]\n"
@@ -288,12 +288,12 @@ int main(int argc, char** argv) {
     std::shared_ptr<net::Tls> tls;
     if (!insecure || pair) {
         tls = net::Tls::open(net::Tls::default_dir(), err);
-        if (tls == nullptr) { std::fprintf(stderr, "xestrata-net-worker: %s\n", err.c_str()); return 1; }
+        if (tls == nullptr) { std::fprintf(stderr, "icarus-net-worker: %s\n", err.c_str()); return 1; }
     }
     if (pair) {
         std::string code;
-        if (!tls->offer(10, code, err)) { std::fprintf(stderr, "xestrata-net-worker: %s\n", err.c_str()); return 1; }
-        std::printf("Pairing code, good for one host within 10 minutes:\n\n  %s\n\nOn the host: xestrata-engine --net-pair "
+        if (!tls->offer(10, code, err)) { std::fprintf(stderr, "icarus-net-worker: %s\n", err.c_str()); return 1; }
+        std::printf("Pairing code, good for one host within 10 minutes:\n\n  %s\n\nOn the host: icarus-engine --net-pair "
                     "THIS_MACHINE:PORT, with the worker running here.  Whoever has the code can pair: do not send it over "
                     "the network you are protecting.\n", code.c_str());
         return 0;
@@ -363,7 +363,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "%s\n", err.c_str());
             return 1;
         }
-        std::printf("xestrata-net-worker: GPU %d holds %lld experts (%.2f GiB)\n", gpu_device,
+        std::printf("icarus-net-worker: GPU %d holds %lld experts (%.2f GiB)\n", gpu_device,
                     (long long) gpu.remote.resident(), gpu.remote.gib());
     }
 
@@ -429,7 +429,7 @@ int main(int argc, char** argv) {
         if (!streams) file.drop_cached_pages([](int64_t, int64_t) { return false; });
         int64_t held = 0;
         for (size_t i = 0; i < on_gpu.size(); ++i) held += (on_gpu[i] || in_ram[i]) ? 1 : 0;
-        std::printf("xestrata-net-worker: Hold of %zu experts: %lld on GPU %d (%.2f GiB), %zu in RAM (%.2f GiB), "
+        std::printf("icarus-net-worker: Hold of %zu experts: %lld on GPU %d (%.2f GiB), %zu in RAM (%.2f GiB), "
                     "%lld left to the host; %.1f s\n",
                     asked.size(), (long long) gpu.remote.resident(), gpu_device, gpu.remote.gib(), to_ram.size(),
                     (double) total / 1073741824.0, (long long) ((int64_t) asked.size() - held),
@@ -461,7 +461,7 @@ int main(int argc, char** argv) {
         if (!ok && !host.why().empty()) why = host.why();   // what stopped the source, rather than what it stopped
         if (!ok) return false;
         const uint64_t gone = host.store.prune();
-        std::printf("xestrata-net-worker: %u of them from this disk, %.2f GiB from the host", host.from_disk.load(),
+        std::printf("icarus-net-worker: %u of them from this disk, %.2f GiB from the host", host.from_disk.load(),
                     (double) host.received.load() / 1073741824.0);
         if (host.unstored > 0) std::printf("; %u not kept: the disk has less than 10 GiB free", host.unstored.load());
         if (host.store.damaged() > 0) std::printf("; %llu damaged ones replaced", (unsigned long long) host.store.damaged());
@@ -539,7 +539,7 @@ int main(int argc, char** argv) {
             awake.off();
             if (gpu.remote.device() < 0 && arena == nullptr) return;
             release();
-            std::printf("xestrata-net-worker: the host disconnected; its experts' RAM and VRAM are free again\n");
+            std::printf("icarus-net-worker: the host disconnected; its experts' RAM and VRAM are free again\n");
             std::fflush(stdout);
         };
     }
@@ -576,18 +576,18 @@ int main(int argc, char** argv) {
     strata::core::net::Worker worker(std::move(cfg), pool);
     if (!worker.listen(bind, (uint16_t) port, err)) { std::fprintf(stderr, "listen: %s\n", err.c_str()); return 1; }
     if (tls == nullptr)
-        std::printf("xestrata-net-worker: WARNING: --insecure: no encryption and no pairing.  Anyone who can reach this port can read "
+        std::printf("icarus-net-worker: WARNING: --insecure: no encryption and no pairing.  Anyone who can reach this port can read "
                     "what is sent%s.  Keep it off unless the network is yours alone\n",
                     allow.empty() || allow == "any" ? " and use this machine" : "");
     else if (tls->paired_hosts() == 0)
-        std::printf("xestrata-net-worker: no host is paired yet: xestrata-net-worker --pair\n");
+        std::printf("icarus-net-worker: no host is paired yet: icarus-net-worker --pair\n");
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
     if (streams)
-        std::printf("xestrata-net-worker: no model files: a host sends what this machine is to hold (allowed: %s; cache: %s); "
+        std::printf("icarus-net-worker: no model files: a host sends what this machine is to hold (allowed: %s; cache: %s); "
                     "listening on port %u (%d pool threads)\n", allow.empty() ? "any paired host" : allow.c_str(),
                     host.store.is_open() ? host.store.dir().string().c_str() : "off", (unsigned) worker.port(), pool.size());
-    else std::printf("xestrata-net-worker: %s: %lld MoE layers x %lld experts (n_embd %lld, n_ff %lld); holds layers %d..%lld; "
+    else std::printf("icarus-net-worker: %s: %lld MoE layers x %lld experts (n_embd %lld, n_ff %lld); holds layers %d..%lld; "
                 "%s; listening on port %u (%d pool threads)\n",
                 model.c_str(), (long long) lay.n_layers, (long long) spec.n_expert, (long long) spec.n_embd,
                 (long long) spec.n_ff_exp, from_layer, (long long) lay.n_layers - 1,
@@ -595,6 +595,6 @@ int main(int argc, char** argv) {
                 (unsigned) worker.port(), pool.size());
     std::fflush(stdout);
     worker.serve(g_stop);
-    std::printf("xestrata-net-worker: served %llu requests\n", (unsigned long long) worker.requests());
+    std::printf("icarus-net-worker: served %llu requests\n", (unsigned long long) worker.requests());
     return 0;
 }

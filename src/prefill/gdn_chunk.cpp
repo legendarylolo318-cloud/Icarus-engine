@@ -566,7 +566,7 @@ bool form_fits(sycl::queue& q) {
         (void) sycl::get_kernel_bundle<sycl::bundle_state::executable>(q.get_context(), {d},
                                                                        {sycl::get_kernel_id<K>()});
     } catch (const sycl::exception& e) {
-        std::fprintf(stderr, "xestrata: the chunked DeltaNet scan (form %d) does not build on this GPU (%s)\n", NWI,
+        std::fprintf(stderr, "icarus: the chunked DeltaNet scan (form %d) does not build on this GPU (%s)\n", NWI,
                      e.what());
         return false;
     }
@@ -588,7 +588,7 @@ uint16_t* probe(sycl::queue& q) {
         });
         q.copy(dev, host.data(), n).wait();
     } catch (const sycl::exception& e) {
-        std::fprintf(stderr, "xestrata: the chunked DeltaNet scan's tile probe failed (%s)\n", e.what());
+        std::fprintf(stderr, "icarus: the chunked DeltaNet scan's tile probe failed (%s)\n", e.what());
         sycl::free(dev, q);
         return nullptr;
     }
@@ -665,10 +665,10 @@ const ChunkDev& chunk_dev(sycl::queue& q) {
         }
         if (!r.forms.empty()) {
             r.path = path;
-            std::fprintf(stderr, "xestrata: the chunked DeltaNet scan can run here (%d forms, %d-token super-blocks)\n",
+            std::fprintf(stderr, "icarus: the chunked DeltaNet scan can run here (%d forms, %d-token super-blocks)\n",
                          (int) r.forms.size(), r.nb * CK);
         } else {
-            std::fprintf(stderr, "xestrata: the chunked DeltaNet scan is not on this GPU (%s)\n", why.c_str());
+            std::fprintf(stderr, "icarus: the chunked DeltaNet scan is not on this GPU (%s)\n", why.c_str());
         }
         return r;
     });

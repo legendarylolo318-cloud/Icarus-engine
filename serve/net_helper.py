@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""This PC as another PC's helper (setup's --helper): xestrata-net-worker as a service of this user that starts by
+"""This PC as another PC's helper (setup's --helper): icarus-net-worker as a service of this user that starts by
 itself, the pairing code, and what the firewall needs.  Nothing here runs sudo or changes the firewall: it says the
 command.  docs/NET_EXPERTS.md is the user's guide.  Linux with systemd; elsewhere the worker is started by hand.
 """
@@ -12,7 +12,8 @@ import socket
 import subprocess
 from pathlib import Path
 
-UNIT = "xestrata-helper.service"
+UNIT = "icarus-helper.service"
+OLD_UNIT = "xestrata-helper.service"   # the project's earlier name
 PORT = 5555
 
 
@@ -37,8 +38,8 @@ def worker_args(port: int = PORT, allow: str = "", model: str = "", mtp: bool = 
 
 def unit_text(exe: Path, lib_dirs: list[str], args: list[str]) -> str:
     env = f'Environment={quote("LD_LIBRARY_PATH=" + os.pathsep.join(lib_dirs))}\n' if lib_dirs else ""
-    return ("# written by XeStrata's setup (--helper on): this PC computes a part of another PC's model\n"
-            "[Unit]\nDescription=XeStrata helper\nAfter=network.target\n\n"
+    return ("# written by Icarus's setup (--helper on): this PC computes a part of another PC's model\n"
+            "[Unit]\nDescription=Icarus helper\nAfter=network.target\n\n"
             f"[Service]\n{env}ExecStart={' '.join(quote(x) for x in [str(exe), *args])}\n"
             "Restart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n")
 
@@ -54,8 +55,17 @@ def has_systemd() -> bool:
     return shutil.which("systemctl") is not None and systemctl("show-environment").returncode == 0
 
 
+def drop_old_unit() -> None:
+    """Takes out the service under the earlier name, which holds the same port."""
+    p = unit_path().with_name(OLD_UNIT)
+    if p.exists():
+        systemctl("disable", "--now", OLD_UNIT)
+        p.unlink(missing_ok=True)
+
+
 def turn_on(exe: Path, lib_dirs: list[str], args: list[str]) -> str:
     """Writes the service, starts it and has it start by itself.  "" or why it could not."""
+    drop_old_unit()
     p = unit_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(unit_text(exe, lib_dirs, args), encoding="utf-8")
@@ -68,6 +78,7 @@ def turn_on(exe: Path, lib_dirs: list[str], args: list[str]) -> str:
 
 def turn_off() -> str:
     """Stops the service and takes it out.  "" or why it could not."""
+    drop_old_unit()
     if not unit_path().exists():
         return ""
     r = systemctl("disable", "--now", UNIT)

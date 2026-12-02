@@ -3,7 +3,7 @@
 // include/strata/platform/downgrade.hpp - the slower paths the engines fall back to: a library or module the build
 // and the GPU promise (oneMath's products, oneDNN's or aotriton's attention, cuDNN's, comfy-kitchen's int8 product)
 // that could not be taken where it was meant to run, so the engine's own path ran instead.  Each key is said once on
-// stderr ("xestrata: downgrade KEY: why") and counted; the text engines hand the new keys to the server as INFO lines
+// stderr ("icarus: downgrade KEY: why") and counted; the text engines hand the new keys to the server as INFO lines
 // (`INFO downgrade=KEY`), which reports them (/v1/status) so a slow fallback is not silent (arcint's idea of
 // counting its degraded paths, https://github.com/marfrit/arcint, Apache-2.0; written anew).  A choice made by
 // measuring (the faster of two forms) or by what the GPU reports it lacks is not a downgrade.

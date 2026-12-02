@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //
 // include/strata/kernels/device_arch_tag.hpp - every source with device code includes this: its device code for each
-// architecture then carries "xestrata-device-arch:<the architecture it was compiled for>:<the source>" (gfx1201,
+// architecture then carries "icarus-device-arch:<the architecture it was compiled for>:<the source>" (gfx1201,
 // sm_890, spir64), which tools/package/check_device_code.py compares with the name the image is filed under.  The name comes from the
 // link and stays right when the link is handed another architecture's device code (issue #7: clang-offload-bundler
 // gave each architecture's link the first unclaimed entry of the triple), so only a mark made at compile time shows
@@ -33,7 +33,7 @@
 namespace strata::device_arch_tag {
 
 static constexpr char STRATA_DEVICE_ARCH_TAG_CAT(tag_, STRATA_DEVICE_ARCH_TAG_TU)[] =
-    "xestrata-device-arch:" STRATA_DEVICE_ARCH_TAG_ARCH ":" STRATA_DEVICE_ARCH_TAG_STR(STRATA_DEVICE_ARCH_TAG_TU);
+    "icarus-device-arch:" STRATA_DEVICE_ARCH_TAG_ARCH ":" STRATA_DEVICE_ARCH_TAG_STR(STRATA_DEVICE_ARCH_TAG_TU);
 
 [[maybe_unused]] static void STRATA_DEVICE_ARCH_TAG_CAT(kernel_, STRATA_DEVICE_ARCH_TAG_TU)(sycl::queue& q, char* out,
                                                                                          int n) {

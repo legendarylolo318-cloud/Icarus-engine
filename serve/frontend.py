@@ -2242,7 +2242,7 @@ class OutputParser:
 
     def _rewrite_dialect(self) -> None:
         """recover: Claude の方言 `<function_calls><invoke name=T>` と `<parameter name=P>` を
-        XeStrata の call 形式に書き換える（台帳 carryover 20056dbbe）。宣言された工具だけを読む。"""
+        Icarus の call 形式に書き換える（台帳 carryover 20056dbbe）。宣言された工具だけを読む。"""
         if not self.recover or not self.schemas:
             return
         text = self.buf

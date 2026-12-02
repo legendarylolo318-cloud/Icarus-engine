@@ -193,7 +193,7 @@ bool RemoteExperts::open(int device, int slots, int64_t layers, int64_t experts,
         // the arena is registered for copies with GPU 0's context only: fill from it as fast on this one
         std::string why;
         if (!source.register_on(device, why))
-            std::fprintf(stderr, "xestrata generate: GPU%d experts: %s; its fill from the arena is slower\n", device,
+            std::fprintf(stderr, "icarus generate: GPU%d experts: %s; its fill from the arena is slower\n", device,
                          why.c_str());
         uint64_t needed = 0;
         selected.reserve((size_t) std::min<int64_t>(slots, layers * experts));
