@@ -2699,7 +2699,7 @@ bool PlainModel::connect_net_experts(std::string& err) {
     auto net = std::make_shared<NetExperts>();
     std::string why;
     if (!net->open(opt_.net_experts.substr(0, colon), (uint16_t) port, (uint32_t) spec_.n_embd, (uint32_t) n_moe_,
-                   (uint32_t) spec_.n_expert, !opt_.net_experts_fp32, why)) {
+                   (uint32_t) spec_.n_expert, !opt_.net_experts_fp32, why, opt_.net_experts_insecure)) {
         err = "plain model: --net-experts " + opt_.net_experts + ": " + why;
         return false;
     }

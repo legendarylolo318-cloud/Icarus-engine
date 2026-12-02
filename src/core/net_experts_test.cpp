@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -45,8 +46,10 @@ constexpr int kLayers = 3, kExperts = 16, kBlobs = 6;
 int main() {
 #if defined(_WIN32)
     _putenv_s("XESTRATA_NET_TIMEOUT_MS", "400");
+    _putenv_s("XESTRATA_NET_INSECURE", "1");   // the TLS cases below set it up themselves
 #else
     setenv("XESTRATA_NET_TIMEOUT_MS", "400", 1);
+    setenv("XESTRATA_NET_INSECURE", "1", 1);   // the TLS cases below set it up themselves
 #endif
     std::string err;
     cpu::NativeFmt f;
@@ -433,6 +436,118 @@ int main() {
         check(!c.connect("127.0.0.1", aw.port(), (uint32_t) cpu::H, kLayers, kExperts, err, &print, 2000, &layers), "a stranger is turned away");
         astop = true;
         as.join();
+    }
+
+    // TLS and pairing: who gets in, who does not, and that the rows are the same through it
+    if (net::Tls::available()) {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / ("xestrata-tls-test-" + std::to_string(std::random_device{}()));
+        auto tw = net::Tls::open(dir / "worker", err), th = net::Tls::open(dir / "host", err), tx = net::Tls::open(dir / "stranger", err);
+        check(tw && th && tx, "each machine makes its key");
+#if !defined(_WIN32)
+        std::error_code ec0;
+        check(fs::status(dir / "worker" / "identity.pem", ec0).permissions() == (fs::perms::owner_read | fs::perms::owner_write),
+              "only the user reads it");
+#endif
+        net::WorkerConfig tc = cfg;
+        tc.tls = tw;
+        net::Worker w2(tc, pool);
+        check(w2.listen("127.0.0.1", 0, err), "listen (TLS)");
+        std::atomic<bool> tstop{false};
+        std::thread ts([&] { w2.serve(tstop); });
+        const auto joins = [&](const std::shared_ptr<net::Tls>& t, net::Client& c) {
+            c.set_tls(t);
+            return c.connect("127.0.0.1", w2.port(), (uint32_t) cpu::H, kLayers, kExperts, err, nullptr, 3000);
+        };
+        std::string code, helper;
+        {
+            net::Client c;
+            check(!joins(th, c) && c.refused() && err.find("not paired") != std::string::npos, "a host that is not paired is refused, and told");
+            net::Client plain;
+            check(!joins(nullptr, plain) && plain.refused() && err.find("encrypted") != std::string::npos, "a host without TLS gets nothing, and is told");
+            check(!th->pair("127.0.0.1", w2.port(), "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AA", helper, err), "no code on offer: no pairing");
+            check(!th->pair("127.0.0.1", w2.port(), "ABC", helper, err), "a short code is not sent");
+        }
+        check(tw->offer(-1, code, err) && !th->pair("127.0.0.1", w2.port(), code, helper, err), "an old code is refused");
+        check(tw->offer(10, code, err), "a code");
+        std::string wrong = code;
+        wrong.back() = wrong.back() == 'A' ? 'B' : 'A';
+        check(!tx->pair("127.0.0.1", w2.port(), wrong, helper, err), "a wrong code is refused");
+        std::string typed;
+        for (const char ch : code) typed += ch == '-' ? ' ' : (char) std::tolower((unsigned char) ch);
+        check(th->pair("127.0.0.1", w2.port(), typed, helper, err) && !helper.empty(), "the right one pairs, however it is typed");
+        check(!tx->pair("127.0.0.1", w2.port(), code, helper, err), "and only once");
+        check(tw->paired_hosts() == 1, "one host is paired");
+        {
+            net::Client c;
+            check(joins(th, c), "the paired host gets in");
+            std::vector<float> x((size_t) cpu::H, 0.5f), got((size_t) cpu::H), ref((size_t) cpu::H);
+            const net::Entry e{0, 4, 1.0f};
+            cpu::NativeAct a;
+            cpu::native_quant_act(f, x.data(), a.bytes);
+            cpu::ExpertJobMulti job;
+            job.blob = blob_of(1, 4);
+            job.nt = 1;
+            job.nact[0] = a.bytes;
+            job.out[0] = ref.data();
+            pool.run_split_multi_native(f, &job, 1);
+            check(c.begin(1, x.data(), 1, &e, 1, net::Elem::F32, net::Elem::F32, err, net::Reply::Rows) && c.finish(got.data(), err) &&
+                      std::memcmp(got.data(), ref.data(), got.size() * sizeof(float)) == 0, "its row bit for bit");
+            net::LinkSpeed sp;
+            check(c.measure(sp, 15, (size_t) 32 << 20, 5000, err), "32 MB through TLS");
+            std::printf("TLS on the loopback: %.3f ms a round trip, %.0f MB/s\n", sp.rtt_ms, sp.mb_s);
+            {
+                net::Worker pw(cfg, pool);   // the same without TLS, for the difference a request sees
+                std::atomic<bool> pstop{false};
+                check(pw.listen("127.0.0.1", 0, err), "listen (plain beside TLS)");
+                std::thread pt([&] { pw.serve(pstop); });
+                net::Client cp;
+                net::LinkSpeed pl;
+                check(cp.connect("127.0.0.1", pw.port(), (uint32_t) cpu::H, kLayers, kExperts, err) &&
+                          cp.measure(pl, 3000, 0, 5000, err) && c.measure(sp, 3000, 0, 5000, err), "the two measured");
+                std::printf("median of 3000 round trips of 3 KB: plain %.1f us, TLS %.1f us\n", pl.rtt_ms * 1e3, sp.rtt_ms * 1e3);
+                cp.close();
+                pstop = true;
+                pt.join();
+            }
+            check(!c.idle_closed(), "nothing waits on an idle link");
+            // while it is served: strangers are turned away, and one that says nothing keeps nobody out
+            net::Client s1;
+            check(!joins(tx, s1) && s1.refused(), "a stranger with its own key is refused meanwhile");
+            strata::platform::TcpSocket silent;
+            check(strata::platform::tcp_connect("127.0.0.1", w2.port(), silent, err), "a silent stranger connects");
+            check(c.begin(1, x.data(), 1, &e, 1, net::Elem::F32, net::Elem::F32, err, net::Reply::Rows) && c.finish(got.data(), err),
+                  "the host is served on");
+            c.close();
+            net::Client again;
+            const auto t0 = std::chrono::steady_clock::now();
+            check(joins(th, again), "and gets in again beside the silent one");
+            check(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 2.0, "without waiting for it");
+        }
+        {   // a machine that answers in the helper's place, with a key the host has not paired with
+            net::WorkerConfig fc = cfg;
+            fc.tls = tx;
+            net::Worker fake(fc, pool);
+            check(fake.listen("127.0.0.1", 0, err), "listen (impostor)");
+            std::atomic<bool> fstop{false};
+            std::thread fs2([&] { fake.serve(fstop); });
+            net::Client c;
+            c.set_tls(th);
+            check(!c.connect("127.0.0.1", fake.port(), (uint32_t) cpu::H, kLayers, kExperts, err, nullptr, 3000) && c.refused(),
+                  "an impostor helper is refused");
+            fstop = true;
+            fs2.join();
+        }
+        {   // unpairing: the host's line taken out of the list counts at once
+            std::error_code ec;
+            fs::remove(dir / "worker" / "hosts", ec);
+            net::Client c;
+            check(!joins(th, c) && c.refused(), "a host taken off the list is refused");
+        }
+        tstop = true;
+        ts.join();
+        std::error_code ec;
+        fs::remove_all(dir, ec);
     }
 
     // a lost worker: the layout and the weights compared, a worker that stops answering, a stranger that says nothing, and

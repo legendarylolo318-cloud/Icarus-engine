@@ -2647,6 +2647,8 @@ static void plain_usage(const std::string& arch) {
                  "                       computed there instead of by the CPU (the experts this machine would read from\n"
                  "                       its files; with it --adapt-every defaults to 0);\n"
                  "                       --net-experts-fp32: the rows on the wire as FP32 (default FP16, half the bytes)\n"
+                 "                       --net-experts-insecure: no encryption and no pairing, with --insecure on the worker (not\n"
+                 "                       recommended: anyone on the network can read what is sent; encryption costs about 1%%)\n"
                  "  --pipeline-windows N  with a layer split: 1 (the default there), the windows a prompt is read\n"
                  "                       through pipelined over the stages; 2 (two stages, the MTP layer) the decode\n"
                  "                       too, the first stage on a guess of the next window; 0 serial\n"
@@ -2827,6 +2829,7 @@ int plain_main(int argc, char** argv) {
     shared.expert_cache_remote = opt.expert_cache_remote.data();
     shared.net_experts = &opt.net_experts;
     shared.net_experts_fp32 = &opt.net_experts_fp32;
+    shared.net_experts_insecure = &opt.net_experts_insecure;
     shared.expert_cache_remote_clamp0 = true;
     shared.split_roles_helper = &opt.split_roles_helper;
     shared.split_skip_if_fits = &opt.split_skip_if_fits;

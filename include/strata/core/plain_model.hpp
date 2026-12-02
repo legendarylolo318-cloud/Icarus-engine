@@ -191,6 +191,7 @@ struct PlainOptions {
     /// instead of by the CPU (core/net_experts.hpp); --net-experts-fp32: the rows on the wire as FP32 (default FP16)
     std::string net_experts;
     bool net_experts_fp32 = false;
+    bool net_experts_insecure = false;   ///< --net-experts-insecure: no encryption, no pairing
     /// --split-roles any|helper and --split-skip-if-fits: the second GPU's role in --layer-split auto (a stage of the
     /// split, a helper expert cache, or none), as Qwen3.8-Flash-Next's (core/split_role.hpp)
     bool split_roles_helper = false;

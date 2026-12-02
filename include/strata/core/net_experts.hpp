@@ -13,6 +13,7 @@
 // architecture (an Apple device) can speak it.  One request is in flight per window and layer: begin() sends,
 // finish() receives, and the host's own expert work runs in between.
 
+#include "strata/core/net_tls.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
 #include "strata/kernels/cpu/pool.hpp"
 #include "strata/platform/sha256.hpp"
@@ -110,6 +111,8 @@ public:
                  std::string& err, const platform::Sha256Digest* layout = nullptr, int timeout_ms = 5000,
                  const std::vector<kernels::cpu::NativeFmt>* fmt = nullptr);
     void close();
+    /// Connections from here on go through `tls`, to a paired worker only (null: plain, for tests and measurements).
+    void set_tls(std::shared_ptr<Tls> tls) { tls_ = std::move(tls); }
     /// Ends the connection without a Bye: a peer that is gone or out of step.
     void drop() { sock_.close(); pending_ = false; }
     /// Ends it from another thread, so that a call waiting in this one returns.
@@ -168,6 +171,7 @@ public:
 
 private:
     platform::TcpSocket sock_;
+    std::shared_ptr<Tls> tls_;
     WorkerInfo info_;
     uint32_t window_ = 0;
     bool pending_ = false, refused_ = false;
@@ -236,6 +240,9 @@ struct WorkerConfig {
     std::function<bool(const std::vector<kernels::cpu::NativeFmt>& fmt, int64_t n_expert, std::string& err)> configure;
     /// The addresses that may connect (as TcpSocket::peer() writes them, without the port); empty: any.
     std::vector<std::string> allow;
+    /// TLS, and only paired hosts (null: plain).  Handshakes run beside the host being served and each other, so a machine
+    /// that is not paired neither gets in nor keeps a paired one out.
+    std::shared_ptr<Tls> tls;
     /// Optional: this machine's free RAM and VRAM now (reported in HelloOk and HoldOk).
     std::function<void(uint64_t& ram_free, uint64_t& vram_free)> memory;
     /// Optional: the RAM and VRAM the slice a Hold loaded takes (reported in HoldOk).
@@ -257,6 +264,9 @@ public:
 
 private:
     bool handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::string& err);
+    bool allowed(const platform::TcpSocket& s, std::string& addr) const;
+    void serve_one(platform::TcpSocket& s, const std::atomic<bool>& stop);
+    void serve_tls(const std::atomic<bool>& stop);
     /// Hello's layout (a worker without model files): checked, and given to cfg_.configure.
     bool take_layout(const uint8_t* p, size_t n, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert,
                      const uint8_t* fingerprint, std::string& err);
@@ -291,9 +301,10 @@ public:
     NetExperts& operator=(const NetExperts&) = delete;
 
     /// True with a worker connected, and also when none answered: the host then starts without it and takes it in when it
-    /// comes (online() tells).  False with `err`: a worker answered and is the wrong one (another model or version).
+    /// comes (online() tells).  `insecure` (or XESTRATA_NET_INSECURE=1): no encryption and no pairing, for a worker started
+    /// the same way; else TLS to a paired worker only.  False with `err`: a worker answered and is the wrong one (another model or version).
     bool open(const std::string& host, uint16_t port, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert,
-              bool fp16_rows, std::string& err);
+              bool fp16_rows, std::string& err, bool insecure = false);
     void close();
     /// open() was called and the address is a worker's: the dispatch asks this tier, also while the worker is away.
     bool configured() const { return configured_; }
@@ -405,6 +416,7 @@ private:
     std::mutex turn_;
     bool idle_ = false;
     std::function<void(const std::string&)> say_;
+    std::shared_ptr<net::Tls> tls_;
     net::Client next_;
     net::Client client_;
     bool fp16_ = false, pending_ = false, act_inputs_ = false;

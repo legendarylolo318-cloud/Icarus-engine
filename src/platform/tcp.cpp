@@ -64,6 +64,7 @@ bool set_nodelay_raw(RawSocket s) {
 }  // namespace
 
 void TcpSocket::close() {
+    layer_.reset();
     if (fd_ >= 0) close_raw(to_raw(fd_));
     fd_ = -1;
 }
@@ -120,9 +121,59 @@ bool TcpSocket::wait_for(bool writable, long long deadline_ms) {
     }
 }
 
+long long TcpSocket::try_send(intptr_t fd, const void* data, size_t n) {
+    const int r = (int) ::send(to_raw(fd), (const char*) data, n > (1u << 30) ? (1u << 30) : (int) n, kSendFlags);
+    if (r >= 0) return r;
+#if defined(_WIN32)
+    return last_error() == WSAEWOULDBLOCK ? -1 : -2;
+#else
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : -2;
+#endif
+}
+
+long long TcpSocket::try_recv(intptr_t fd, void* data, size_t n) {
+    const int r = (int) ::recv(to_raw(fd), (char*) data, n > (1u << 30) ? (1u << 30) : (int) n, 0);
+    if (r >= 0) return r;
+#if defined(_WIN32)
+    return last_error() == WSAEWOULDBLOCK ? -1 : -2;
+#else
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : -2;
+#endif
+}
+
+bool TcpSocket::attach(std::unique_ptr<SocketLayer> layer, int timeout_ms, std::string& err) {
+    const RawSocket s = to_raw(fd_);
+#if defined(_WIN32)
+    u_long nb = 1;
+    ioctlsocket(s, FIONBIO, &nb);
+#else
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+#endif
+    layer_ = std::move(layer);
+    const long long deadline = now_ms() + timeout_ms;
+    for (;;) {
+        const SocketLayer::Io io = layer_->handshake(err);
+        if (io == SocketLayer::Io::ok) return true;
+        if (io == SocketLayer::Io::closed) { err = "connection closed"; return false; }
+        if (io == SocketLayer::Io::error) return false;
+        if (!wait_for(io == SocketLayer::Io::want_write, deadline)) { err = "timed out"; return false; }
+    }
+}
+
 bool TcpSocket::send_all(const void* data, size_t n, std::string& err) {
     const char* p = (const char*) data;
     const long long deadline = timeout_ms_ < 0 ? 0 : now_ms() + timeout_ms_;
+    while (layer_ != nullptr && n > 0) {
+        size_t done = 0;
+        const SocketLayer::Io io = layer_->write(p, n, done, err);
+        if (io == SocketLayer::Io::ok) { p += done; n -= done; continue; }
+        if (io == SocketLayer::Io::closed) { err = "connection closed"; return false; }
+        if (io == SocketLayer::Io::error) return false;
+        if (!wait_for(io == SocketLayer::Io::want_write, timeout_ms_ < 0 ? now_ms() + (1 << 30) : deadline)) {
+            err = "send: timed out";
+            return false;
+        }
+    }
     while (n > 0) {
         // a blocking send of more than the buffer's room would wait without a limit: the room first, then what fits in it
         if (timeout_ms_ >= 0 && !wait_for(true, deadline)) { err = "send: timed out"; return false; }
@@ -152,6 +203,17 @@ bool TcpSocket::send_all(const void* data, size_t n, std::string& err) {
 bool TcpSocket::recv_all(void* data, size_t n, std::string& err) {
     char* p = (char*) data;
     const long long deadline = timeout_ms_ < 0 ? 0 : now_ms() + timeout_ms_;
+    while (layer_ != nullptr && n > 0) {
+        size_t done = 0;
+        const SocketLayer::Io io = layer_->read(p, n, done, err);
+        if (io == SocketLayer::Io::ok) { p += done; n -= done; continue; }
+        if (io == SocketLayer::Io::closed) { err = "connection closed"; return false; }
+        if (io == SocketLayer::Io::error) return false;
+        if (!wait_for(io == SocketLayer::Io::want_write, timeout_ms_ < 0 ? now_ms() + (1 << 30) : deadline)) {
+            err = "recv: timed out";
+            return false;
+        }
+    }
     while (n > 0) {
         if (timeout_ms_ >= 0 && !wait_for(false, deadline)) { err = "recv: timed out"; return false; }
 #if defined(_WIN32)
@@ -181,6 +243,7 @@ bool TcpSocket::set_nodelay(std::string& err) {
 
 bool TcpSocket::wait_readable(int timeout_ms) {
     if (fd_ < 0) return false;
+    if (layer_ != nullptr && layer_->buffered()) return true;
 #if defined(_WIN32)
     WSAPOLLFD f{to_raw(fd_), POLLRDNORM, 0};
     return WSAPoll(&f, 1, timeout_ms) > 0;

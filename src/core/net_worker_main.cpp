@@ -2,15 +2,19 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // xestrata-net-worker: serves a model's routed experts to another machine's engine (--net-experts HOST:PORT).
 //
-//   xestrata-net-worker --allow ADDR[,ADDR...]|any [--cache DIR|off] [--cache-gib G] [options]
+//   xestrata-net-worker --pair      shows a code that pairs one host within 10 minutes, and ends
+//   xestrata-net-worker [--allow ADDR[,ADDR...]] [--cache DIR|off] [--cache-gib G] [options]
 //   xestrata-net-worker --model MODEL.gguf [--allow ADDR...] [--from-layer N] [--hold-all] [--mtp] [options]
 //   options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D] [--ram-gib G]
 //
 // Without --model the worker needs no model files and serves any model: the host sends its experts' layout, and during a
 // Hold the worker asks for the experts' SHA-256, takes those it has from its disk (--cache, default the user's cache
 // folder, at most --cache-gib, default 64, and never the disk's last 10 GiB) and gets the others from the host.  Every
-// expert is compared with its hash, wherever it came from.  --allow names the hosts' addresses; nothing else tells a host
-// from a stranger yet, so it must be given there ("any" on a network of your own).
+// expert is compared with its hash, wherever it came from.
+//
+// The link is TLS 1.3 and only paired hosts get in (net_tls.hpp); --allow narrows them to some addresses besides.
+// --insecure here and --net-experts-insecure on the host leave both out (not recommended): --allow is then required
+// without --model.  XESTRATA_NET_INSECURE=1 is the same, for tests.
 //
 // With --model the experts are read from that file:
 //
@@ -33,6 +37,7 @@
 #include "strata/core/net_experts.hpp"
 #include "strata/core/remote_experts.hpp"
 #include "strata/kernels/window_limits.hpp"
+#include "strata/platform/env.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
 
 #include <algorithm>
@@ -195,11 +200,12 @@ void on_signal(int) { g_stop = true; }
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: xestrata-net-worker --allow ADDR[,ADDR...]|any [--cache DIR|off] [--cache-gib G] [options]\n"
+                 "usage: xestrata-net-worker --pair      shows a code that pairs one host within 10 minutes, and ends\n"
+                 "       xestrata-net-worker [--allow ADDR[,ADDR...]] [--cache DIR|off] [--cache-gib G] [options]\n"
                  "       xestrata-net-worker --model MODEL.gguf [--allow ADDR...] [--from-layer N] [--hold-all] [--mtp] [options]\n"
+                 "--insecure: no encryption and no pairing (not recommended); without --model it needs --allow\n"
                  "options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D] [--ram-gib G]\n"
-                 "Without --model this machine needs no model files: the host, whose address --allow names, sends what it "
-                 "is to hold.\n");
+                 "Without --model this machine needs no model files: the paired host sends what it is to hold.\n");
 }
 
 }  // namespace
@@ -210,7 +216,7 @@ int main(int argc, char** argv) {
     double cache_gib = 64;
     int port = 5555, from_layer = 0, workers = 0, gpu_experts = 0, gpu_device = 0;
     double ram_gib = -1;
-    bool with_mtp = false, hold_all = false;
+    bool with_mtp = false, hold_all = false, pair = false, insecure = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&](std::string& dst) { if (i + 1 >= argc) return false; dst = argv[++i]; return true; };
@@ -221,6 +227,7 @@ int main(int argc, char** argv) {
                       : a == "--gpu-experts" ? (i + 1 < argc && (gpu_experts = std::strcmp(argv[i + 1], "auto") == 0
                                                                       ? -1 : std::atoi(argv[i + 1])) != 0 && ++i)
                       : a == "--ram-gib" ? (i + 1 < argc && (ram_gib = std::atof(argv[++i])) >= 0)
+                      : a == "--pair" ? (pair = true) : a == "--insecure" ? (insecure = true)
                       : a == "--allow" ? next(allow) : a == "--cache" ? next(cache)
                       : a == "--cache-gib" ? (i + 1 < argc && (cache_gib = std::atof(argv[++i])) >= 0)
                       : a == "--hold-all" ? (hold_all = true)
@@ -228,9 +235,24 @@ int main(int argc, char** argv) {
         if (!ok) { usage(); return 2; }
     }
     const bool streams = model.empty();   // no model files: the host sends the layout and the experts
-    if (streams && (allow.empty() || hold_all || with_mtp || from_layer != 0)) { usage(); return 2; }
+    const char* plain = strata::env_get("NET_INSECURE");
+    insecure = insecure || (plain != nullptr && std::strcmp(plain, "1") == 0);
+    if (!pair && streams && ((insecure && allow.empty()) || hold_all || with_mtp || from_layer != 0)) { usage(); return 2; }
 
     std::string err;
+    std::shared_ptr<net::Tls> tls;
+    if (!insecure || pair) {
+        tls = net::Tls::open(net::Tls::default_dir(), err);
+        if (tls == nullptr) { std::fprintf(stderr, "xestrata-net-worker: %s\n", err.c_str()); return 1; }
+    }
+    if (pair) {
+        std::string code;
+        if (!tls->offer(10, code, err)) { std::fprintf(stderr, "xestrata-net-worker: %s\n", err.c_str()); return 1; }
+        std::printf("Pairing code, good for one host within 10 minutes:\n\n  %s\n\nOn the host: xestrata-engine --net-pair "
+                    "THIS_MACHINE:PORT, with the worker running here.  Whoever has the code can pair: do not send it over "
+                    "the network you are protecting.\n", code.c_str());
+        return 0;
+    }
     strata::ModelSpec spec;
     std::vector<int64_t> blocks;
     strata::core::FileExpertSource file;
@@ -403,6 +425,7 @@ int main(int argc, char** argv) {
     };
 
     strata::core::net::WorkerConfig cfg;
+    cfg.tls = tls;
     for (size_t a = 0; a < allow.size() && allow != "any";) {
         const size_t c = std::min(allow.find(',', a), allow.size());
         if (c > a) cfg.allow.push_back(allow.substr(a, c - a));
@@ -504,11 +527,17 @@ int main(int argc, char** argv) {
     };
     strata::core::net::Worker worker(std::move(cfg), pool);
     if (!worker.listen(bind, (uint16_t) port, err)) { std::fprintf(stderr, "listen: %s\n", err.c_str()); return 1; }
+    if (tls == nullptr)
+        std::printf("xestrata-net-worker: WARNING: --insecure: no encryption and no pairing.  Anyone who can reach this port can read "
+                    "what is sent%s.  Keep it off unless the network is yours alone\n",
+                    allow.empty() || allow == "any" ? " and use this machine" : "");
+    else if (tls->paired_hosts() == 0)
+        std::printf("xestrata-net-worker: no host is paired yet: xestrata-net-worker --pair\n");
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
     if (streams)
         std::printf("xestrata-net-worker: no model files: a host sends what this machine is to hold (allowed: %s; cache: %s); "
-                    "listening on port %u (%d pool threads)\n", allow.c_str(),
+                    "listening on port %u (%d pool threads)\n", allow.empty() ? "any paired host" : allow.c_str(),
                     host.store.is_open() ? host.store.dir().string().c_str() : "off", (unsigned) worker.port(), pool.size());
     else std::printf("xestrata-net-worker: %s: %lld MoE layers x %lld experts (n_embd %lld, n_ff %lld); holds layers %d..%lld; "
                 "%s; listening on port %u (%d pool threads)\n",

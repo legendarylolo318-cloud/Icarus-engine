@@ -337,6 +337,7 @@ struct Options {
     std::array<int, 3> expert_cache_remote{}; ///< CUDA1..3 slots; CUDA0 keeps dense/state/MTP
     std::string expert_cache_remote_placement = "stripe"; ///< stripe experts or assign complete layers to CUDA1..3
     std::string net_experts;      ///< --net-experts HOST:PORT: a worker on another machine computes the experts it holds
+    bool net_experts_insecure = false;   ///< --net-experts-insecure: no encryption, no pairing
     bool net_experts_fp32 = false;   ///< --net-experts-fp32 (default: FP16 on the wire)
     bool expert_cache_cpu_order = false;
     /// **R4.2g.  ROUND 328 MEASURED THAT THE GLOBAL ADMISSION POLICY CANNOT WORK, AND THIS IS THE FIX.**
@@ -825,6 +826,8 @@ void usage() {
                  "                       computed there instead of by the CPU (the experts this machine would read from\n"
                  "                       its files; with it --adapt-every defaults to 0);\n"
                  "                       --net-experts-fp32: the rows on the wire as FP32 (default FP16, half the bytes)\n"
+                 "                       --net-experts-insecure: no encryption and no pairing, with --insecure on the worker (not\n"
+                 "                       recommended: anyone on the network can read what is sent; encryption costs about 1%%)\n"
                  "  --expert-cache-device1 N  pre-fill N experts on CUDA1 (experimental)\n"
                  "  --expert-cache-device2 N  pre-fill N more experts on CUDA2\n"
                  "  --expert-cache-device3 N  pre-fill N more experts on CUDA3\n"
@@ -2453,6 +2456,7 @@ int main(int argc, char** argv) {
     // pipe or a file is block-buffered, so a program that dies loses every line it had already printed - which
     // turns "it crashed at step 7" into "it crashed somewhere", and the difference is a debugging session.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 3 && std::strcmp(argv[1], "--net-pair") == 0) return strata::core::net::net_pair_main(argv[2]);
 #if defined(__linux__)
     // upstream 87c9821bb1 (#4866): keep the kernel's NUMA scanner off the memory the GPU reads, before any thread is made
     // or anything allocated (include/strata/platform/numa_balancing.hpp: it evicted the GPU queues for minutes per start
@@ -2588,6 +2592,7 @@ int main(int argc, char** argv) {
     shared.expert_cache_remote_placement = &o.expert_cache_remote_placement;
     shared.net_experts = &o.net_experts;
     shared.net_experts_fp32 = &o.net_experts_fp32;
+    shared.net_experts_insecure = &o.net_experts_insecure;
     shared.expert_cache = &o.expert_cache;
     shared.gpu_consume = true;
     shared.cvec_files = &o.cvec_files;
@@ -6513,7 +6518,7 @@ int main(int argc, char** argv) {
         }
         std::string nerr;
         if (!net_experts.open(o.net_experts.substr(0, colon), (uint16_t) port, (uint32_t) g.n_embd, (uint32_t) g.n_layers,
-                              (uint32_t) g.n_expert, !o.net_experts_fp32, nerr)) {
+                              (uint32_t) g.n_expert, !o.net_experts_fp32, nerr, o.net_experts_insecure)) {
             std::fprintf(stderr, "xestrata generate: --net-experts %s: %s\n", o.net_experts.c_str(), nerr.c_str());
             return 1;
         }

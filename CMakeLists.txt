@@ -1956,8 +1956,16 @@ if(STRATA_NATIVE_EXPERTS)
   target_compile_definitions(strata_kernels_cpu PUBLIC STRATA_NATIVE_EXPERTS=1)
   # Routed experts on another machine over TCP (docs: NETWORK_MOE_RECON.md): the worker, the host's client, and a
   # two-machine bench with synthetic experts.  CPU only: the worker computes with the pool's native path.
-  add_library(strata_net_experts STATIC src/core/net_experts.cpp src/core/blob_store.cpp)
+  add_library(strata_net_experts STATIC src/core/net_experts.cpp src/core/blob_store.cpp src/core/net_tls.cpp)
   target_link_libraries(strata_net_experts PUBLIC strata_kernels_cpu strata_platform)
+  # the link's TLS and pairing (src/core/net_tls.cpp): without OpenSSL the link runs only with XESTRATA_NET_INSECURE=1
+  find_package(OpenSSL 3.0)
+  if(OPENSSL_FOUND)
+    target_link_libraries(strata_net_experts PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(strata_net_experts PRIVATE STRATA_HAVE_TLS=1)
+  else()
+    message(WARNING "OpenSSL 3.0 or later not found: --net-experts will not be able to encrypt its link")
+  endif()
   if(TARGET strata_core)
     target_link_libraries(strata_core PUBLIC strata_net_experts)   # ExpertDispatch::net
     # serves a model's experts (read from its GGUF) to another machine's engine

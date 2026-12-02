@@ -6,17 +6,30 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace strata::platform {
+
+/// What sits between a TcpSocket's callers and the wire (TLS: src/core/net_tls.cpp).  Every call returns at once.
+class SocketLayer {
+public:
+    enum class Io { ok, want_read, want_write, closed, error };
+    virtual ~SocketLayer() = default;
+    virtual Io handshake(std::string& err) = 0;
+    virtual Io write(const void* data, size_t n, size_t& done, std::string& err) = 0;
+    virtual Io read(void* data, size_t n, size_t& done, std::string& err) = 0;
+    /// Bytes are waiting here that the system's socket no longer has.
+    virtual bool buffered() const = 0;
+};
 
 class TcpSocket {
 public:
     TcpSocket() = default;
     ~TcpSocket() { close(); }
-    TcpSocket(TcpSocket&& o) noexcept : fd_(o.fd_), timeout_ms_(o.timeout_ms_) { o.fd_ = -1; }
+    TcpSocket(TcpSocket&& o) noexcept : fd_(o.fd_), timeout_ms_(o.timeout_ms_), layer_(std::move(o.layer_)) { o.fd_ = -1; }
     TcpSocket& operator=(TcpSocket&& o) noexcept {
-        if (this != &o) { close(); fd_ = o.fd_; timeout_ms_ = o.timeout_ms_; o.fd_ = -1; }
+        if (this != &o) { close(); fd_ = o.fd_; timeout_ms_ = o.timeout_ms_; layer_ = std::move(o.layer_); o.fd_ = -1; }
         return *this;
     }
     TcpSocket(const TcpSocket&) = delete;
@@ -39,6 +52,14 @@ public:
     void set_keepalive(int idle_s);
     /// Whether a read would not block (data or a close waiting) within `timeout_ms` (-1: wait).
     bool wait_readable(int timeout_ms);
+    /// The raw descriptor, for a layer; the socket keeps it.
+    intptr_t fd() const { return fd_; }
+    /// Puts `layer` on the connection and runs its handshake within `timeout_ms`.  False with `err`: close() is left.
+    bool attach(std::unique_ptr<SocketLayer> layer, int timeout_ms, std::string& err);
+    /// One send or receive that does not wait, for a layer: the bytes moved, 0 when the peer closed, -1 when it would
+    /// block, -2 on an error.
+    static long long try_send(intptr_t fd, const void* data, size_t n);
+    static long long try_recv(intptr_t fd, void* data, size_t n);
     /// "address:port" of the peer, "" when unknown.
     std::string peer() const;
 
@@ -49,6 +70,7 @@ private:
     bool wait_for(bool writable, long long deadline_ms);
     intptr_t fd_ = -1;
     int timeout_ms_ = -1;
+    std::unique_ptr<SocketLayer> layer_;
 };
 
 /// Listens on `bind_addr` ("" or "0.0.0.0": every IPv4 interface) and `port` (0: any free one; the one taken goes into

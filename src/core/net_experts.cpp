@@ -44,7 +44,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <map>
 #include <numeric>
+#include <system_error>
 
 #if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #  error "the wire format is little-endian and net_experts.cpp copies fields as they are"
@@ -209,6 +212,7 @@ bool Client::connect(const std::string& host, uint16_t port, uint32_t n_embd, ui
     close();
     refused_ = false;
     if (!platform::tcp_connect(host, port, sock_, err, timeout_ms)) return false;
+    if (tls_ != nullptr && !tls_->connect(sock_, timeout_ms, err, refused_)) { drop(); return false; }
     sock_.set_timeout(timeout_ms);
     sock_.set_keepalive(20);
     begin_msg(tx_);
@@ -228,7 +232,13 @@ bool Client::connect(const std::string& host, uint16_t port, uint32_t n_embd, ui
     }
     Header h;
     if (!send_msg(sock_, tx_, Msg::Hello, 0, err) || !recv_msg(sock_, h, rx_, err)) {
-        refused_ = err.rfind("protocol version", 0) == 0 || err.rfind("not an XeStrata", 0) == 0;
+        refused_ = err.rfind("protocol version", 0) == 0 || err.rfind("not an XeStrata", 0) == 0 ||
+                   err.rfind("not paired", 0) == 0;
+        if (tls_ == nullptr && !refused_ && err.find("timed out") == std::string::npos) {   // an encrypted link ends on a plain Hello
+            err = "it closed the connection: its link is probably encrypted (leave out --net-experts-insecure, or start it "
+                  "with --insecure)";
+            refused_ = true;
+        }
         drop();
         return false;
     }
@@ -502,26 +512,85 @@ bool Worker::listen(const std::string& bind_addr, uint16_t port, std::string& er
     return platform::tcp_listen(bind_addr, port, listener_, port_, err);
 }
 
+bool Worker::allowed(const platform::TcpSocket& s, std::string& addr) const {
+    const std::string who = s.peer();
+    addr = who.substr(0, who.rfind(':'));
+    if (cfg_.allow.empty() || std::find(cfg_.allow.begin(), cfg_.allow.end(), addr) != cfg_.allow.end()) return true;
+    std::fprintf(stderr, "xestrata: expert link: %s is not allowed (--allow)\n", addr.c_str());
+    return false;
+}
+
+void Worker::serve_one(platform::TcpSocket& s, const std::atomic<bool>& stop) {
+    s.set_keepalive(20);      // a host that lost its power or its cable gives the worker back within a minute
+    s.set_timeout(30000);     // a message once begun, and each send; an idle host is waited for without a limit
+    std::string why;
+    if (!handle(s, stop, why) && !why.empty() && why != "connection closed")
+        std::fprintf(stderr, "xestrata: expert link from %s ended: %s\n", s.peer().c_str(), why.c_str());
+    if (cfg_.on_disconnect) cfg_.on_disconnect();
+}
+
 void Worker::serve(const std::atomic<bool>& stop) {
+    if (cfg_.tls != nullptr) { serve_tls(stop); return; }
     while (!stop.load()) {
         if (!listener_.wait_readable(100)) continue;
         platform::TcpSocket s;
-        std::string err;
-        if (!platform::tcp_accept(listener_, s, err)) continue;
-        if (!cfg_.allow.empty()) {
-            const std::string who = s.peer(), addr = who.substr(0, who.rfind(':'));
-            if (std::find(cfg_.allow.begin(), cfg_.allow.end(), addr) == cfg_.allow.end()) {
-                std::fprintf(stderr, "xestrata: expert link: %s is not allowed (--allow)\n", addr.c_str());
-                continue;
+        std::string err, addr;
+        if (platform::tcp_accept(listener_, s, err) && allowed(s, addr)) serve_one(s, stop);
+    }
+}
+
+void Worker::serve_tls(const std::atomic<bool>& stop) {
+    // the handshakes: at most 16 at once, 2 from one address, 5 s each; what is over that is closed at once
+    std::mutex mu;
+    std::condition_variable cv;
+    std::map<std::string, int> per;
+    int running = 0;
+    std::deque<platform::TcpSocket> ready;   // paired hosts waiting for their turn
+    std::thread door([&] {
+        while (!stop.load()) {
+            if (!listener_.wait_readable(100)) continue;
+            auto s = std::make_shared<platform::TcpSocket>();
+            std::string err, addr;
+            if (!platform::tcp_accept(listener_, *s, err) || !allowed(*s, addr)) continue;
+            {
+                const std::lock_guard<std::mutex> lock(mu);
+                if (running >= 16 || per[addr] >= 2) continue;
+                ++running;
+                ++per[addr];
+            }
+            const auto shake = [&, s, addr] {
+                std::string why;
+                const Tls::Peer p = cfg_.tls->accept(*s, 5000, why);
+                if (p == Tls::Peer::paired) std::fprintf(stderr, "xestrata: paired with the host %s (%s)\n", why.c_str(), addr.c_str());
+                if (p == Tls::Peer::failed) std::fprintf(stderr, "xestrata: expert link: %s turned away: %s\n", addr.c_str(), why.c_str());
+                const std::lock_guard<std::mutex> lock(mu);
+                if (p == Tls::Peer::host && ready.size() < 4) ready.push_back(std::move(*s));
+                --running;
+                if (--per[addr] == 0) per.erase(addr);
+                cv.notify_all();
+            };
+            try {
+                std::thread(shake).detach();   // counted in `running`, which the end of this function waits for
+            } catch (const std::system_error&) {
+                const std::lock_guard<std::mutex> lock(mu);
+                --running;
+                if (--per[addr] == 0) per.erase(addr);
             }
         }
-        s.set_keepalive(20);      // a host that lost its power or its cable gives the worker back within a minute
-        s.set_timeout(30000);     // a message once begun, and each send; an idle host is waited for without a limit
-        std::string why;
-        if (!handle(s, stop, why) && !why.empty() && why != "connection closed")
-            std::fprintf(stderr, "xestrata: expert link from %s ended: %s\n", s.peer().c_str(), why.c_str());
-        if (cfg_.on_disconnect) cfg_.on_disconnect();
+    });
+    while (!stop.load()) {
+        platform::TcpSocket s;
+        {
+            std::unique_lock<std::mutex> lock(mu);
+            if (!cv.wait_for(lock, std::chrono::milliseconds(100), [&] { return !ready.empty(); })) continue;
+            s = std::move(ready.front());
+            ready.pop_front();
+        }
+        serve_one(s, stop);
     }
+    door.join();
+    std::unique_lock<std::mutex> lock(mu);
+    cv.wait(lock, [&] { return running == 0; });
 }
 
 namespace {
@@ -946,7 +1015,7 @@ bool NetExperts::connect_to(net::Client& c, std::string& err, int timeout_ms) co
 }
 
 bool NetExperts::open(const std::string& host, uint16_t port, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert,
-                      bool fp16_rows, std::string& err) {
+                      bool fp16_rows, std::string& err, bool insecure) {
     fp16_ = fp16_rows;
     n_embd_ = n_embd;
     n_layers_ = n_layers;
@@ -966,6 +1035,18 @@ bool NetExperts::open(const std::string& host, uint16_t port, uint32_t n_embd, u
         send_layout_ = net::layout_wire_ok(fmt_, ignored);
     }
     act_inputs_ = have_layout_ && (v == nullptr || std::strcmp(v, "0") != 0);
+    const char* plain = strata::env_get("NET_INSECURE");
+    tls_ = nullptr;
+    if (insecure || (plain != nullptr && std::strcmp(plain, "1") == 0)) {
+        std::fprintf(stderr, "xestrata: WARNING: the link to the network worker is NOT encrypted and not paired "
+                             "(--net-experts-insecure): anyone on the network can read what is sent.  Keep encryption on "
+                             "unless the network is yours alone; it costs about 1%% of the speed\n");
+    } else {
+        tls_ = net::Tls::open(net::Tls::default_dir(), err);
+        if (tls_ == nullptr) return false;
+    }
+    client_.set_tls(tls_);
+    next_.set_tls(tls_);
     if (!connect_to(client_, err, 5000)) {
         if (client_.refused()) return false;
         std::fprintf(stderr, "xestrata: WARNING: the network worker %s:%u does not answer (%s): this machine starts without "
@@ -1194,6 +1275,7 @@ void NetExperts::tend() {
     next_.carry_counters(client_);
     client_ = std::move(next_);
     next_ = net::Client();
+    next_.set_tls(tls_);
     replies_ = 0;
     slowest_ms_ = 0;
     state_ = "online";
@@ -1239,11 +1321,12 @@ std::string NetExperts::report(const Stats& since, double rounds) const {
     char line[512];
     std::snprintf(line, sizeof line,
                   "%.0f requests (%.1f a round), %.0f entries (%.1f a request); %.2f MB sent and %.2f MB received a "
-                  "round; the host waited %.2f ms a round in finish (%.3f a request), the worker computed %.2f ms a round",
+                  "round; the host spent %.2f ms a round sending and waited %.2f in finish (%.3f a request), the worker computed "
+                  "%.2f ms a round",
                   req, req / rounds, (double) (now.entries - since.entries),
                   req > 0 ? (double) (now.entries - since.entries) / req : 0.0,
                   (double) (now.sent - since.sent) / 1e6 / rounds, (double) (now.received - since.received) / 1e6 / rounds,
-                  (now.ms_wait - since.ms_wait) / rounds, req > 0 ? (now.ms_wait - since.ms_wait) / req : 0.0,
+                  (now.ms_begin - since.ms_begin) / rounds, (now.ms_wait - since.ms_wait) / rounds, req > 0 ? (now.ms_wait - since.ms_wait) / req : 0.0,
                   (now.worker_ms - since.worker_ms) / rounds);
     return line;
 }

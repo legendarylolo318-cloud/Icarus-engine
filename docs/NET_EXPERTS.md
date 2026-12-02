@@ -9,15 +9,29 @@ A model whose experts do not fit one machine's VRAM and RAM can keep some of the
 
 **Use a cable.** The host waits for the helper dozens of times a token. Over Wi-Fi the same machines ran Qwen3.8-Flash-Next at about 9 tok/s instead of about 25. A laptop whose cable comes loose can go on over Wi-Fi with the same address: the host measures the link and warns (below).
 
-**Use it on a network you trust.** The link has no encryption and no login yet: what is sent can be read, and `--allow` compares addresses only, which another machine on the network can take. Keep the port closed on shared networks.
+**The link is encrypted and paired.** It is TLS 1.3, and each machine takes a connection only from a machine it was paired with. Still, keep the port closed where you do not need it: a flood of connections from many addresses can slow the pairing and the connecting of a host.
 
 ## Start
 
-On the helper, with the host's address:
+On the helper:
 
 ```bash
-xestrata-net-worker --allow HOST_ADDRESS --port 5555 --gpu-experts auto
+xestrata-net-worker --port 5555 --gpu-experts auto
 ```
+
+Pair the two machines once. On the helper, with the worker running, this shows a code that is good for one host and 10 minutes:
+
+```bash
+xestrata-net-worker --pair
+```
+
+On the host, type or paste it (upper or lower case, with or without dashes):
+
+```bash
+xestrata-engine --net-pair HELPER:5555
+```
+
+Whoever has the code can pair, so do not send it over the network you are protecting.
 
 The helper needs no model files. The host sends it the experts it is to hold, and the helper keeps them on its disk for the next time. One worker serves any model, one host at a time.
 
@@ -35,7 +49,7 @@ On the host, the usual engine options and:
 
 - `--gpu-experts N|auto`: experts in the helper's VRAM. Without it the helper uses its CPU alone.
 - `--ram-gib G`: at most G GiB of experts in the helper's RAM. The default is the RAM that is free, less 2 GiB.
-- `--allow ADDRESS[,ADDRESS...]`: the hosts that may connect, as IPv4 addresses. Required without `--model`; `any` takes every host.
+- `--allow ADDRESS[,ADDRESS...]`: only these IPv4 addresses may connect, besides being paired. `any` takes every address.
 - `--cache DIR|off`: where received experts are kept. The default is `~/.cache/xestrata/experts` (Windows: `%LOCALAPPDATA%\xestrata\cache\experts`). With `off` they are sent at every load.
 - `--cache-gib G`: at most G GiB there (default 64). The experts used longest ago are deleted first, and nothing is stored that would leave the disk less than 10 GiB free.
 - `--mtp`: with `--model`, for a model whose file includes its MTP layer (Ornith-1.5-122B, for example). The host counts that layer. Without `--model` it is not needed.
@@ -52,6 +66,23 @@ On the host, the usual engine options and:
 | Several models | A worker and a port for each | One worker |
 
 The replies are as fast either way. The host sends only plain native experts: a model whose experts are folded, rotated or latent is not served in either mode.
+
+## Encryption and pairing
+
+- Each machine makes a key and a certificate on first use, in `~/.config/xestrata/net` (Windows: `%APPDATA%\xestrata\net`; `XESTRATA_NET_DIR` sets another folder). Only its user may read it.
+- Pairing writes the SHA-256 of the other machine's certificate into a list there: `hosts` on the helper, `helpers` on the host. To unpair a machine, delete its line, which counts at the next connection. Deleting the whole folder makes a new key, and every machine has to be paired again.
+- The pairing code has 26 letters and digits (130 random bits) and is the key of a TLS 1.3 connection over which the certificates are exchanged. It cannot be guessed, so the number of tries is not limited.
+- Handshakes run beside the host being served, at most 16 at once and 2 from one address, 5 seconds each. A machine that connects and says nothing keeps nobody out.
+- Nothing announces itself on the network: you give the helper's address.
+
+**Keep encryption on.** It costs about 1% of the speed: Qwen3.8-Flash-Next over 1 GbE ran at 20.5 tok/s with it and 20.7 without, over three pairs of runs. To turn it off all the same, on a network that is yours alone:
+
+- on the helper `--insecure`, which then needs `--allow` when it has no model files,
+- on the host `--net-experts-insecure`.
+
+Both must have it off: with it off on one side only, the host does not start and says why. Without it anyone on the network can read what is sent, and only the address is checked. Each start warns about it.
+
+A build without OpenSSL 3.0 or later has no encryption: it works with those options only.
 
 ## What is checked
 
