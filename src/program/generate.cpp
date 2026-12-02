@@ -7848,15 +7848,25 @@ int main(int argc, char** argv) {
                      (double) hm.ram_used / 1073741824.0, (double) hm.vram_used / 1073741824.0,
                      (double) hm.ram_free / 1073741824.0, (double) hm.vram_free / 1073741824.0);
     }
-    // The experts the GPU does not hold read from the model files (--mmap-experts, no RAM copy): the window rule is
-    // min-p unless --spec-window was given.  A round's time there swings with how many of its experts the SSD reads,
-    // and the auto rule's measured costs priced the wider windows out: on the RX 9060 XT in a 32 GiB cgroup (IQ3_XXS,
-    // the page cache emptied before each run, 2026-10-24) auto took one-token windows in half the rounds at 32K and
-    // decoded 16.1-16.2 tok/s, min-p 17.0; at 1K 26.0-26.3 against 26.1.
-    if (!o.spec_window_given && o.spec_window == "auto" && srcp == &src && !src.complement_ready()) {
+    // Experts read from the model files while decoding (none held anywhere: --mmap-experts without a RAM copy; or some left
+    // over by the VRAM cache, the RAM copy and a network worker): the window rule is min-p unless --spec-window was given.
+    // A round's time there swings with how many of its experts the SSD reads, and the auto rule's measured costs priced the
+    // wider windows out: on the RX 9060 XT in a 32 GiB cgroup (IQ3_XXS, the page cache emptied before each run, 2026-10-24)
+    // auto took one-token windows in half the rounds at 32K and decoded 16.1-16.2 tok/s, min-p 17.0; at 1K 26.0-26.3
+    // against 26.1.  With a RAM copy and a worker (UD-IQ4_XS, RX 9070 XT with an RTX 4060 laptop, about 5,700 experts left
+    // to the files, eight replies of 400 tokens a load, 2026-12-02) auto stopped drafting in some replies (5 to 35 drafts
+    // offered instead of 280: 25.5-27.3 tok/s) in two of five loads, the loads' means 31.3 to 38.9; min-p drafted in every
+    // reply of its four loads, means 35.7 to 39.4.  Measured on that one pair of machines only.
+    int64_t from_files = 0;
+    if (srcp == &src)
+        for (int64_t l = 0; l < g.n_layers; ++l)
+            for (int64_t e = 0; e < g.n_expert; ++e)
+                from_files += host_res[(size_t) (l * g.n_expert + e)] < 0 && !(src.complement_ready() && src.has_resident(l, e)) &&
+                              !net_experts.holds(l, (int32_t) e);
+    if (!o.spec_window_given && o.spec_window == "auto" && from_files > 0) {
         o.spec_window = "min-p";
-        std::fprintf(stderr, "xestrata generate: the verify window takes the min-p rule (the experts are read from the "
-                             "files; --spec-window auto keeps the measured costs)\n");
+        std::fprintf(stderr, "xestrata generate: the verify window takes the min-p rule (%lld experts are read from the "
+                             "files; --spec-window auto keeps the measured costs)\n", (long long) from_files);
     }
     // (the arena mode has no RAM copy to exchange with: its experts are always in RAM, the tier only copies them in)
     if (o.adapt_async && !src.complement_ready() && srcp != &arena_src)
