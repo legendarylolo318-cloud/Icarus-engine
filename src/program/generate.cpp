@@ -6517,7 +6517,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "xestrata generate: --net-experts %s: %s\n", o.net_experts.c_str(), nerr.c_str());
             return 1;
         }
-        std::fprintf(stderr, "xestrata generate: network worker %s connected (%u threads), rows as %s; its experts are "
+        if (net_experts.online()) std::fprintf(stderr, "xestrata generate: network worker %s connected (%u threads), rows as %s; its experts are "
                              "named once this machine's tiers are filled\n",
                      o.net_experts.c_str(), net_experts.client().info().threads, o.net_experts_fp32 ? "FP32" : "FP16");
     }
@@ -6525,7 +6525,7 @@ int main(int argc, char** argv) {
     Drive drive;
     for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
         drive.d.remote[drive.d.remote_count++] = &remote_experts[(size_t) r];
-    if (net_experts.is_open()) drive.d.net = &net_experts;
+    if (net_experts.configured()) drive.d.net = &net_experts;
     drive.d.hit_cpu_order = o.expert_cache_cpu_order;
     drive.d.split_rows = !o.no_split_rows;
     drive.d.pool = &pool;
@@ -7753,7 +7753,7 @@ int main(int argc, char** argv) {
         // --net-experts: a smaller headroom where this host's copy and the worker's free memory hold every expert the
         // VRAM cache does not (NetExperts::copy_headroom), else the usual 8 GiB for the files' page cache
         uint64_t copy_headroom = 8ull << 30;
-        if (net_experts.is_open()) {
+        if (net_experts.online()) {
             uint64_t outside = 0;
             const auto& lay_n = strata::kernels::cpu::expert_layout();
             for (int64_t l = 0; l < g.n_layers; ++l)
@@ -7804,7 +7804,7 @@ int main(int argc, char** argv) {
     }
     // --net-experts, the split: the worker takes the experts this machine would read from its files (not in the VRAM
     // cache, not in the RAM copy), the most used first, as far as its GPU and RAM hold them; the read-ahead skips them
-    if (net_experts.is_open()) {
+    if (net_experts.configured()) {
         const bool all_in_ram = srcp != &src;   // the arena: every expert in RAM, none for the worker
         int64_t held = 0;
         const auto t0 = std::chrono::steady_clock::now();
@@ -7813,7 +7813,19 @@ int main(int argc, char** argv) {
                                     return all_in_ram || host_res[(size_t) (l * g.n_expert + e)] >= 0 ||
                                            (src.complement_ready() && src.has_resident(l, e));
                                 },
-                                held, err)) {
+                                held, err,
+                                [&, srcp](int64_t l, int64_t e, std::vector<uint8_t>& bytes) {
+                                    bytes.resize((size_t) strata::kernels::cpu::expert_layout().blob_bytes(l, e));
+                                    return srcp->copy_blob(l, e, bytes.data());
+                                },
+                                [&, all_in_ram](bool up) {   // the read-ahead takes the worker's experts again while it is away
+                                    if (all_in_ram) return;
+                                    std::vector<uint8_t> f((size_t) (g.n_layers * g.n_expert), 0);
+                                    for (int64_t l = 0; up && l < g.n_layers; ++l)
+                                        for (int64_t e = 0; e < g.n_expert; ++e)
+                                            f[(size_t) (l * g.n_expert + e)] = net_experts.holds(l, (int32_t) e) ? 1 : 0;
+                                    src.set_elsewhere(f);
+                                })) {
             std::fprintf(stderr, "xestrata generate: --net-experts %s: %s\n", o.net_experts.c_str(), err.c_str());
             return 1;
         }
@@ -7821,9 +7833,9 @@ int main(int argc, char** argv) {
         for (int64_t l = 0; l < g.n_layers; ++l)
             for (int64_t e = 0; e < g.n_expert; ++e)
                 elsewhere[(size_t) (l * g.n_expert + e)] = net_experts.holds(l, (int32_t) e) ? 1 : 0;
-        if (!all_in_ram) src.set_elsewhere(std::move(elsewhere));
+        if (!all_in_ram) src.set_elsewhere(elsewhere);
         const auto& hm = net_experts.client().held_memory();
-        std::fprintf(stderr, "xestrata generate: the network worker holds %lld of the experts this machine would read "
+        if (net_experts.online()) std::fprintf(stderr, "xestrata generate: the network worker holds %lld of the experts this machine would read "
                              "from its files (loaded in %.1f s): %.2f GiB in its RAM and %.2f GiB in its VRAM, "
                              "%.2f GiB of RAM and %.2f GiB of VRAM left free there\n", (long long) held,
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
@@ -11208,11 +11220,20 @@ int main(int argc, char** argv) {
                 if (!pump(false)) return false;
             return pmtp_settle();
         };
+        const auto net_print = [](const std::string& news) {
+            std::printf("INFO net_helper=%s\n", news.c_str());
+            std::fflush(stdout);
+        };
+        const auto net_say = [&] {
+            if (const std::string news = net_experts.state_news(); !news.empty()) net_print(news);
+        };
         for (;;) {
             // the start's measurement: its last request has run (its runs are in probe_runs): the choice, then READY
             if (probe_running && probe_lines.empty() && !probe_finish()) return 1;
             strata::core::manifest::instance().flush_if_dirty("request");   // XESTRATA_MANIFEST: what the last request added (a no-op when off)
             strata::platform::downgrades_say();   // a request's fallbacks, between whole lines
+            net_say();                            // --net-experts: the worker lost or back, for the server's status
+            if (!batch_on() && probe_lines.empty()) net_experts.idle(net_print);   // until the next line: the link is looked after
             if (!probe_lines.empty()) {   // the start's measurement's requests, before any line is read
                 line = std::move(probe_lines.front());
                 probe_lines.pop_front();
@@ -11269,6 +11290,10 @@ int main(int argc, char** argv) {
                 disk_expired_at = Clock::now();
             }
             if (line == "QUIT") break;
+            if (net_experts.configured() && !batch_on()) {   // a worker that came back is taken in here, never inside a reply
+                net_experts.between_replies();
+                net_say();
+            }
             // before the server unloads the engine for an image job that needs the RAM: the coldest experts of the
             // shared arena marked dropped, so the next start reads only those again
             if (line.rfind("ARENA DROP ", 0) == 0) {
@@ -15688,7 +15713,7 @@ int main(int argc, char** argv) {
                         "file tier", (long long) (src.file_reads() - file_reads0),
                         (double) (src.file_read_bytes() - file_bytes0) / 1e6,
                         (double) (src.file_read_bytes() - file_bytes0) / 1e6 / (double) rounds);
-        if (rounds > 0 && net_experts.is_open())
+        if (rounds > 0 && net_experts.configured())
             std::printf("%-24s %s\n", "network experts", net_experts.report(net0, (double) rounds).c_str());
         if (rounds > 0 && src.io_stats()) {   // the Linux I/O path (upstream 149): the decode's file reads by page-cache residency
             const strata::core::FileExpertSource::IoCounters io = src.io_counters();

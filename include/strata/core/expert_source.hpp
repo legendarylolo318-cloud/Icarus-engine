@@ -919,11 +919,20 @@ public:
     /// later read faults the bytes in from the file.  Returns the bytes released (0: nothing, or not Linux).
     uint64_t drop_cached_pages(const std::function<bool(int64_t, int64_t)>& keep);
     /// --net-experts: the experts another machine computes (n_layers x n_expert flags, layer-major; empty: none).  The
-    /// read-ahead (`warm`) skips them, so the decode reads none of their bytes from the files.  Set before the decode.
-    void set_elsewhere(std::vector<uint8_t> flags) { elsewhere_ = std::move(flags); }
+    /// read-ahead (`warm`) skips them, so the decode reads none of their bytes from the files.  The first call is before the
+    /// decode; later ones (the worker lost, or back) may come while the read-ahead's thread reads the flags.
+    void set_elsewhere(const std::vector<uint8_t>& flags) {
+        if (elsewhere_ == nullptr) {
+            elsewhere_n_ = flags.size();
+            elsewhere_ = std::make_unique<std::atomic<uint8_t>[]>(elsewhere_n_);
+        }
+        for (size_t i = 0; i < elsewhere_n_; ++i)
+            elsewhere_[i].store(i < flags.size() ? flags[i] : (uint8_t) 0, std::memory_order_relaxed);
+    }
 
 private:
-    std::vector<uint8_t> elsewhere_;
+    std::unique_ptr<std::atomic<uint8_t>[]> elsewhere_;
+    size_t elsewhere_n_ = 0;
     /// The RAM copy's blob of residency index `index` (through the rotation's ownership table when it is on), or null
     const uint8_t* resident_blob(size_t index) const;
     const uint8_t* mapped_blob(int64_t layer, int64_t expert) const;

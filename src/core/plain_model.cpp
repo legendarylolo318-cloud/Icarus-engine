@@ -2722,7 +2722,18 @@ bool PlainModel::open_net_experts(std::string& err) {
                          return in_ram_ || file == nullptr || res_[(size_t) (l * E + e)] >= 0 ||
                                 (file->complement_ready() && file->has_resident(l, e));
                      },
-                     held, why)) {
+                     held, why,
+                     [this](int64_t l, int64_t e, std::vector<uint8_t>& bytes) {
+                         bytes.resize((size_t) strata::kernels::cpu::expert_layout().blob_bytes(l, e));
+                         return src_->copy_blob(l, e, bytes.data());
+                     },
+                     [this, file, E](bool up) {   // the read-ahead takes the worker's experts again while it is away
+                         if (file == nullptr || in_ram_) return;
+                         std::vector<uint8_t> f((size_t) (n_moe_ * E), 0);
+                         for (int64_t l = 0; up && l < n_moe_; ++l)
+                             for (int64_t e = 0; e < E; ++e) f[(size_t) (l * E + e)] = net_->holds(l, (int32_t) e) ? 1 : 0;
+                         file->set_elsewhere(f);
+                     })) {
         err = "plain model: --net-experts " + opt_.net_experts + ": " + why;
         return false;
     }
@@ -2730,10 +2741,10 @@ bool PlainModel::open_net_experts(std::string& err) {
         std::vector<uint8_t> elsewhere((size_t) (n_moe_ * E), 0);
         for (int64_t l = 0; l < n_moe_; ++l)
             for (int64_t e = 0; e < E; ++e) elsewhere[(size_t) (l * E + e)] = net->holds(l, (int32_t) e) ? 1 : 0;
-        file->set_elsewhere(std::move(elsewhere));
+        file->set_elsewhere(elsewhere);
     }
     const auto& hm = net->client().held_memory();
-    std::fprintf(stderr, "xestrata plain: network worker %s (%u threads) holds %lld of the experts this machine would "
+    if (net->online()) std::fprintf(stderr, "xestrata plain: network worker %s (%u threads) holds %lld of the experts this machine would "
                  "read from its files (loaded in %.1f s; %.2f GiB in its RAM, %.2f GiB in its VRAM, %.2f GiB of RAM "
                  "and %.2f GiB of VRAM left free there), rows as %s\n", opt_.net_experts.c_str(),
                  net->client().info().threads, (long long) held,
@@ -2779,7 +2790,7 @@ void PlainModel::finish_experts() {
             headroom += std::min<uint64_t>(strata::platform::total_physical_memory() / 5, 16ull << 30);
         // --net-experts: a smaller base headroom where this copy and the worker's free memory hold every expert the
         // VRAM tier does not (NetExperts::copy_headroom); the extra above for GPUs that are not Level Zero ones stays
-        if (net_ != nullptr) {
+        if (net_ != nullptr && net_->online()) {
             uint64_t outside = 0;
             const auto& lay_n = strata::kernels::cpu::expert_layout();
             for (int64_t l = 0; l < n_moe_; ++l)

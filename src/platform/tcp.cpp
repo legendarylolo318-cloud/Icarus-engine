@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "strata/platform/tcp.hpp"
 
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 
 #if defined(_WIN32)
@@ -75,17 +77,68 @@ void TcpSocket::shutdown_both() {
 #endif
 }
 
+void TcpSocket::set_keepalive(int idle_s) {
+    if (fd_ < 0) return;
+    const RawSocket s = to_raw(fd_);
+    int on = 1, every = 5, count = 4;
+    setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, (const char*) &on, sizeof on);
+#if defined(TCP_KEEPIDLE)
+    setsockopt(s, IPPROTO_TCP, TCP_KEEPIDLE, (const char*) &idle_s, sizeof idle_s);
+#endif
+#if defined(TCP_KEEPINTVL)
+    setsockopt(s, IPPROTO_TCP, TCP_KEEPINTVL, (const char*) &every, sizeof every);
+#endif
+#if defined(TCP_KEEPCNT)
+    setsockopt(s, IPPROTO_TCP, TCP_KEEPCNT, (const char*) &count, sizeof count);
+#endif
+    (void) idle_s;
+    (void) every;
+    (void) count;
+}
+
+namespace {
+long long now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+/// Waits until the socket can be read (or written) or `deadline_ms` (now_ms()'s clock) passes: false then.
+bool TcpSocket::wait_for(bool writable, long long deadline_ms) {
+    for (;;) {
+        const long long left = deadline_ms - now_ms();
+        if (left <= 0) return false;
+        const int ms = (int) std::min<long long>(left, 1 << 30);
+#if defined(_WIN32)
+        WSAPOLLFD f{to_raw(fd_), (SHORT) (writable ? POLLWRNORM : POLLRDNORM), 0};
+        const int r = WSAPoll(&f, 1, ms);
+#else
+        pollfd f{to_raw(fd_), (short) (writable ? POLLOUT : POLLIN), 0};
+        const int r = poll(&f, 1, ms);
+        if (r < 0 && errno == EINTR) continue;
+#endif
+        return r != 0;   // ready, or an error the send or receive that follows reports
+    }
+}
+
 bool TcpSocket::send_all(const void* data, size_t n, std::string& err) {
     const char* p = (const char*) data;
+    const long long deadline = timeout_ms_ < 0 ? 0 : now_ms() + timeout_ms_;
     while (n > 0) {
+        // a blocking send of more than the buffer's room would wait without a limit: the room first, then what fits in it
+        if (timeout_ms_ >= 0 && !wait_for(true, deadline)) { err = "send: timed out"; return false; }
 #if defined(_WIN32)
-        const int r = ::send(to_raw(fd_), p, (int) (n > (1u << 30) ? (1u << 30) : n), kSendFlags);
+        const size_t most = timeout_ms_ >= 0 ? (size_t) 4096 : (size_t) 1 << 30;   // no MSG_DONTWAIT here: a little at a time
+        const int r = ::send(to_raw(fd_), p, (int) (n > most ? most : n), kSendFlags);
 #else
-        const ssize_t r = ::send(to_raw(fd_), p, n, kSendFlags);
+#  ifdef MSG_DONTWAIT
+        const ssize_t r = ::send(to_raw(fd_), p, n, kSendFlags | (timeout_ms_ >= 0 ? MSG_DONTWAIT : 0));
+#  else
+        const ssize_t r = ::send(to_raw(fd_), p, timeout_ms_ >= 0 && n > 4096 ? 4096 : n, kSendFlags);
+#  endif
 #endif
         if (r < 0) {
 #if !defined(_WIN32)
-            if (errno == EINTR) continue;
+            if (errno == EINTR || (timeout_ms_ >= 0 && (errno == EAGAIN || errno == EWOULDBLOCK))) continue;
 #endif
             err = "send: " + error_text(last_error());
             return false;
@@ -98,7 +151,9 @@ bool TcpSocket::send_all(const void* data, size_t n, std::string& err) {
 
 bool TcpSocket::recv_all(void* data, size_t n, std::string& err) {
     char* p = (char*) data;
+    const long long deadline = timeout_ms_ < 0 ? 0 : now_ms() + timeout_ms_;
     while (n > 0) {
+        if (timeout_ms_ >= 0 && !wait_for(false, deadline)) { err = "recv: timed out"; return false; }
 #if defined(_WIN32)
         const int r = ::recv(to_raw(fd_), p, (int) (n > (1u << 30) ? (1u << 30) : n), 0);
 #else

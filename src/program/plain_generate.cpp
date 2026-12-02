@@ -1243,9 +1243,20 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
     // what the tier learned, every save_min minutes before the next request (at QUIT: after the loop), as
     // Qwen3.8-Flash-Next's serve does (#477)
     auto saved_at = std::chrono::steady_clock::now();
+    const auto net_print = [](const std::string& news) {
+        std::printf("INFO net_helper=%s\n", news.c_str());
+        std::fflush(stdout);
+    };
+    const auto net_say = [&] {
+        if (strata::core::NetExperts* net = model.net_experts(); net != nullptr)
+            if (const std::string news = net->state_news(); !news.empty()) net_print(news);
+    };
     for (;;) {
         if (probe_running && probe_lines.empty()) probe_finish();   // the measurement's last request has run
         strata::platform::downgrades_say();   // a request's fallbacks, between whole lines
+        net_say();                            // --net-experts: the worker lost or back, for the server's status
+        if (strata::core::NetExperts* net = model.net_experts(); net != nullptr && !batch_on() && probe_lines.empty())
+            net->idle(net_print);             // until the next line: the link is looked after meanwhile
         if (!probe_lines.empty()) {   // the start's measurement's requests, before any line is read
             line = std::move(probe_lines.front());
             probe_lines.pop_front();
@@ -1273,6 +1284,10 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                 }
         }
         if (line == "QUIT") break;
+        if (strata::core::NetExperts* net = model.net_experts(); net != nullptr && !batch_on()) {
+            net->between_replies();   // a worker that came back is taken in here, never inside a reply
+            net_say();
+        }
         if (line.rfind("BSTOP ", 0) == 0) {
             const long b = std::strtol(line.c_str() + 6, nullptr, 10);
             if (b >= 0 && b < (long) bs.size() && bs[(size_t) b].active) bs[(size_t) b].stop = true;

@@ -1655,7 +1655,7 @@ void FileExpertSource::warm(int64_t layer, const int64_t* experts, int64_t n) {
         const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) e;
         if (complement_ready_ && index < complement_offsets_.size() && complement_offsets_[index] != kNoComplement)
             continue;                                                    // in the RAM copy
-        if (index < elsewhere_.size() && elsewhere_[index] != 0) continue;   // on the network worker
+        if (index < elsewhere_n_ && elsewhere_[index].load(std::memory_order_relaxed) != 0) continue;   // on the network worker
         if (warm_stamp_) warm_stamp_[index].store(stamp, std::memory_order_relaxed);
         warm_count_.fetch_add(1, std::memory_order_relaxed);
         if (io_pf_ && direct_.empty() && gate_open()) {   // read it ahead on the I/O threads (instead of an madvise hint)
@@ -2798,6 +2798,50 @@ bool FileExpertSource::pcie_layer(int64_t layer) const {
 
 // ================================ THE ADAPTER ================================
 
+// --net-experts: the worker did not answer, so the entries it had claimed of this layer are computed here, each expert's
+// blob copied from this host's RAM or files.  The rows are written unweighted, as the CPU pool writes them, so the combine
+// is as it is without a worker.  Slow (a file read an expert) and once a loss: from the next layer on nothing is claimed.
+namespace {
+bool net_recompute(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out) {
+    using namespace strata::kernels::cpu;
+    const ExpertLayout& lay = expert_layout();
+    if (!lay.native) return false;   // the worker serves native experts only
+    const int64_t L = d.layers, n = n_tok * k, W = lay.fmt[(size_t) L].n_embd;
+    std::vector<uint8_t> done((size_t) n, 0), blob;
+    std::vector<NativeAct> act((size_t) n_tok);
+    std::vector<uint8_t> have((size_t) n_tok, 0);
+    uint64_t rows = 0;
+    for (int64_t i = 0; i < n; ++i) {
+        if (done[(size_t) i] || !d.net->owns(i)) continue;
+        const int32_t e = ids[i];
+        const NativeFmt& f = lay.format(L, e);
+        blob.resize((size_t) lay.blob_bytes(L, e));
+        if (!d.src->copy_blob(L, e, blob.data())) return false;
+        for (int64_t j = i; j < n;) {
+            ExpertJobMulti job{};
+            job.blob = blob.data();
+            job.fmt = lay.mixed() ? &f : nullptr;
+            for (; j < n && job.nt < MAXT; ++j) {
+                if (done[(size_t) j] || ids[j] != e || !d.net->owns(j)) continue;
+                const int64_t t = j / k;
+                if (!have[(size_t) t]) {
+                    native_quant_act(lay.fmt[(size_t) L], x_f + t * W, act[(size_t) t].bytes);
+                    have[(size_t) t] = 1;
+                }
+                job.nact[job.nt] = act[(size_t) t].bytes;
+                job.out[job.nt] = out + j * W;
+                ++job.nt;
+                done[(size_t) j] = 1;
+                ++rows;
+            }
+            if (job.nt > 0) d.pool->run_split_multi_native(lay.fmt[(size_t) L], &job, 1);
+        }
+    }
+    d.net->count_recomputed(rows);
+    return true;
+}
+}  // namespace
+
 void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, const float* weights, int64_t n_embd,
                           int64_t k, float* out) {
     (void) weights;   // clause 2: `moe_combine` applies it on the device.  Not an oversight.
@@ -2926,7 +2970,7 @@ void expert_pool_dispatch(void* user, const float* x_f, const int32_t* ids, cons
             if (!d.remote[r]->finish(out, remote_error)) {
                 d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
             }
-        if (d.net != nullptr && !d.net->finish(out, remote_error)) {
+        if (d.net != nullptr && !d.net->finish(out, remote_error) && !net_recompute(d, x_f, ids, 1, k, out)) {
             d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
         }
     }
@@ -3728,7 +3772,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             if (!d.remote[r]->finish(out, remote_error)) {
                 d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
             }
-        if (d.net != nullptr && !d.net->finish(out, remote_error)) {
+        if (d.net != nullptr && !d.net->finish(out, remote_error) && !net_recompute(d, x_f, ids, n_tok, k, out)) {
             d.failed = true; d.fail = remote_error.c_str(); d.fail_layer = d.layers; return;
         }
     }

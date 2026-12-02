@@ -15,22 +15,27 @@
 
 #include "strata/kernels/cpu/native_expert.hpp"
 #include "strata/kernels/cpu/pool.hpp"
+#include "strata/platform/sha256.hpp"
 #include "strata/platform/tcp.hpp"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace strata::core::net {
 
 inline constexpr uint32_t kMagic = 0x58454E58u;   ///< "XNEX" read as little-endian bytes 58 4E 45 58
-inline constexpr uint16_t kVersion = 3;   ///< 2: Hold / HoldOk; 3: Elem::Act, the worker's free memory
+inline constexpr uint16_t kVersion = 4;   ///< 2: Hold / HoldOk; 3: Elem::Act, the worker's free memory; 4: the layout's
+                                          ///< fingerprint in Hello, Verify / VerifyOk
 inline constexpr uint32_t kMaxTokens = 256;       ///< tokens per request (a decode window is at most 16)
 inline constexpr uint32_t kMaxEntriesPerToken = 32;
 
-enum class Msg : uint16_t { Hello = 1, HelloOk = 2, Request = 3, Result = 4, Error = 5, Bye = 6, Hold = 7, HoldOk = 8 };
+enum class Msg : uint16_t { Hello = 1, HelloOk = 2, Request = 3, Result = 4, Error = 5, Bye = 6, Hold = 7, HoldOk = 8, Verify = 9, VerifyOk = 10 };
 /// The element format of the rows on the wire.
 /// Act: each input row in the layer's CPU activation format (native_quant_act's bytes, a ggml vec_dot_type: Q8_K for the
 /// i-quants, Q8_0 / Q8_1 for others), which the worker's CPU kernels take as they are; only on the input side, and only
@@ -43,6 +48,9 @@ bool act_wire_ok(const kernels::cpu::NativeFmt& f);
 size_t act_row_bytes(const kernels::cpu::NativeFmt& f);
 /// An Elem::Act row back to floats (exact: scale x int8), for a device that takes floats (the worker's GPU slice).
 void act_to_float(const kernels::cpu::NativeFmt& f, const uint8_t* row, float* x);
+/// The SHA-256 of what the two machines' experts must share to be computed alike: each layer's types, widths and blob
+/// layout.  It tells other quantizations of one shape apart; Verify compares the weights themselves.
+platform::Sha256Digest layout_fingerprint(const std::vector<kernels::cpu::NativeFmt>& fmt);
 /// What a request's reply holds: one row per token, the weighted sum of that token's entries (Sum: the router's weights
 /// go with the request), or one row per entry, unweighted, in the entries' order (Rows: what the CPU pool writes, so the
 /// engine's combine is unchanged; five to ten times the bytes).
@@ -74,10 +82,29 @@ struct WorkerInfo {
 class Client {
 public:
     /// Connects and checks the worker's geometry against the host's (`n_embd`, `n_layers`, `n_expert`).
+    /// `layout` (layout_fingerprint's; null: not compared): a worker whose layers differ refuses.  `timeout_ms`: for the
+    /// connection, and again for the answer.  refused() then says whether a worker answered and is the wrong one.
     bool connect(const std::string& host, uint16_t port, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert,
-                 std::string& err);
+                 std::string& err, const platform::Sha256Digest* layout = nullptr, int timeout_ms = 5000);
     void close();
+    /// Ends the connection without a Bye: a peer that is gone or out of step.
+    void drop() { sock_.close(); pending_ = false; }
+    /// Ends it from another thread, so that a call waiting in this one returns.
+    void interrupt() { sock_.shutdown_both(); }
     bool connected() const { return sock_.valid(); }
+    bool refused() const { return refused_; }
+    /// The time limit of finish() and of each send (milliseconds; 30 s until set).
+    void set_timeout(int ms) { sock_.set_timeout(ms); }
+    /// With no request in flight the worker has nothing to say: a readable socket is one it closed.
+    bool idle_closed() { return !sock_.valid() || (!pending_ && sock_.wait_readable(0)); }
+    /// The worker's SHA-256 of each expert of `pairs` as it holds it (its RAM, its VRAM where that can be read back).
+    bool verify(const std::vector<std::pair<int32_t, int32_t>>& pairs, std::vector<platform::Sha256Digest>& out,
+                std::string& err);
+    /// Goes on from another connection's cumulative counters (a worker that came back).
+    void carry_counters(const Client& o) {
+        ms_begin_ += o.ms_begin_; ms_wait_ += o.ms_wait_; worker_ms_ += o.worker_ms_;
+        sent_ += o.sent_; received_ += o.received_; requests_ += o.requests_;
+    }
     const WorkerInfo& info() const { return info_; }
     bool holds(int64_t layer, int64_t expert) const { return info_.holds(layer, expert); }
     /// Asks the worker to hold `want` ((layer, expert) pairs, the host's most wanted first) and nothing else: it loads
@@ -115,7 +142,7 @@ private:
     platform::TcpSocket sock_;
     WorkerInfo info_;
     uint32_t window_ = 0;
-    bool pending_ = false;
+    bool pending_ = false, refused_ = false;
     int64_t pending_tok_ = 0, pending_entries_ = 0;
     Reply pending_reply_ = Reply::Sum;
     Elem pending_out_ = Elem::F32;
@@ -154,6 +181,9 @@ struct WorkerConfig {
     /// Called once per request, before the blobs are asked, with the request's experts (a file source ages the blobs it
     /// assembled for the layer before; the pointers `blob` returns then stay valid until the next call).  Optional.
     std::function<void(int64_t layer, const int32_t* experts, int64_t n)> begin_layer;
+    /// Optional: the bytes of (layer, expert) as they are held, where `blob` is not what computes it (a GPU's copy), for
+    /// Verify.  False: `blob`'s are taken.
+    std::function<bool(int64_t layer, int64_t expert, std::vector<uint8_t>& bytes)> held_copy;
     /// Optional: a device that computes the experts it holds beside the CPU pool (the caller's; it outlives the worker).
     Accelerator* accel = nullptr;
     /// Optional: a host's Hold.  Loads `want` (most wanted first) as far as the machine holds it and drops what it held
@@ -205,18 +235,49 @@ namespace strata::core {
 /// bytes; rounds the expert outputs to FP16, which the engine's checks have not seen).
 class NetExperts {
 public:
+    NetExperts() = default;
+    ~NetExperts();
+    NetExperts(const NetExperts&) = delete;
+    NetExperts& operator=(const NetExperts&) = delete;
+
+    /// True with a worker connected, and also when none answered: the host then starts without it and takes it in when it
+    /// comes (online() tells).  False with `err`: a worker answered and is the wrong one (another model or version).
     bool open(const std::string& host, uint16_t port, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert,
               bool fp16_rows, std::string& err);
-    void close() { client_.close(); }
-    bool is_open() const { return client_.connected(); }
+    void close();
+    /// open() was called and the address is a worker's: the dispatch asks this tier, also while the worker is away.
+    bool configured() const { return configured_; }
+    bool online() const { return client_.connected(); }
     /// The worker holds (layer, expert): a CPU-served entry for it goes over the link.
     bool holds(int64_t layer, int32_t expert) const { return client_.connected() && client_.holds(layer, expert); }
+    /// The bytes of (layer, expert) on this host, for comparing them with the worker's.  Called from the reconnecting
+    /// thread too.
+    using BlobFn = std::function<bool(int64_t layer, int64_t expert, std::vector<uint8_t>& bytes)>;
+    /// `up`: the worker's experts are its again (held() answers for them); else it is gone.  On the engine's thread.
+    using ChangeFn = std::function<void(bool up)>;
     /// The split: the worker holds the experts this host would read from its files and no others.  `ranked`: every
     /// (layer, expert) pair, the most used first (the profile; remote_ranking spreads the rest); `local(layer, expert)`:
     /// the host keeps it in its VRAM or RAM.  The worker loads the others, the most used first, as far as its GPU and RAM
-    /// take them; `held` then counts the pairs it holds.  False with `err` when the worker refuses.
+    /// take them; `held` then counts the pairs it holds.  A sample of them (one a layer and 16 more) is compared with
+    /// `blob`'s bytes by SHA-256.  False with `err` when the worker refuses or holds other weights.  With the worker away
+    /// it only remembers what to ask for (held 0, true).
     bool assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
-                const std::function<bool(int64_t, int64_t)>& local, int64_t& held, std::string& err);
+                const std::function<bool(int64_t, int64_t)>& local, int64_t& held, std::string& err, BlobFn blob = {},
+                ChangeFn change = {});
+    /// A reply is about to start, on the engine's thread: takes in a worker that has come back (a thread of this tier
+    /// reconnects, has it load its experts again and compares them meanwhile) and notices one that closed.
+    void between_replies();
+    /// No reply runs from here until the next between_replies(): a thread looks after the link meanwhile, every 2 s, so a
+    /// worker that closed or came back while nobody asks anything is noticed and taken in then.  `say` gets the state
+    /// when it changes (state_news()'s words); it is called on that thread, never while a reply runs.
+    void idle(const std::function<void(const std::string&)>& say);
+    /// Entries computed on this host because the worker did not answer, and how often it was lost.
+    uint64_t recomputed() const { return recomputed_; }
+    uint64_t losses() const { return losses_; }
+    void count_recomputed(uint64_t n) { recomputed_ += n; }
+    /// The state for the server's status when it changed since the last call, else "" ("online", "offline").  Printed by
+    /// the engines between whole lines, as the downgrades are.
+    std::string state_news();
     /// The RAM to leave beside this host's RAM copy of the experts.  `usual`: the headroom without a worker (kept for
     /// the page cache of the experts read from the files).  When the experts outside the VRAM cache (`outside` bytes) fit
     /// this host's copy with a smaller headroom (4 GiB; `budget` caps the copy, 0: none) together with what the worker
@@ -232,7 +293,10 @@ public:
     /// claimed entries, so the combine's w x row gives the sum.  Only the tokens with a claimed entry are sent.
     bool begin(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
                std::string& err, const float* w = nullptr);
+    /// A worker that cannot be reached while sending claims nothing (true all the same): the CPU computes the entries.
     bool owns(int64_t i) const { return i >= 0 && i < (int64_t) claimed_.size() && claimed_[(size_t) i] != 0; }
+    /// False with `err` when the worker did not answer in time, or at all: the link is dropped, `out` is as it was and
+    /// owns() still names the entries, which the caller computes itself (the dispatch does, in net_recompute).
     bool finish(float* out, std::string& err);
     const net::Client& client() const { return client_; }
     uint64_t claimed_entries() const { return claimed_total_; }
@@ -250,6 +314,40 @@ public:
     std::string report(const Stats& since, double rounds) const;
 
 private:
+    bool connect_to(net::Client& c, std::string& err, int timeout_ms) const;
+    void tend();         ///< between_replies' work: the engine's thread, or the watcher while idle_ (under turn_)
+    void watch_loop();
+    /// The sample's hashes, the worker's against this host's.  False with `err`: other weights, or no answer (`wrong` tells).
+    bool check_weights(net::Client& c, bool& wrong, std::string& err) const;
+    void lose(const std::string& why);
+    void start_retry();
+    void retry_loop();
+    int reply_timeout_ms() const;
+
+    bool configured_ = false;
+    std::string host_;
+    uint16_t port_ = 0;
+    uint32_t n_layers_ = 0, n_expert_ = 0;
+    platform::Sha256Digest layout_{};
+    bool have_layout_ = false;
+    std::vector<kernels::cpu::NativeFmt> fmt_;
+    std::vector<std::pair<int32_t, int32_t>> want_;
+    BlobFn blob_;
+    ChangeFn change_;
+    double slowest_ms_ = 0;       ///< the slowest reply lately (it fades): what the time limit follows
+    uint64_t replies_ = 0, recomputed_ = 0, losses_ = 0;
+    std::string state_, state_said_;
+    // the reconnecting thread: `next_` is ready once `ready_` is set, and is the engine thread's from then on
+    std::thread retry_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool stop_ = false, ready_ = false;
+    // the watcher: it touches the link only under turn_ and while idle_, which between_replies() ends under turn_
+    std::thread watch_;
+    std::mutex turn_;
+    bool idle_ = false;
+    std::function<void(const std::string&)> say_;
+    net::Client next_;
     net::Client client_;
     bool fp16_ = false, pending_ = false, act_inputs_ = false;
     int64_t n_embd_ = 0;

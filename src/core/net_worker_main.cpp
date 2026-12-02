@@ -286,6 +286,16 @@ int main(int argc, char** argv) {
         };
     }
     cfg.begin_layer = [&src](int64_t l, const int32_t* ids, int64_t n) { src.begin_layer(l, ids, n); };
+    // Verify: an expert on the GPU is compared as the GPU holds it, where its VRAM can be read back (else the file's bytes)
+    cfg.held_copy = [&](int64_t l, int64_t e, std::vector<uint8_t>& bytes) {
+        if (gpu.remote.device() < 0 || !gpu.remote.holds(l, (int32_t) e)) return false;
+        bytes.resize((size_t) lay.blob_bytes(l, e));
+        const int32_t li = (int32_t) l, ei = (int32_t) e;
+        uint8_t* dst = bytes.data();
+        uint8_t hit = 0;
+        std::string e2;
+        return gpu.remote.copy_cached_blobs(&li, &ei, &dst, 1, &hit, e2) && hit != 0;
+    };
     // what the host sizes its own copy by: this machine's free RAM, and the GPU's free VRAM when it takes experts
     cfg.memory = [&](uint64_t& ram, uint64_t& vram) {
         const auto m = strata::core::sample_host_memory();

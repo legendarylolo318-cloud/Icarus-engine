@@ -635,6 +635,7 @@ public:
     int64_t ram_adapts() const { return complement_ != nullptr ? complement_->ram_adapts() : 0; }
     /// --net-experts: the connection to the worker (null without one)
     const NetExperts* net_experts() const { return net_.get(); }
+    NetExperts* net_experts() { return net_.get(); }
     /// ...of them, copied out of a stage buffer
     int64_t ram_staged() const { return complement_ != nullptr ? complement_->ram_staged() : 0; }
     /// The layer split's first blocks after GPU 0's (empty: one GPU).

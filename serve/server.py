@@ -1390,6 +1390,16 @@ class StrataEngine:
         self.pump = threading.Thread(target=self._pump, daemon=True)
         self.pump.start()
 
+    def _net_helper(self, state: str) -> None:
+        """The network worker's state as the engine says it between requests ("online", "offline"): kept for GET
+        /v1/status and said when it changed."""
+        old, self.info["net_helper"] = self.info.get("net_helper"), state
+        if state == "offline" and old != "offline":
+            print("[xestrata] WARNING: the network helper is gone: this PC computes its experts itself, slower, until it "
+                  "is back (it is tried again in the background)", flush=True)
+        elif state == "online" and old == "offline":
+            print("[xestrata] the network helper is back", flush=True)
+
     def _pump(self):
         proc, lines = self.proc, self.lines             # this process's: a restart replaces both (#344)
         self.__dict__.setdefault("lp_lines", LPLines())   # (token id, LP line): logprobs
@@ -1400,6 +1410,9 @@ class StrataEngine:
         slot_q: list[queue.Queue] = getattr(self, "slot_q", [])
         line = None
         for line in proc.stdout:
+            if line.startswith("INFO net_helper="):       # --net-experts: no request's answer, whoever reads the queue
+                self._net_helper(line.split("=", 1)[1].strip())
+                continue
             if held is not None and not line.startswith("LP "):   # no LP line for it after all
                 lines.put(held)
                 held = None
@@ -5717,6 +5730,8 @@ class Service:
             "engine": (getattr(self.engine, "info", {}) or {}).get("version"),
             # the slower paths an engine fell back to (serve/downgrades.py): key -> the engine that reported it
             "downgrades": downgrades.snapshot(),
+            # --net-experts: "online" or "offline" (this PC computes the helper's experts); null without a helper
+            "net_helper": (getattr(self.engine, "info", {}) or {}).get("net_helper"),
             "training": lora_train_api.status_row(self),
             "started": int(self.started_at), "uptime_s": int(time.time() - self.started_at),
             "cache_max_tokens": ctx,

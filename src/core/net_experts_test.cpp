@@ -12,11 +12,15 @@
 
 #include "strata/core/net_experts.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <thread>
 #include <vector>
@@ -36,6 +40,11 @@ constexpr int kLayers = 3, kExperts = 16, kBlobs = 6;
 }  // namespace
 
 int main() {
+#if defined(_WIN32)
+    _putenv_s("XESTRATA_NET_TIMEOUT_MS", "400");
+#else
+    setenv("XESTRATA_NET_TIMEOUT_MS", "400", 1);
+#endif
     std::string err;
     cpu::NativeFmt f;
     // Q4_0 gate/up and down: a type every ggml-cpu build has a dot product for
@@ -264,6 +273,138 @@ int main() {
         ne.close();
         hstop = true;
         hs.join();
+    }
+    // SHA-256 against FIPS 180-4's examples, in one piece and byte by byte
+    {
+        const auto hex = [](const strata::platform::Sha256Digest& d) {
+            std::string o;
+            char b[3];
+            for (const uint8_t v : d) { std::snprintf(b, sizeof b, "%02x", v); o += b; }
+            return o;
+        };
+        const std::string two = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+        check(hex(strata::platform::sha256("abc", 3)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 of abc");
+        check(hex(strata::platform::sha256("", 0)) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "SHA-256 of nothing");
+        strata::platform::Sha256 h;
+        for (const char c : two) h.update(&c, 1);
+        check(hex(h.finish()) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "SHA-256 in pieces");
+    }
+
+    // a lost worker: the layout and the weights compared, a worker that stops answering, a stranger that says nothing, and
+    // the worker coming back between two replies (XESTRATA_NET_TIMEOUT_MS, set by main's first lines, is 400 ms)
+    {
+        std::vector<uint8_t> held((size_t) (kLayers * kExperts), 0);
+        std::atomic<int> stall_ms{0};
+        std::atomic<bool> other_weights{false};
+        net::WorkerConfig hc;
+        hc.n_layers = kLayers;
+        hc.n_expert = kExperts;
+        hc.fmt.assign((size_t) kLayers, f);
+        hc.holds = [&](int64_t l, int64_t e) { return held[(size_t) (l * kExperts + e)] != 0; };
+        hc.blob = [&](int64_t l, int64_t e) -> const uint8_t* {
+            const int64_t i = l * kExperts + e + (other_weights ? 1 : 0);
+            return held[(size_t) (l * kExperts + e)] ? blobs[(size_t) (i % kBlobs)].data() : nullptr;
+        };
+        hc.begin_layer = [&](int64_t, const int32_t*, int64_t) {
+            if (const int ms = stall_ms.exchange(0); ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        };
+        hc.assign = [&](const std::vector<std::pair<int32_t, int32_t>>& want, std::string&) {
+            std::fill(held.begin(), held.end(), 0);
+            for (const auto& [l, e] : want) held[(size_t) (l * kExperts + e)] = 1;
+            return true;
+        };
+        hc.on_disconnect = [&] { std::fill(held.begin(), held.end(), 0); };
+        net::Worker hw(hc, pool);
+        check(hw.listen("127.0.0.1", 0, err), "listen (lost worker)");
+        std::atomic<bool> hstop{false};
+        std::thread hs([&] { hw.serve(hstop); });
+
+        {   // the same shape, another down type: refused at Hello, and said to be the wrong worker
+            cpu::NativeFmt g;
+            check(cpu::native_fmt(GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, cpu::H, cpu::FF, g, err), "a second format");
+            const auto wrong = net::layout_fingerprint(std::vector<cpu::NativeFmt>((size_t) kLayers, g));
+            const auto right = net::layout_fingerprint(std::vector<cpu::NativeFmt>((size_t) kLayers, f));
+            net::Client c;
+            check(!c.connect("127.0.0.1", hw.port(), (uint32_t) cpu::H, kLayers, kExperts, err, &wrong) && c.refused(), "another layout is refused");
+            check(c.connect("127.0.0.1", hw.port(), (uint32_t) cpu::H, kLayers, kExperts, err, &right) && !c.refused(), "the same layout is taken");
+            c.close();
+        }
+        {   // a stranger that connects and says nothing keeps the worker for at most its 5 s
+            strata::platform::TcpSocket silent;
+            check(strata::platform::tcp_connect("127.0.0.1", hw.port(), silent, err), "a silent stranger connects");
+            net::Client c;
+            check(c.connect("127.0.0.1", hw.port(), (uint32_t) cpu::H, kLayers, kExperts, err, nullptr, 9000), "a host gets in after it");
+            c.close();
+        }
+        const auto blob = [&](int64_t l, int64_t e, std::vector<uint8_t>& b) { b = blobs[(size_t) ((l * kExperts + e) % kBlobs)]; return true; };
+        const auto local = [](int64_t, int64_t e) { return e % 2 == 0; };
+        {
+            strata::core::NetExperts ne;
+            int64_t n = 0;
+            other_weights = true;
+            check(ne.open("127.0.0.1", hw.port(), (uint32_t) cpu::H, kLayers, kExperts, false, err), "open (other weights)");
+            check(!ne.assign({}, local, n, err, blob) && err.find("weights") != std::string::npos, "other weights are noticed");
+            other_weights = false;
+        }
+        strata::core::NetExperts ne;
+        int64_t n = 0;
+        std::vector<bool> changes;
+        check(ne.open("127.0.0.1", hw.port(), (uint32_t) cpu::H, kLayers, kExperts, false, err) && ne.online(), "open (lost worker)");
+        check(ne.assign({}, local, n, err, blob, [&](bool up) { changes.push_back(up); }) && n == kLayers * kExperts / 2, "assign and compare");
+        check(ne.state_news() == "online" && ne.state_news().empty(), "the state is news once");
+        std::vector<float> x((size_t) cpu::H, 0.25f), out((size_t) (2 * cpu::H), 7.0f), ref((size_t) (2 * cpu::H), 0.0f);
+        const int32_t ids[2] = {3, 2};
+        check(ne.begin(1, x.data(), ids, 1, 2, nullptr, err) && ne.finish(ref.data(), err), "a reply before the loss");
+        stall_ms = 1500;
+        check(ne.begin(1, x.data(), ids, 1, 2, nullptr, err), "a request to a worker about to stall");
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool answered = ne.finish(out.data(), err);
+        const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        check(!answered && waited < 1.2, "a stalled worker is given up in time");
+        check(ne.owns(0) && !ne.owns(1) && out[0] == 7.0f, "the caller still knows what to compute, the rows untouched");
+        check(!ne.online() && !ne.holds(1, 3) && ne.losses() == 1 && ne.state_news() == "offline", "offline after it");
+        check(ne.begin(1, x.data(), ids, 1, 2, nullptr, err) && !ne.owns(0) && ne.finish(out.data(), err), "nothing is claimed while it is away");
+        bool back = false;
+        for (int i = 0; i < 150 && !back; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            ne.between_replies();
+            back = ne.online();
+        }
+        check(back && ne.holds(1, 3) && changes == std::vector<bool>({false, true}) && ne.state_news() == "online", "it comes back by itself");
+        check(ne.begin(1, x.data(), ids, 1, 2, nullptr, err) && ne.owns(0) && ne.finish(out.data(), err) &&
+                  std::memcmp(out.data(), ref.data(), (size_t) cpu::H * sizeof(float)) == 0, "and answers as before, bit for bit");
+        // the worker ends while nobody asks anything, and serves again: both noticed without a request
+        std::mutex said_mu;
+        std::vector<std::string> said;
+        const auto wait_said = [&](size_t n) {
+            for (int i = 0; i < 200; ++i) {
+                { const std::lock_guard<std::mutex> lock(said_mu); if (said.size() >= n) return true; }
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            return false;
+        };
+        ne.idle([&](const std::string& s) { const std::lock_guard<std::mutex> lock(said_mu); said.push_back(s); });
+        hstop = true;
+        hs.join();
+        check(wait_said(1) && said[0] == "offline", "a worker that closed is noticed while idle");
+        std::atomic<bool> hstop2{false};
+        {
+            std::thread hs2([&] { hw.serve(hstop2); });   // the same worker serves again: its port stayed open meanwhile
+            check(wait_said(2) && said[1] == "online", "and taken in again while idle");
+            ne.between_replies();
+            check(ne.online() && ne.begin(1, x.data(), ids, 1, 2, nullptr, err) && ne.owns(0) && ne.finish(out.data(), err) &&
+                      std::memcmp(out.data(), ref.data(), (size_t) cpu::H * sizeof(float)) == 0, "the first reply then uses it");
+            hstop2 = true;
+            hs2.join();
+        }
+        ne.between_replies();
+        check(!ne.online() && ne.losses() == 3, "a worker that closed is noticed between replies");
+        const auto c0 = std::chrono::steady_clock::now();
+        ne.close();
+        check(std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count() < 4.0, "close() ends the retries");
+        // no worker at all at the start: the host starts without it
+        strata::core::NetExperts none;
+        check(none.open("127.0.0.1", 1, (uint32_t) cpu::H, kLayers, kExperts, false, err) && none.configured() && !none.online(), "no worker at the start");
     }
     if (failures != 0) { std::fprintf(stderr, "net_experts_test: %d failure(s)\n", failures); return 1; }
     std::printf("net_experts_test: %d replies checked, %llu requests served\n", compared,
