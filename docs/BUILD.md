@@ -323,7 +323,7 @@ It prints other choices too, as in `./setup.sh --packages fedora45/intel,amd --l
 
 | Choice | Ubuntu 26.04 | Fedora 44 / 45 | Arch |
 | --- | --- | --- | --- |
-| common (free, contrib-llvm) | `python3-venv git cmake ninja-build build-essential lld libhwloc-dev libzstd-dev opencl-headers libblosc2-dev` | `python3 git cmake ninja-build gcc-c++ lld hwloc-devel libzstd-devel libzstd-static opencl-headers blosc2-devel` | `python base-devel git cmake ninja lld hwloc zstd opencl-headers blosc2` |
+| common (free, contrib-llvm) | `python3-venv git cmake ninja-build build-essential lld libhwloc-dev libzstd-dev libssl-dev opencl-headers libblosc2-dev` | `python3 git cmake ninja-build gcc-c++ lld hwloc-devel libzstd-devel libzstd-static openssl-devel opencl-headers blosc2-devel` | `python base-devel git cmake ninja lld hwloc zstd openssl opencl-headers blosc2` |
 | Intel GPUs | `libze1 libze-intel-gpu1 libigc2 libigdfcl2` | `oneapi-level-zero oneapi-level-zero-devel intel-level-zero` | `level-zero-loader intel-compute-runtime` |
 | Intel GPUs (contrib-llvm) | `intel-oneapi-mkl-sycl-devel` | `intel-oneapi-mkl-sycl-devel` | none (oneMKL is not in Arch's repositories) |
 | AMD GPUs (free, contrib-llvm) | `libamdhip64-dev rocm-device-libs-21 clang-21 libclang-rt-21-dev librocblas-dev libhipblaslt-dev libhipblas-common-dev` | `rocm-hip-devel rocm-device-libs rocm-clang rocm-clang-runtime-devel rocblas-devel hipblaslt-devel hipblas-common-devel` | `hip-runtime-amd rocm-device-libs rocm-llvm rocblas hipblaslt hipblas-common` |
@@ -425,6 +425,14 @@ Every variant has AMD code for the GPUs the distribution's rocBLAS (ROCm 7.1; Fe
 - CUDA 13 builds no Pascal (sm_60, sm_61) or Volta (sm_70) code: a P100, P40 or V100 takes cuda12.4.
 - intel/llvm 7.2.0's SYCL has no name above sm_90: newer GPUs (an RTX 50) run sm_90's PTX, which their driver compiles.
 - The PTX is the toolkit's version, so the driver must support that CUDA version.
+
+### The portable archive
+
+`tools/package/portable.sh DEB` makes `xestrata-<variant>-<version>-linux-x86_64.tar.zst` from the Ubuntu package: the same programs, with Ubuntu's libssl, libcrypto, libblosc2 and libhwloc beside them, which other distributions have in other versions, and their licenses. GPU makers' libraries and drivers stay the system's. `tools/package/install.sh` in it installs for one user without administrator rights: the program into `~/.local/lib/xestrata`, the Python packages into a venv there, the command into `~/.local/bin/xestrata`. It stops where the glibc is older than the programs need, or the processor has no AVX2.
+
+```bash
+tools/package/portable.sh build/pkg/ubuntu26.04-free/xestrata-free_VERSION_amd64.deb
+```
 
 ### The Windows 7z
 

@@ -40,6 +40,13 @@
 #include "strata/platform/env.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -195,6 +202,42 @@ private:
     std::string why_;
 };
 
+/// Keeps this machine from going to sleep while a host's experts are here.  The lid is left alone: closing a laptop still
+/// puts it to sleep.
+class KeepAwake {
+public:
+    ~KeepAwake() { off(); }
+    void on() {
+#if defined(_WIN32)
+        SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+#elif defined(__linux__)
+        // systemd-inhibit holds the block as long as its command runs: cat, which ends when this pipe closes, also when
+        // this process is killed
+        if (pipe_ == nullptr)
+            pipe_ = popen("exec systemd-inhibit --what=sleep:idle --who=XeStrata --why='a PC is using this one as its helper' "
+                          "--mode=block cat > /dev/null 2>&1", "we");
+#endif
+    }
+    void off() {
+#if defined(_WIN32)
+        SetThreadExecutionState(ES_CONTINUOUS);
+#elif defined(__linux__)
+        if (pipe_ == nullptr) return;
+        if (pclose(pipe_) != 0 && !told_) {
+            told_ = true;
+            std::printf("xestrata-net-worker: this system did not let the worker keep it awake (systemd-inhibit)\n");
+        }
+        pipe_ = nullptr;
+#endif
+    }
+
+private:
+#if defined(__linux__)
+    std::FILE* pipe_ = nullptr;
+#endif
+    bool told_ = false;
+};
+
 std::atomic<bool> g_stop{false};
 void on_signal(int) { g_stop = true; }
 
@@ -204,6 +247,7 @@ void usage() {
                  "       xestrata-net-worker [--allow ADDR[,ADDR...]] [--cache DIR|off] [--cache-gib G] [options]\n"
                  "       xestrata-net-worker --model MODEL.gguf [--allow ADDR...] [--from-layer N] [--hold-all] [--mtp] [options]\n"
                  "--insecure: no encryption and no pairing (not recommended); without --model it needs --allow\n"
+                 "--no-keep-awake: this machine may go to sleep while a host uses it\n"
                  "options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D] [--ram-gib G]\n"
                  "Without --model this machine needs no model files: the paired host sends what it is to hold.\n");
 }
@@ -216,7 +260,7 @@ int main(int argc, char** argv) {
     double cache_gib = 64;
     int port = 5555, from_layer = 0, workers = 0, gpu_experts = 0, gpu_device = 0;
     double ram_gib = -1;
-    bool with_mtp = false, hold_all = false, pair = false, insecure = false;
+    bool with_mtp = false, hold_all = false, pair = false, insecure = false, keep_awake = true;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&](std::string& dst) { if (i + 1 >= argc) return false; dst = argv[++i]; return true; };
@@ -228,6 +272,7 @@ int main(int argc, char** argv) {
                                                                       ? -1 : std::atoi(argv[i + 1])) != 0 && ++i)
                       : a == "--ram-gib" ? (i + 1 < argc && (ram_gib = std::atof(argv[++i])) >= 0)
                       : a == "--pair" ? (pair = true) : a == "--insecure" ? (insecure = true)
+                      : a == "--no-keep-awake" ? !(keep_awake = false)
                       : a == "--allow" ? next(allow) : a == "--cache" ? next(cache)
                       : a == "--cache-gib" ? (i + 1 < argc && (cache_gib = std::atof(argv[++i])) >= 0)
                       : a == "--hold-all" ? (hold_all = true)
@@ -400,7 +445,9 @@ int main(int argc, char** argv) {
         std::fill(in_ram.begin(), in_ram.end(), 0);
         std::fill(ram_ptr.begin(), ram_ptr.end(), nullptr);
     };
+    KeepAwake awake;
     auto assign = [&](const std::vector<std::pair<int32_t, int32_t>>& asked, net::HostBlobs& from, std::string& why) -> bool {
+        if (keep_awake) awake.on();
         if (!streams) return load(asked, why);
         release();   // what is free is measured without the last slice
         uint64_t room = ram_budget(), want = 0, planned = 0;
@@ -489,6 +536,7 @@ int main(int argc, char** argv) {
         cfg.assign = assign;
         // the host went away: its slice goes back to this machine (a new host's Hold loads one again)
         cfg.on_disconnect = [&] {
+            awake.off();
             if (gpu.remote.device() < 0 && arena == nullptr) return;
             release();
             std::printf("xestrata-net-worker: the host disconnected; its experts' RAM and VRAM are free again\n");

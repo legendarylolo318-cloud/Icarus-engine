@@ -2981,6 +2981,28 @@
    "default": ""
   },
   {
+   "name": "net-helper",
+   "label": "Helper PC: the address of another PC on your wired network that keeps a part of the model",
+   "kind": "text",
+   "place": "advanced",
+   "pattern": "no|[A-Za-z0-9._-]+(:[0-9]{1,5})?",
+   "hint": "(none) e.g. 192.168.1.20",
+   "takes": "an address (HOST or HOST:PORT) or no",
+   "default": ""
+  },
+  {
+   "name": "net-helper-insecure",
+   "label": "Do not encrypt the link to the helper (not recommended)",
+   "kind": "flag",
+   "place": "advanced",
+   "when": [
+    "net-helper!=",
+    "net-helper!=no"
+   ],
+   "about": "Keep this off unless the network is yours alone: encryption costs about 1% of the speed.",
+   "default": false
+  },
+  {
    "name": "parallel",
    "label": "Requests decoded together (each takes VRAM from the expert cache)",
    "kind": "int",

@@ -700,6 +700,24 @@ let ``inspecting a file shows what setup read`` () =
     Assert.Contains([ "--inspect"; "hf:a/b" ], setup.Collected)
 
 [<AvaloniaFact>]
+let ``the helper page asks setup, and a code is typed`` () =
+    english ()
+    let setup = FakeSetup(described.Value, function [ "--helper"; "pair" ] -> [ Say "  K7QF-2MXA" ] | _ -> [])
+    let w = open' setup
+    click w "Helper PC ..."
+    click w "Show a pairing code"
+    waitFor "the code" (fun () -> all<TextBox> w |> List.tryFind (fun b -> b.IsReadOnly && not (isNull b.Text) && b.Text.Contains "K7QF-2MXA")) |> ignore
+    Assert.Contains([ "--helper"; "pair" ], setup.Collected)
+    (all<TextBox> w |> List.find (fun b -> b.PlaceholderText = "the helper's address, e.g. 192.168.1.20")).Text <- " pc "
+    click w "Pair ..."
+    Assert.Equal<string list>([ "--pair-helper"; "pc" ], setup.Last.Args)
+    setup.Last.Say(Ask("The code", [], ""))
+    let box = waitFor "the code's field" (fun () -> all<TextBox> w |> List.tryFind (fun b -> visible b && not b.IsReadOnly))
+    box.Text <- " ABCD "
+    click w "OK"
+    Assert.Equal<string list>([ "ABCD" ], List.ofSeq setup.Last.Answers)
+
+[<AvaloniaFact>]
 let ``removing the data runs setup's remove`` () =
     english ()
     let setup = FakeSetup(described.Value, none)
@@ -741,6 +759,7 @@ let ``every page is made in every language`` () =
             for label, page in
                 [ "home.ownFiles", "Install from files on this PC ..."
                   "home.inspectAModelFile", "Inspect a model file ..."
+                  "home.helper", "Helper PC ..."
                   "home.images", "Images ..."
                   "home.measure", "Measure ..."
                   "home.startWithOptions", "Start with options ..." ] do

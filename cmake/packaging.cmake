@@ -50,8 +50,8 @@ set(_pkg_engine ${CMAKE_INSTALL_LIBDIR}/xestrata/engine)
 set(_pkg_engine_abs ${CMAKE_INSTALL_FULL_LIBDIR}/xestrata/engine)
 
 # ---- the engine
-set_target_properties(strata strata-image strata-vision PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
-install(TARGETS strata strata-image strata-vision RUNTIME DESTINATION ${_pkg_engine})
+set_target_properties(strata strata-image strata-vision xestrata-net-worker PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
+install(TARGETS strata strata-image strata-vision xestrata-net-worker RUNTIME DESTINATION ${_pkg_engine})
 # the SYCL runtime the engine was built with: what libsycl loads for Level Zero and HIP (and CUDA in the contrib mode).
 # (tools/intel_llvm_build.py builds no libsycl-jit: libsycl opens it only to compile kernels from source.)
 get_filename_component(_pkg_sycl_lib "${CMAKE_CXX_COMPILER}" DIRECTORY)

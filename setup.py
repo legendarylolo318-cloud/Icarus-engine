@@ -78,6 +78,7 @@ from typing import Any, NamedTuple, NoReturn
 
 from serve import download as download_core
 from serve import envvars, gpu_select, hardware, kernel_check, model_terms, places, release_check, settings
+from serve import net_helper
 from serve import sync_models
 from serve import autotune
 from serve import option_values as OV
@@ -2029,6 +2030,7 @@ def esp_download(data: Path) -> Path | None:
 VISION = {"gpu": {"max_tokens": 1024, "reserve_mib": 700},
           "cpu": {"max_tokens": 300, "reserve_mib": 700}}
 EXE = "xestrata-engine.exe" if WIN else "xestrata-engine"
+WORKER_EXE = "xestrata-net-worker.exe" if WIN else "xestrata-net-worker"   # this PC as a helper (--helper)
 IMAGE_EXE = "xestrata-image.exe" if WIN else "xestrata-image"   # the image engine (serve/images.py), built with it
 # the picture reader: the engine's own vision encoder (strata-vision, built with the engine), on the GPU with "gpu"
 # true in its config and on the CPU without
@@ -2292,6 +2294,106 @@ def ram_reserve_args(a) -> list:
     """The engines' --ram-reserve-mib for setup's --ram-reserve-gib (none without it); the server gives the image
     engine the same (XESTRATA_RAM_RESERVE_MIB)."""
     return ["--ram-reserve-mib", str(int(a.ram_reserve_gib * 1024))] if a.ram_reserve_gib else []
+
+
+def engine_env(lib_dirs: list) -> dict:
+    """The environment the engine's programs run in: its libraries first."""
+    env = dict(os.environ)
+    if lib_dirs:
+        var = "PATH" if WIN else "LD_LIBRARY_PATH"
+        env[var] = os.pathsep.join([*lib_dirs, env.get(var, "")])
+    return env
+
+
+def pair_helper(eng: Path, lib_dirs: list, address: str, yes: bool) -> bool:
+    """Asks whether this PC is paired with the helper at `address` (engine --net-check) and pairs it, with the code the
+    user types, where it is not.  False: it is not paired."""
+    got = net_helper.split_address(address)
+    if got is None:
+        fail(f"the helper's address is HOST or HOST:PORT, not {address!r}")
+    where, env = f"{got[0]}:{got[1]}", engine_env(lib_dirs)
+    r = subprocess.run([str(eng / EXE), "--net-check", where], env=env, capture_output=True, text=True)
+    if r.returncode == 0:
+        ok(f"paired with the helper {where}")
+        return True
+    if r.returncode != 3:
+        warn(f"the helper {where} does not answer ({(r.stdout + r.stderr).strip()[:200]}): is it on, with {SETUP_CMD} "
+             f"--helper on, and its firewall open?  Pair later with {SETUP_CMD} --pair-helper {where}")
+        return False
+    if yes:
+        warn(f"this PC is not paired with the helper {where}: {SETUP_CMD} --pair-helper {where}")
+        return False
+    say(f"  This PC is not paired with {where} yet.  On the helper run {SETUP_CMD} --helper pair and type its code here.")
+    code = ask("The code (26 letters and digits; empty: later)", [], "", False, free=True)
+    if not code:
+        warn(f"not paired: {SETUP_CMD} --pair-helper {where}")
+        return False
+    r = subprocess.run([str(eng / EXE), "--net-pair", where], env=env, input=code + "\n", capture_output=True, text=True)
+    if r.returncode != 0:
+        warn((r.stderr or r.stdout).strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else "not paired")
+        return False
+    ok(f"paired with the helper {where}")
+    return True
+
+
+def net_helper_args(a, eng: Path, lib_dirs: list) -> list:
+    """The engine's arguments for --net-helper (none without it), paired when it answers."""
+    args: list = []
+    where, insecure = getattr(a, "net_helper", None), bool(getattr(a, "net_helper_insecure", False))
+    if where and where != "no":
+        if not insecure:
+            pair_helper(eng, lib_dirs, where, a.yes)
+        net_helper.set_host_args(args, where, insecure)
+    return args
+
+
+def helper_action(a) -> int:
+    """--helper: this PC as another PC's helper."""
+    if WIN or not net_helper.has_systemd():
+        fail("--helper sets up a service of this user with systemd, which this PC does not have",
+             "start xestrata-net-worker by hand (docs/NET_EXPERTS.md)")
+    eng = packaged_engine_dir()
+    stamp = eng / "BUILD.json"
+    exe = eng / WORKER_EXE
+    if a.helper != "off" and not exe.exists():
+        fail(f"{exe} is not there", "set XeStrata up on this PC first" if not PACKAGED else "reinstall the package")
+    lib_dirs = list(json.loads(stamp.read_text(encoding="utf-8")).get("lib_dirs", [])) if stamp.exists() else []
+    if a.helper == "off":
+        why = net_helper.turn_off()
+        if why:
+            fail(f"the helper service could not be stopped: {why}")
+        ok("this PC is no helper: its service is stopped and gone (the pairing and the cached experts stay)")
+        return 0
+    if a.helper == "pair":
+        if not net_helper.is_on():
+            fail("the helper service is not running, so no PC could use the code", f"{SETUP_CMD} --helper on")
+        r = subprocess.run([str(exe), "--pair"], env=engine_env(lib_dirs), capture_output=True, text=True)
+        for line in (r.stdout or r.stderr).strip().splitlines():
+            say(line)
+        return r.returncode
+    if a.helper == "on":
+        why = net_helper.turn_on(exe, lib_dirs, net_helper.worker_args(allow=a.helper_allow or ""))
+        if why:
+            fail(f"the helper service could not be started: {why}")
+        time.sleep(3)
+    on = net_helper.is_on()
+    (ok if on else warn)("the helper service is running and starts by itself when you log in" if on
+                         else "the helper service is not running")
+    if not on:
+        if text := net_helper.log():
+            say(text)
+        return 1 if a.helper == "on" else 0
+    for x in net_helper.addresses():
+        say(f"  Its address for the other PC:  {x}:{net_helper.PORT}")
+    if not net_helper.starts_before_login():
+        say("  To have it start before anyone logs in:  loginctl enable-linger")
+    if cmds := net_helper.firewall_note():
+        say("  A firewall is running here.  If the other PC cannot reach this one, open the port (on a network you trust):")
+        for c in cmds:
+            say(f"    {c}")
+    if a.helper == "on":
+        say(f"  Then pair the other PC:  {SETUP_CMD} --helper pair  here, and --net-helper ADDRESS there")
+    return 0
 
 
 def usable_ram_gb(a=None) -> float:
@@ -2669,7 +2771,7 @@ def elf_needed(path) -> list:
 def engine_files(eng: Path) -> list:
     """The engine's executables and the libraries bundled beside it (the engine folder's lib/), whose linked names
     say what the GPU makers' runtimes must provide."""
-    out = [p for p in (eng / EXE, eng / IMAGE_EXE, eng / VISION_EXE) if p.is_file()]
+    out = [p for p in (eng / EXE, eng / IMAGE_EXE, eng / VISION_EXE, eng / WORKER_EXE) if p.is_file()]
     out += sorted(p for p in (eng / "lib").glob("*.so*") if p.is_file()) if (eng / "lib").is_dir() else []
     return out
 
@@ -2755,7 +2857,7 @@ def amd_elsewhere() -> str:
 ONEMKL_SERIES = "2026.2"
 PACKAGES = {
     "ubuntu": {
-        "base": "python3-venv git cmake ninja-build build-essential lld libhwloc-dev libzstd-dev "
+        "base": "python3-venv git cmake ninja-build build-essential lld libhwloc-dev libzstd-dev libssl-dev "
                 "opencl-headers libblosc2-dev",
         "intel": "libze1 libze-intel-gpu1 libigc2 libigdfcl2",
         "intel-contrib": f"intel-oneapi-mkl-sycl-devel-{ONEMKL_SERIES}",
@@ -2764,7 +2866,7 @@ PACKAGES = {
         "nvidia": "nvidia-cuda-toolkit",
     },
     "fedora": {
-        "base": "python3 git cmake ninja-build gcc-c++ lld hwloc-devel libzstd-devel libzstd-static "
+        "base": "python3 git cmake ninja-build gcc-c++ lld hwloc-devel libzstd-devel libzstd-static openssl-devel "
                 "opencl-headers blosc2-devel",
         "intel": "oneapi-level-zero oneapi-level-zero-devel intel-level-zero",
         "intel-contrib": f"intel-oneapi-mkl-sycl-devel-{ONEMKL_SERIES}",
@@ -2778,7 +2880,7 @@ PACKAGES = {
         # (Intel's offline installer is the way to it), so an Intel GPU's dense products stay in XeStrata's own
         # kernels.  zstd's package has no libzstd.a, so
         # intel/llvm's build links the shared one (tools/intel_llvm_build.py).
-        "base": "python base-devel git cmake ninja lld hwloc zstd opencl-headers blosc2",
+        "base": "python base-devel git cmake ninja lld hwloc zstd openssl opencl-headers blosc2",
         "intel": "level-zero-loader intel-compute-runtime",
         "intel-contrib": "",
         # ROCm's clang (rocm-llvm) carries clang's runtime builtins too, which HIP's CMake package asks for where
@@ -5962,7 +6064,7 @@ def build_engine(llama, comp: dict, data: Path) -> Path:
     if comp["license"] == "contrib" and comp["cuda_archs"] and (cudnn / "include" / "cudnn.h").exists():
         used["cudnn_root"] = str(cudnn)
     engine_ok = (xe and (eng / EXE).exists() and (eng / IMAGE_EXE).exists() and (eng / VISION_EXE).exists()
-                 and meta.get("src") == src and meta.get("compiler") == used)
+                 and (eng / WORKER_EXE).exists() and meta.get("src") == src and meta.get("compiler") == used)
     if engine_ok:
         ok("engine already built for this PC")
         return eng
@@ -5978,7 +6080,7 @@ def build_engine(llama, comp: dict, data: Path) -> Path:
     say("  The engine's source changed: compiling it again (only what changed) ..." if xe and (eng / EXE).exists()
         and bdir.exists() else "  Compiling the XeStrata engine for the GPU (20-40 minutes, once) ...")
     # the targets keep upstream's names (CMakeLists.txt); strata-vision is the picture reader
-    cmake_build(ROOT, bdir, ["strata", "strata-image", "strata-vision"],   # upstream's CMake target names
+    cmake_build(ROOT, bdir, ["strata", "strata-image", "strata-vision", "xestrata-net-worker"],   # upstream's CMake target names
                 [f"-DCMAKE_CXX_COMPILER={comp['cxx']}", f"-DCMAKE_C_COMPILER={comp['cc']}",
                  f"-DSTRATA_LICENSE={comp['license']}",
                  f"-DSTRATA_CUDA_ARCHS={'auto' if comp['cuda_archs'] else ''}",
@@ -5991,6 +6093,7 @@ def build_engine(llama, comp: dict, data: Path) -> Path:
     install_binary(bdir / EXE, eng / EXE)
     install_binary(bdir / IMAGE_EXE, eng / IMAGE_EXE)
     install_binary(bdir / VISION_EXE, eng / VISION_EXE)
+    install_binary(bdir / WORKER_EXE, eng / WORKER_EXE)
     stamp.write_text(json.dumps({"source": "local", "backend": "xe", "version": source_version(), "compiler": used,
                                  "lib_dirs": comp["lib_dirs"], "src": src}, indent=1))
     ok(f"engine compiled: {eng / EXE}")
@@ -7701,7 +7804,8 @@ def choices_from_config(cfg_path: Path) -> dict:
             # #493: --vram-reserve-mib given at setup (images write the default 700 themselves)
             "vram_reserve_mib": reserve if reserve is not None and (
                 vis is None or reserve != VISION["gpu"]["reserve_mib"]) else None,
-            "ram_reserve_gib": int(rr) / 1024 if rr.isdigit() and int(rr) > 0 else None}
+            "ram_reserve_gib": int(rr) / 1024 if rr.isdigit() and int(rr) > 0 else None,
+            "net_helper": val("--net-experts"), "net_helper_insecure": "--net-experts-insecure" in a}
 
 
 def calibration_targets(have: list, model: str | None, family: str | None) -> list:
@@ -8568,6 +8672,14 @@ def start(cfg_path: Path, port: int | None, gpu: int | list | None = None, open_
             args += ["--vram-reserve-mib", str(reserve)]
         write_config(cfg_path, cfg)
         ok(f"saved for this model: {reserve} MiB of VRAM kept free for other programs (--vram-reserve-mib)")
+    helper = keep.pop("net_helper", None)              # another PC's share, engine arguments too
+    insecure = bool(keep.pop("net_helper_insecure", None))
+    if helper is not None:
+        if helper != "no" and not insecure:
+            pair_helper(Path(cfg["exe"]).parent, list(cfg.get("lib_dirs") or []), helper, yes)
+        net_helper.set_host_args(cfg["args"], helper, insecure)
+        write_config(cfg_path, cfg)
+        ok("saved for this model: no helper" if helper == "no" else f"saved for this model: the helper {helper}")
     tail = keep.pop("route_tail_skip", None)           # the route tail skip: the config's route_tail_skip_default
     if tail is not None:
         cfg["route_tail_skip_default"] = route_tail_skip_value(tail)
@@ -9177,7 +9289,8 @@ def prepare_engine(a, gpu: dict) -> tuple[Path, Path, list]:
     # ---- 3. python packages
     step(3, "Python packages")
     if PACKAGED:                                       # the distribution's, which the package depends on
-        ok("the distribution's Python packages (installed with XeStrata's package)")
+        ok("XeStrata's own Python packages (its installer's)" if PACKAGED.get("portable")
+           else "the distribution's Python packages (installed with XeStrata's package)")
     else:
         pip_install(requirement_lines() if REQUIREMENTS.exists() else PY_PACKAGES,
                     "numpy, jinja2, regex, pyyaml, tqdm, requests, pillow, psutil, jsonschema")
@@ -9618,6 +9731,7 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
     elif vision != "none":
         args += ["--vram-reserve-mib", str(VISION[vision]["reserve_mib"])]
     args += ram_reserve_args(a)
+    args += net_helper_args(a, eng, lib_dirs)
     # --kv: the KV cache's precision, as far as the model's engine path takes it
     if a.kv and on_cpu:
         warn(f"--kv {a.kv}: the CPU keeps the KV cache in FP32")
@@ -9915,6 +10029,18 @@ OPTIONS = [
             "up again to change it",
             kind="number", place="advanced", min=0, max=1e6, hint="(none) GiB of RAM to leave free for other programs",
             takes="a number of GiB, 0 or more", cli={"metavar": "N"}),
+    _option("net-helper", "Helper PC: the address of another PC on your wired network that keeps a part of the model",
+            "another PC on the wired network that keeps and computes a part of the model this one would read from its "
+            "SSD (HOST or HOST:PORT; set up there with --helper on; no: none). Remembered for this model; "
+            "docs/NET_EXPERTS.md",
+            kind="text", place="advanced", pattern=r"no|[A-Za-z0-9._-]+(:[0-9]{1,5})?", hint="(none) e.g. 192.168.1.20",
+            takes="an address (HOST or HOST:PORT) or no", cli={"metavar": "HOST[:PORT]|no"}),
+    _option("net-helper-insecure", "Do not encrypt the link to the helper (not recommended)",
+            "leave out the encryption and the pairing of the link to --net-helper (its worker needs --insecure too): "
+            "anyone on the network can then read what is sent; encryption costs about 1%% of the speed",
+            kind="flag", place="advanced", when=["net-helper!=", "net-helper!=no"],
+            about="Keep this off unless the network is yours alone: encryption costs about 1% of the speed.",
+            default=False),
     _option("parallel", "Requests decoded together (each takes VRAM from the expert cache)",
             "up to N requests decode together (batch slots; default: the server chooses by itself at every start from "
             "the card's VRAM and the experts' size, and 1 to N fixes it). Each slot takes VRAM from the expert cache; "
@@ -10460,6 +10586,7 @@ def setup_sync(a, family: str, model: str, gpu: dict, sel: list, found: list, gp
         else:
             args += ["--vram-reserve-mib", str(a.vram_reserve_mib)]
     args += ram_reserve_args(a)
+    args += net_helper_args(a, eng, lib_dirs)
     cfg: dict[str, Any] = {"exe": str(eng / EXE), "args": args, "cwd": str(STATE),
                            "tokenizer": str(shared / "tokenizer"), "model_name": served_name(family, model),
                            "aliases": [model, model.lower()], "family": family,
@@ -10696,6 +10823,13 @@ def main() -> int:
                          "the model (update.sh runs it after a git pull)")
     ap.add_argument("--build", action="store_true", help=argparse.SUPPRESS)   # the engine is always compiled here
     ap.add_argument("--check", action="store_true", help="only check this PC and exit")
+    ap.add_argument("--helper", choices=["on", "off", "status", "pair"],
+                    help="this PC as another PC's helper, which computes a part of its model: on (a service of yours "
+                         "that starts by itself), off, status, or pair (a code for the other PC); docs/NET_EXPERTS.md")
+    ap.add_argument("--helper-allow", metavar="ADDR[,ADDR...]",
+                    help="with --helper on: only these IPv4 addresses may connect, besides being paired")
+    ap.add_argument("--pair-helper", metavar="HOST[:PORT]",
+                    help="pair this PC with the helper at that address (asks for the code its --helper pair shows)")
     ap.add_argument("--check-update", action="store_true",
                     help="ask GitHub whether a newer XeStrata release is out and exit (the server also asks at the "
                          "start and every six hours; XESTRATA_UPDATE_CHECK=0 turns that off)")
@@ -10802,6 +10936,15 @@ def main() -> int:
             ap.error(f"--gpu takes a GPU number as --check lists them, e.g. --gpu 0, not {a.gpu!r}")
     if a.packages is not None:
         return print_packages(a.packages, a.license or "contrib")
+    if a.helper:
+        return helper_action(a)
+    if a.pair_helper:
+        eng = packaged_engine_dir()
+        stamp = eng / "BUILD.json"
+        dirs = list(json.loads(stamp.read_text(encoding="utf-8")).get("lib_dirs", [])) if stamp.exists() else []
+        if not (eng / EXE).exists():
+            fail(f"{eng / EXE} is not there", "set XeStrata up on this PC first")
+        return 0 if pair_helper(eng, dirs, a.pair_helper, a.yes) else 1
     if a.remove_data:
         return remove_data()
     if a.check_update:
@@ -10871,6 +11014,8 @@ def main() -> int:
                     a.vram_reserve_mib = ch.get("vram_reserve_mib")
                 if a.ram_reserve_gib is None:
                     a.ram_reserve_gib = ch.get("ram_reserve_gib")
+                if a.net_helper is None and ch.get("net_helper"):
+                    a.net_helper, a.net_helper_insecure = ch["net_helper"], ch["net_helper_insecure"]
                 by_pci = {x["pci"]: x["index"] for x in gpus()}
                 if ch.get("split_pci") and all(pci in by_pci for pci in ch["split_pci"]):
                     # a layer split: set up across the same cards again
@@ -10942,7 +11087,8 @@ def main() -> int:
             return start(run_cfg, a.port, run_gpu, yes=a.yes, layer_split=a.layer_split,
                          keep={"host": a.host, "api_key": a.api_key, "draft_vocab": a.draft_vocab,
                                "vram_reserve_mib": a.vram_reserve_mib, "open_browser": a.browser, "ple_io": a.ple_io,
-                               "route_tail_skip": a.route_tail_skip})
+                               "route_tail_skip": a.route_tail_skip, "net_helper": a.net_helper,
+                               "net_helper_insecure": a.net_helper_insecure})
         update_installed_engine()
         pick_cfg = have[0]
         if len(have) > 1:
@@ -10957,14 +11103,16 @@ def main() -> int:
         return 0 if a.no_start else start(pick_cfg, a.port, run_gpu, yes=a.yes, layer_split=a.layer_split,
                                           keep={"host": a.host, "api_key": a.api_key, "draft_vocab": a.draft_vocab,
                                                 "vram_reserve_mib": a.vram_reserve_mib, "open_browser": a.browser,
-                                                "ple_io": a.ple_io, "route_tail_skip": a.route_tail_skip})
+                                                "ple_io": a.ple_io, "route_tail_skip": a.route_tail_skip, "net_helper": a.net_helper,
+                               "net_helper_insecure": a.net_helper_insecure})
     if have and not (a.setup or a.model or a.family or a.check or a.no_start):
         update_installed_engine()
         if len(have) == 1:
             return start(have[0], a.port, run_gpu, yes=a.yes, layer_split=a.layer_split,
                          keep={"host": a.host, "api_key": a.api_key, "draft_vocab": a.draft_vocab,
                                "vram_reserve_mib": a.vram_reserve_mib, "open_browser": a.browser, "ple_io": a.ple_io,
-                               "route_tail_skip": a.route_tail_skip})
+                               "route_tail_skip": a.route_tail_skip, "net_helper": a.net_helper,
+                               "net_helper_insecure": a.net_helper_insecure})
         say()
         for i, c in enumerate(have, 1):
             say(f"  {i}) {json.loads(c.read_text(encoding='utf-8-sig')).get('model_name', c.stem)}")
@@ -10974,7 +11122,8 @@ def main() -> int:
             return start(have[pick - 1], a.port, run_gpu, yes=a.yes, layer_split=a.layer_split,
                          keep={"host": a.host, "api_key": a.api_key, "draft_vocab": a.draft_vocab,
                                "vram_reserve_mib": a.vram_reserve_mib, "open_browser": a.browser, "ple_io": a.ple_io,
-                               "route_tail_skip": a.route_tail_skip})
+                               "route_tail_skip": a.route_tail_skip, "net_helper": a.net_helper,
+                               "net_helper_insecure": a.net_helper_insecure})
 
     # ---- 1. the PC
     step(1, "checking your PC")

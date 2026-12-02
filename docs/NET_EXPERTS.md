@@ -13,6 +13,36 @@ A model whose experts do not fit one machine's VRAM and RAM can keep some of the
 
 ## Start
 
+### With setup (Linux with systemd)
+
+`xestrata` is the packages' command; from the source it is `./setup.sh`.
+
+The easiest way to install it on any current Linux (Ubuntu 26.04, Fedora 44, Arch or newer; glibc 2.43) is the portable archive, which needs no administrator rights: unpack it, and run `./install.sh` in it. On a PC that is to be a helper, `./install.sh --helper` installs it, turns the helper on and shows the pairing code. There is an archive for AMD and Intel GPUs (`xestrata-free`) and one for NVIDIA's (`xestrata-contrib`). `./install.sh --uninstall` takes it out again. [BUILD.md](BUILD.md#the-portable-archive) says how the archives are made.
+
+On the helper, with XeStrata installed (no model is needed):
+
+```bash
+xestrata --helper on
+```
+
+This makes a service of your user that starts by itself when you log in, and shows the helper's address. It says the commands for the firewall, and for starting before anyone logs in, but runs neither. `--helper status` shows the state, `--helper off` takes the service out, and `--helper-allow ADDRESS` with `--helper on` lets only those addresses connect. Then show a pairing code:
+
+```bash
+xestrata --helper pair
+```
+
+On the host, when you set the model up or start it:
+
+```bash
+xestrata --net-helper HELPER_ADDRESS
+```
+
+The address is remembered for that model. Setup checks the pairing and asks for the code. `--net-helper no` takes the helper out again, and `--pair-helper ADDRESS` only pairs. In the window, "Helper PC ..." has the helper's buttons and the pairing, and the address and the encryption switch are under Advanced.
+
+Setup still recommends a model by this machine's memory alone: choose the larger model yourself.
+
+### By hand
+
 On the helper:
 
 ```bash
@@ -52,6 +82,7 @@ On the host, the usual engine options and:
 - `--allow ADDRESS[,ADDRESS...]`: only these IPv4 addresses may connect, besides being paired. `any` takes every address.
 - `--cache DIR|off`: where received experts are kept. The default is `~/.cache/xestrata/experts` (Windows: `%LOCALAPPDATA%\xestrata\cache\experts`). With `off` they are sent at every load.
 - `--cache-gib G`: at most G GiB there (default 64). The experts used longest ago are deleted first, and nothing is stored that would leave the disk less than 10 GiB free.
+- `--no-keep-awake`: the helper may go to sleep while a host uses it. By default it blocks sleep from a model's loading until the host disconnects (Linux: `systemd-inhibit`). Closing a laptop's lid still puts it to sleep.
 - `--mtp`: with `--model`, for a model whose file includes its MTP layer (Ornith-1.5-122B, for example). The host counts that layer. Without `--model` it is not needed.
 - The worker holds nothing until a host connects, and gives its memory back when the host goes away.
 - It serves one host at a time.

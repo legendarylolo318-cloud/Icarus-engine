@@ -211,7 +211,15 @@ type MainWindow(setup: Setup.Access) as this =
                                   recent.Clear()
                                   run |> Option.iter (fun r -> r.Answer c)
                               (if c = def then accentButton c answer else button c answer) :> Control ]
-                    question.Children.Add(row 8.0 buttons)
+                    if List.isEmpty buttons then   // any text is an answer (a helper's pairing code)
+                        let typed = TextBox(Text = def, MinWidth = 420.0)
+                        let send () =
+                            question.IsVisible <- false
+                            recent.Clear()
+                            run |> Option.iter (fun r -> r.Answer(if isNull typed.Text then "" else typed.Text.Trim()))
+                        question.Children.Add(row 8.0 [ typed; accentButton (tr "setup.answer" "OK") send ])
+                    else
+                        question.Children.Add(row 8.0 buttons)
                     question.IsVisible <- true
                 | Attached(url, service) -> attached <- Some(url, service)
                 | Described _
@@ -519,6 +527,7 @@ type MainWindow(setup: Setup.Access) as this =
                     actions [
                         button (tr "home.inspectAModelFile" "Inspect a model file ...") (fun () -> inspectPage d)
                         button (tr "home.removeXestrataSData" "Remove XeStrata's data ...") removeData
+                        button (tr "home.helper" "Helper PC ...") (fun () -> helperPage d)
                         button (tr "home.installFromFilesOn" "Install from files on this PC ...") (fun () -> ownFilesPage d)
                         (if installed.IsEmpty then accentButton else button) (tr "home.install" "Install a model ...") (fun () -> choosePage d None)
                     ]
@@ -914,6 +923,62 @@ type MainWindow(setup: Setup.Access) as this =
                 field (tr "inspect.variant" "Variant") variant
                 output.Control
                 actions [ button (tr "common.back" "Back") (fun () -> homePage d); go ]
+            ]
+        )
+
+    /// setup --helper and --pair-helper: this PC as another one's helper, and this PC paired with one.  What setup says is
+    /// shown as it says it (the address, the code, the firewall's commands).
+    and helperPage (d: Describe) =
+        let output = LogView()
+        let buttons = ResizeArray<Button>()
+        let ask (label: string) (action: string) =
+            let b = button label ignore
+            b.Click.Add(fun _ ->
+                for x in buttons do x.IsEnabled <- false
+                task {
+                    let! messages, _ = setup.Collect [ "--helper"; action ]
+                    ui (fun () ->
+                        for m in messages do
+                            match m with
+                            | Ok s -> output.Add("[ok] " + s)
+                            | Warn s -> output.Add("[!] " + s)
+                            | Fail(s, hint) -> output.Add("[X] " + (if String.IsNullOrEmpty hint then s else s + "\n    " + hint))
+                            | Say s
+                            | Log s
+                            | Text s -> output.Add s
+                            | _ -> ()
+                        for x in buttons do x.IsEnabled <- true)
+                }
+                |> ignore)
+            buttons.Add b
+            b :> Control
+        let address = TextBox(PlaceholderText = (tr "helper.address" "the helper's address, e.g. 192.168.1.20"), MinWidth = 320.0)
+        let pair () =
+            if not (String.IsNullOrWhiteSpace address.Text) then
+                runPage (tr "helper.pairTitle" "Pair with a helper") [ "--pair-helper"; address.Text.Trim() ] (fun _ -> None) ignore (fun _ -> home ())
+                |> ignore
+        show (
+            stack 14.0 [
+                heading (tr "helper.title" "Helper PC")
+                muted (tr "helper.about" "A second PC on the same wired network can keep and compute a part of a model that does not fit this one.")
+                card (
+                    stack 8.0 [
+                        subheading (tr "helper.thisPc" "This PC helps another one")
+                        row 8.0 [
+                            ask (tr "helper.on" "Turn on") "on"
+                            ask (tr "helper.pair" "Show a pairing code") "pair"
+                            ask (tr "helper.status" "Status") "status"
+                            ask (tr "helper.off" "Turn off") "off"
+                        ]
+                        output.Control
+                    ])
+                card (
+                    stack 8.0 [
+                        subheading (tr "helper.otherPc" "Another PC helps this one")
+                        muted (tr "helper.model" "Then enter its address under Advanced when you install a model.")
+                        row 8.0 [ address; button (tr "helper.pairButton" "Pair ...") pair ]
+                    ])
+                actions [ button (tr "common.back" "Back") (fun () -> homePage d) ]
             ]
         )
 

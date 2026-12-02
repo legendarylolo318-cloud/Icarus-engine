@@ -490,10 +490,42 @@ size_t Tls::paired_hosts() const { return 0; }
 
 #endif
 
-int net_pair_main(const std::string& address) {
+namespace {
+bool split_address(const std::string& address, std::string& host, uint16_t& port) {
     const size_t colon = address.rfind(':');
-    const long port = colon == std::string::npos ? 0 : std::strtol(address.c_str() + colon + 1, nullptr, 10);
-    if (colon == std::string::npos || colon == 0 || port <= 0 || port > 65535) {
+    const long p = colon == std::string::npos ? 0 : std::strtol(address.c_str() + colon + 1, nullptr, 10);
+    if (colon == std::string::npos || colon == 0 || p <= 0 || p > 65535) return false;
+    host = address.substr(0, colon);
+    port = (uint16_t) p;
+    return true;
+}
+}  // namespace
+
+int net_check_main(const std::string& address) {
+    std::string host, err;
+    uint16_t port = 0;
+    if (!split_address(address, host, port)) { std::fprintf(stderr, "usage: xestrata-engine --net-check HOST:PORT\n"); return 2; }
+    const auto tls = Tls::open(Tls::default_dir(), err);
+    if (tls == nullptr) { std::fprintf(stderr, "xestrata: %s\n", err.c_str()); return 1; }
+    platform::TcpSocket s;
+    if (!platform::tcp_connect(host, port, s, err, 4000)) { std::printf("no answer: %s\n", err.c_str()); return 4; }
+    bool refused = false;
+    bool ok = tls->connect(s, 5000, err, refused);
+    if (ok && s.wait_readable(700)) {   // TLS 1.3: the worker's refusal of this machine comes after our side is done
+        char c = 0;
+        s.set_timeout(1000);
+        ok = s.recv_all(&c, 1, err);
+        refused = !ok;
+    }
+    if (ok) { std::printf("paired\n"); return 0; }
+    std::printf("%s: %s\n", refused ? "not paired" : "no answer", err.c_str());
+    return refused ? 3 : 4;
+}
+
+int net_pair_main(const std::string& address) {
+    std::string host;
+    uint16_t port = 0;
+    if (!split_address(address, host, port)) {
         std::fprintf(stderr, "usage: xestrata-engine --net-pair HOST:PORT\n");
         return 2;
     }
@@ -503,7 +535,7 @@ int net_pair_main(const std::string& address) {
     std::printf("The code that `xestrata-net-worker --pair` shows on the helper: ");
     std::fflush(stdout);
     if (!std::getline(std::cin, code)) return 1;
-    if (!tls->pair(address.substr(0, colon), (uint16_t) port, code, helper, err)) {
+    if (!tls->pair(host, port, code, helper, err)) {
         std::fprintf(stderr, "xestrata: not paired: %s\n", err.c_str());
         return 1;
     }

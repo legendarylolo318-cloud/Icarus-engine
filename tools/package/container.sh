@@ -67,7 +67,7 @@ case "$distro" in
   ubuntu*)
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -q
-    apt-get install -y -q --no-install-recommends git cmake ninja-build g++ libhwloc-dev libzstd-dev python3 \
+    apt-get install -y -q --no-install-recommends git cmake ninja-build g++ libhwloc-dev libzstd-dev libssl-dev python3 \
       patchelf curl ca-certificates unzip libblosc2-dev dpkg-dev file gpg ccache lld opencl-headers xz-utils
     python_deps="python3 (>= 3.10), python3-numpy, python3-jinja2, python3-regex, python3-yaml, python3-tqdm, \
 python3-requests, python3-pil, python3-psutil, python3-jsonschema"
@@ -101,7 +101,7 @@ python3-requests, python3-pil, python3-psutil, python3-jsonschema"
       librocblas-dev libhipblaslt-dev libhipblas-common-dev
     ;;
   fedora*)
-    dnf install -y -q git cmake ninja-build gcc-c++ hwloc-devel libzstd-devel libzstd-static python3 patchelf curl unzip \
+    dnf install -y -q git cmake ninja-build gcc-c++ hwloc-devel libzstd-devel libzstd-static openssl-devel python3 patchelf curl unzip \
       blosc2-devel rpm-build file findutils ccache lld opencl-headers
     python_deps="python3 >= 3.10, python3-numpy, python3-jinja2, python3-regex, python3-pyyaml, python3-tqdm, \
 python3-requests, python3-pillow, python3-psutil, python3-jsonschema"
@@ -181,7 +181,7 @@ if [ "$license" = contrib ]; then
     -DSTRATA_CUDA_PATH="$cuda_path" -DSTRATA_CUDA_PTX= ${cudnn_root:+-DSTRATA_CUDNN_ROOT=$cudnn_root}
 fi
 cmake -G Ninja -S "$src" -B /build/engine "$@"
-targets="strata strata-image strata-vision onemath_backend_libs"   # upstream's CMake target names; oneMath's
+targets="strata strata-image strata-vision xestrata-net-worker onemath_backend_libs"   # upstream's CMake target names; oneMath's
 # backends: rocBLAS (AMD GPUs) in every package; strata-vision: the picture reader (the engine's own vision
 # encoder, on the GPU or the CPU)
 # shellcheck disable=SC2086
@@ -252,7 +252,7 @@ case "$distro" in
     : > /stage/debian/control
     # its own assignment, so that set -e stops on a failure (in a pipe the last command's status would hide it)
     # shellcheck disable=SC2046
-    substvars=$(cd /stage && dpkg-shlibdeps -O --ignore-missing-info -l"$eng/lib" "$eng"/xestrata-engine "$eng"/xestrata-image "$eng"/xestrata-vision \
+    substvars=$(cd /stage && dpkg-shlibdeps -O --ignore-missing-info -l"$eng/lib" "$eng"/xestrata-engine "$eng"/xestrata-image "$eng"/xestrata-vision "$eng"/xestrata-net-worker \
       $(find "$eng/lib" -type f \( -name 'libsycl.so*' -o -name 'libumf.so*' \
         -o -name 'libur_adapter_level_zero*' -o -name 'libonemath.so*' \)))
     shlibs=$(echo "$substvars" | sed -n 's/^shlibs:Depends=//p')
