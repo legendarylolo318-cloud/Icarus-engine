@@ -613,6 +613,7 @@ bool PlainModel::load(const PlainOptions& opt, std::string& err) {
         if (!st->load_stage(opt_, this, lb, le, split_devs_[i + 1], err)) return false;
         next_.push_back(std::move(st));
     }
+    if (!connect_net_experts(err)) return false;   // before the RAM copy, which sizes itself by the worker's memory
     finish_experts();
     if (!open_helpers(err)) return false;
     if (!open_net_experts(err)) return false;
@@ -2686,7 +2687,7 @@ bool PlainModel::open_helpers(std::string& err) {
     return true;
 }
 
-bool PlainModel::open_net_experts(std::string& err) {
+bool PlainModel::connect_net_experts(std::string& err) {
     if (opt_.net_experts.empty()) return true;
     const size_t colon = opt_.net_experts.rfind(':');
     const long port = colon == std::string::npos ? 0 : std::strtol(opt_.net_experts.c_str() + colon + 1, nullptr, 10);
@@ -2702,6 +2703,14 @@ bool PlainModel::open_net_experts(std::string& err) {
         err = "plain model: --net-experts " + opt_.net_experts + ": " + why;
         return false;
     }
+    net_ = std::move(net);
+    return true;
+}
+
+bool PlainModel::open_net_experts(std::string& err) {
+    if (net_ == nullptr) return true;
+    NetExperts* net = net_.get();
+    std::string why;
     // the split: the worker takes the experts this machine would read from its files (not in the VRAM tier, not in the
     // RAM copy), the most used first, as far as its GPU and RAM hold them; the read-ahead skips them
     const int64_t E = spec_.n_expert;
@@ -2723,13 +2732,16 @@ bool PlainModel::open_net_experts(std::string& err) {
             for (int64_t e = 0; e < E; ++e) elsewhere[(size_t) (l * E + e)] = net->holds(l, (int32_t) e) ? 1 : 0;
         file->set_elsewhere(std::move(elsewhere));
     }
+    const auto& hm = net->client().held_memory();
     std::fprintf(stderr, "xestrata plain: network worker %s (%u threads) holds %lld of the experts this machine would "
-                 "read from its files (loaded in %.1f s), rows as %s\n", opt_.net_experts.c_str(),
+                 "read from its files (loaded in %.1f s; %.2f GiB in its RAM, %.2f GiB in its VRAM, %.2f GiB of RAM "
+                 "and %.2f GiB of VRAM left free there), rows as %s\n", opt_.net_experts.c_str(),
                  net->client().info().threads, (long long) held,
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                 (double) hm.ram_used / 1073741824.0, (double) hm.vram_used / 1073741824.0,
+                 (double) hm.ram_free / 1073741824.0, (double) hm.vram_free / 1073741824.0,
                  opt_.net_experts_fp32 ? "FP32" : "FP16");
-    for (PlainModel* st : chain()) st->disp_.net = net.get();
-    net_ = std::move(net);
+    for (PlainModel* st : chain()) st->disp_.net = net;
     return true;
 }
 
@@ -2765,6 +2777,21 @@ void PlainModel::finish_experts() {
         // with 8 GiB left is not known: dropping the files' cache before and during the copy changed nothing.
         if (!level_zero_)
             headroom += std::min<uint64_t>(strata::platform::total_physical_memory() / 5, 16ull << 30);
+        // --net-experts: a smaller base headroom where this copy and the worker's free memory hold every expert the
+        // VRAM tier does not (NetExperts::copy_headroom); the extra above for GPUs that are not Level Zero ones stays
+        if (net_ != nullptr) {
+            uint64_t outside = 0;
+            const auto& lay_n = strata::kernels::cpu::expert_layout();
+            for (int64_t l = 0; l < n_moe_; ++l)
+                for (int64_t e = 0; e < E; ++e)
+                    if (res_[(size_t) (l * E + e)] < 0) outside += lay_n.blob_bytes(l, e);
+            const auto mem = sample_host_memory();
+            const uint64_t budget = opt_.resident_gib > 0 ? (uint64_t) (opt_.resident_gib * 1073741824.0) : 0;
+            std::string why;
+            const uint64_t base = net_->copy_headroom(outside, mem ? mem->available : 0, budget, 8ull << 30, why);
+            headroom -= (8ull << 30) - base;
+            std::fprintf(stderr, "xestrata plain: the RAM copy beside the network worker: %s\n", why.c_str());
+        }
         headroom = detail::ram_headroom(headroom);   // the RAM the user asked to leave free (--ram-reserve-mib)
         // the order the RAM takes them in: the profile's, else each layer's experts in turn
         std::vector<std::pair<int32_t, int32_t>> order = prior_;

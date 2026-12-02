@@ -164,6 +164,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> on_gpu((size_t) (L * E), 0), in_ram((size_t) (L * E), 0);
     std::vector<const uint8_t*> ram_ptr((size_t) (L * E), nullptr);
     std::unique_ptr<uint8_t[]> arena;
+    uint64_t arena_bytes = 0;
 
     if (hold_all && gpu_experts != 0) {   // the earlier mode: experts of the held layers in VRAM, spread across them
         std::vector<std::pair<int32_t, int32_t>> ranked = strata::core::remote_ranking({}, L, E);
@@ -186,6 +187,7 @@ int main(int argc, char** argv) {
         const auto t0 = std::chrono::steady_clock::now();
         gpu.remote.close();
         arena.reset();
+        arena_bytes = 0;
         std::fill(on_gpu.begin(), on_gpu.end(), 0);
         std::fill(in_ram.begin(), in_ram.end(), 0);
         std::fill(ram_ptr.begin(), ram_ptr.end(), nullptr);
@@ -232,6 +234,7 @@ int main(int argc, char** argv) {
                 });
             for (auto& t : ts) t.join();
             if (bad) { why = "reading the experts from the model file failed"; return false; }
+            arena_bytes = total;
             for (size_t i = 0; i < to_ram.size(); ++i) {
                 const size_t idx = (size_t) to_ram[i].first * E + to_ram[i].second;
                 in_ram[idx] = 1;
@@ -269,8 +272,34 @@ int main(int argc, char** argv) {
             return in_ram[i] ? ram_ptr[i] : on_gpu[i] ? src.blob(l, e) : nullptr;
         };
         cfg.assign = assign;
+        // the host went away: its slice goes back to this machine (a new host's Hold loads one again)
+        cfg.on_disconnect = [&] {
+            if (gpu.remote.device() < 0 && arena == nullptr) return;
+            gpu.remote.close();
+            arena.reset();
+            arena_bytes = 0;
+            std::fill(on_gpu.begin(), on_gpu.end(), 0);
+            std::fill(in_ram.begin(), in_ram.end(), 0);
+            std::fill(ram_ptr.begin(), ram_ptr.end(), nullptr);
+            std::printf("xestrata-net-worker: the host disconnected; its experts' RAM and VRAM are free again\n");
+            std::fflush(stdout);
+        };
     }
     cfg.begin_layer = [&src](int64_t l, const int32_t* ids, int64_t n) { src.begin_layer(l, ids, n); };
+    // what the host sizes its own copy by: this machine's free RAM, and the GPU's free VRAM when it takes experts
+    cfg.memory = [&](uint64_t& ram, uint64_t& vram) {
+        const auto m = strata::core::sample_host_memory();
+        ram = m ? m->available : 0;
+        vram = 0;
+        double free_gib = 0;
+        std::string e;
+        if (gpu_experts != 0 && strata::core::RemoteExperts::preflight(gpu_device, free_gib, e))
+            vram = (uint64_t) (free_gib * 1073741824.0);
+    };
+    cfg.slice_bytes = [&](uint64_t& ram, uint64_t& vram) {
+        ram = arena_bytes;
+        vram = gpu.remote.device() >= 0 ? (uint64_t) (gpu.remote.gib() * 1073741824.0) : 0;
+    };
     strata::core::net::Worker worker(std::move(cfg), pool);
     if (!worker.listen(bind, (uint16_t) port, err)) { std::fprintf(stderr, "listen: %s\n", err.c_str()); return 1; }
     std::signal(SIGINT, on_signal);

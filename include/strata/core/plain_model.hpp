@@ -660,7 +660,8 @@ private:
     bool open_helpers(std::string& err);
     /// the root's --net-experts: the connection to the worker, in every stage's dispatch
     std::shared_ptr<NetExperts> net_;
-    bool open_net_experts(std::string& err);
+    bool connect_net_experts(std::string& err);   ///< before finish_experts: the RAM copy sizes itself by the worker
+    bool open_net_experts(std::string& err);      ///< after it: the Hold (what this machine would read from its files)
     /// The free slots of each layer take `want`'s (layer, expert) pairs in order, read in parallel; `filled`: how many
     bool fill_tier(const std::vector<std::pair<int64_t, int32_t>>& want, int64_t& filled, std::string& err);
     PlainModel* root_ = this;

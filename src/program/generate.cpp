@@ -7750,10 +7750,24 @@ int main(int argc, char** argv) {
         const Pin pin = !o.resident_pin || (pin_env != nullptr && std::strcmp(pin_env, "0") == 0) ? Pin::off
                         : pin_env != nullptr && std::strcmp(pin_env, "1") == 0 ? Pin::on
                                                                                : Pin::automatic;
-        // (--net-experts keeps the 8 GiB too: with 3 GiB, Unsloth's UD-IQ4_XS, whose experts the worker cannot all take,
-        // read the rest through a starved page cache and swapped, 4.1 tok/s against 17, 2026-12-01)
+        // --net-experts: a smaller headroom where this host's copy and the worker's free memory hold every expert the
+        // VRAM cache does not (NetExperts::copy_headroom), else the usual 8 GiB for the files' page cache
+        uint64_t copy_headroom = 8ull << 30;
+        if (net_experts.is_open()) {
+            uint64_t outside = 0;
+            const auto& lay_n = strata::kernels::cpu::expert_layout();
+            for (int64_t l = 0; l < g.n_layers; ++l)
+                for (int64_t e = 0; e < g.n_expert; ++e)
+                    if (host_res[(size_t) (l * g.n_expert + e)] < 0) outside += lay_n.blob_bytes(l, e);
+            const auto mem = strata::core::sample_host_memory();
+            std::string why;
+            copy_headroom = net_experts.copy_headroom(outside, mem ? mem->available : 0,
+                                                      budget == strata::core::FileExpertSource::kResidentWhatFits ? 0 : budget,
+                                                      copy_headroom, why);
+            std::fprintf(stderr, "xestrata generate: the RAM copy beside the network worker: %s\n", why.c_str());
+        }
         if (!src.pin_cache_complement(xcache, err, pin, other_gpus, lend_from,
-                                      strata::core::detail::ram_headroom(8ull << 30), budget,
+                                      strata::core::detail::ram_headroom(copy_headroom), budget,
                                       stages.empty() ? &profile : &profile_all)) {
             // upstream #403 / #467: a RAM copy that cannot be made is not a reason to stop - the experts it would have
             // held are read from the files like the ones outside it (pin_cache_complement leaves nothing half-built)
@@ -7808,9 +7822,13 @@ int main(int argc, char** argv) {
             for (int64_t e = 0; e < g.n_expert; ++e)
                 elsewhere[(size_t) (l * g.n_expert + e)] = net_experts.holds(l, (int32_t) e) ? 1 : 0;
         if (!all_in_ram) src.set_elsewhere(std::move(elsewhere));
+        const auto& hm = net_experts.client().held_memory();
         std::fprintf(stderr, "xestrata generate: the network worker holds %lld of the experts this machine would read "
-                             "from its files (loaded in %.1f s)\n", (long long) held,
-                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+                             "from its files (loaded in %.1f s): %.2f GiB in its RAM and %.2f GiB in its VRAM, "
+                             "%.2f GiB of RAM and %.2f GiB of VRAM left free there\n", (long long) held,
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                     (double) hm.ram_used / 1073741824.0, (double) hm.vram_used / 1073741824.0,
+                     (double) hm.ram_free / 1073741824.0, (double) hm.vram_free / 1073741824.0);
     }
     // The experts the GPU does not hold read from the model files (--mmap-experts, no RAM copy): the window rule is
     // min-p unless --spec-window was given.  A round's time there swings with how many of its experts the SSD reads,

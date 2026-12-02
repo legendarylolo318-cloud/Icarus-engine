@@ -26,13 +26,23 @@
 namespace strata::core::net {
 
 inline constexpr uint32_t kMagic = 0x58454E58u;   ///< "XNEX" read as little-endian bytes 58 4E 45 58
-inline constexpr uint16_t kVersion = 2;   ///< 2: Hold / HoldOk
+inline constexpr uint16_t kVersion = 3;   ///< 2: Hold / HoldOk; 3: Elem::Act, the worker's free memory
 inline constexpr uint32_t kMaxTokens = 256;       ///< tokens per request (a decode window is at most 16)
 inline constexpr uint32_t kMaxEntriesPerToken = 32;
 
 enum class Msg : uint16_t { Hello = 1, HelloOk = 2, Request = 3, Result = 4, Error = 5, Bye = 6, Hold = 7, HoldOk = 8 };
 /// The element format of the rows on the wire.
-enum class Elem : uint8_t { F32 = 0, F16 = 1 };
+/// Act: each input row in the layer's CPU activation format (native_quant_act's bytes, a ggml vec_dot_type: Q8_K for the
+/// i-quants, Q8_0 / Q8_1 for others), which the worker's CPU kernels take as they are; only on the input side, and only
+/// for a layer whose format act_wire_ok() takes (else F16).
+enum class Elem : uint8_t { F32 = 0, F16 = 1, Act = 2 };
+
+/// Whether a layer's inputs can go as Elem::Act: a plain ggml activation format of 8 bits (Q8_K, Q8_0, Q8_1), not a
+/// Hadamard-folded, canonical-order or Q2_0 layer's; and the bytes of one such row.
+bool act_wire_ok(const kernels::cpu::NativeFmt& f);
+size_t act_row_bytes(const kernels::cpu::NativeFmt& f);
+/// An Elem::Act row back to floats (exact: scale x int8), for a device that takes floats (the worker's GPU slice).
+void act_to_float(const kernels::cpu::NativeFmt& f, const uint8_t* row, float* x);
 /// What a request's reply holds: one row per token, the weighted sum of that token's entries (Sum: the router's weights
 /// go with the request), or one row per entry, unweighted, in the entries' order (Rows: what the CPU pool writes, so the
 /// engine's combine is unchanged; five to ten times the bytes).
@@ -51,6 +61,7 @@ void accumulate_rows(float* acc, const float* row, float w, int64_t n);
 /// What the host learns about the worker when it connects.
 struct WorkerInfo {
     uint32_t n_embd = 0, n_layers = 0, n_expert = 0, threads = 0;
+    uint64_t ram_free = 0, vram_free = 0;   ///< the worker's free RAM and VRAM when it answered (0: unknown / no GPU)
     std::vector<uint8_t> held;   ///< n_layers x ceil(n_expert / 8) bits: the (layer, expert) pairs the worker holds
     bool holds(int64_t layer, int64_t expert) const {
         const size_t row = (n_expert + 7) / 8;
@@ -73,6 +84,14 @@ public:
     /// what fits (its GPU first, then its RAM) and answers with what it holds now, which holds() then reports.  A worker
     /// that cannot load a slice refuses (false with `err`).
     bool hold(const std::vector<std::pair<int32_t, int32_t>>& want, std::string& err);
+    /// After hold(): what the worker's slice takes (RAM, VRAM) and what it has left free.
+    struct HeldMemory { uint64_t ram_used = 0, vram_used = 0, ram_free = 0, vram_free = 0; };
+    const HeldMemory& held_memory() const { return held_mem_; }
+    /// The layers' formats, for Elem::Act inputs (the host's expert layout; the worker checks its own against them).
+    void set_formats(std::vector<kernels::cpu::NativeFmt> f) { fmt_ = std::move(f); }
+    bool act_ok(int64_t layer) const {
+        return layer >= 0 && layer < (int64_t) fmt_.size() && act_wire_ok(fmt_[(size_t) layer]);
+    }
 
     /// Sends the request for one layer: `x` is n_tok rows of n_embd floats (the layer's normed input), `entries` the
     /// (token, expert, weight) triples the worker is to compute.  `x_elem` / `out_elem`: the rows' format going and
@@ -104,6 +123,8 @@ private:
     double ms_begin_ = 0, ms_wait_ = 0, worker_ms_ = 0;
     uint64_t sent_ = 0, received_ = 0, requests_ = 0;
     std::vector<uint8_t> tx_, rx_;
+    HeldMemory held_mem_;
+    std::vector<kernels::cpu::NativeFmt> fmt_;
 };
 
 /// A device beside the worker's CPU pool (a GPU holding some of the experts): for each request it takes the entries whose
@@ -138,6 +159,13 @@ struct WorkerConfig {
     /// Optional: a host's Hold.  Loads `want` (most wanted first) as far as the machine holds it and drops what it held
     /// before; `holds` and `blob` answer for the new set after it returns.  Unset: Hold is refused.
     std::function<bool(const std::vector<std::pair<int32_t, int32_t>>& want, std::string& err)> assign;
+    /// Optional: this machine's free RAM and VRAM now (reported in HelloOk and HoldOk).
+    std::function<void(uint64_t& ram_free, uint64_t& vram_free)> memory;
+    /// Optional: the RAM and VRAM the slice a Hold loaded takes (reported in HoldOk).
+    std::function<void(uint64_t& ram_used, uint64_t& vram_used)> slice_bytes;
+    /// Optional: called when a host's connection ends, so a worker can give back the slice that host's Hold loaded (the
+    /// next host's Hello then reports the memory as free, and the machine has it back while no host is connected).
+    std::function<void()> on_disconnect;
 };
 
 class Worker {
@@ -152,7 +180,8 @@ public:
 
 private:
     bool handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::string& err);
-    bool compute(uint32_t layer, int64_t n_tok, const float* x, const std::vector<Entry>& entries,
+    /// `act`: n_tok rows in the layer's activation format (Elem::Act), else null (the rows are quantized from `x`).
+    bool compute(uint32_t layer, int64_t n_tok, const float* x, const uint8_t* act, const std::vector<Entry>& entries,
                  std::vector<float>& partial, bool per_entry, std::string& err);
     WorkerConfig cfg_;
     kernels::cpu::ExpertPool& pool_;
@@ -188,6 +217,13 @@ public:
     /// take them; `held` then counts the pairs it holds.  False with `err` when the worker refuses.
     bool assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                 const std::function<bool(int64_t, int64_t)>& local, int64_t& held, std::string& err);
+    /// The RAM to leave beside this host's RAM copy of the experts.  `usual`: the headroom without a worker (kept for
+    /// the page cache of the experts read from the files).  When the experts outside the VRAM cache (`outside` bytes) fit
+    /// this host's copy with a smaller headroom (4 GiB; `budget` caps the copy, 0: none) together with what the worker
+    /// said it has free (its RAM less 2 GiB, nine tenths of its VRAM), nothing is left to read from the files and that
+    /// smaller headroom is returned; else `usual` (Unsloth's UD-IQ4_XS, which the two machines cannot hold: a 3 GiB
+    /// headroom starved the page cache, 4.1 tok/s against 17, 2026-12-01).  `why` gets the numbers.
+    uint64_t copy_headroom(uint64_t outside, uint64_t avail, uint64_t budget, uint64_t usual, std::string& why) const;
     /// `ids` (n_tok x k), `x` (n_tok rows of n_embd), `kind[i]` the plan's classification (-1: a CPU candidate; null:
     /// every entry).  Sends one request for the claimed entries, if any.
     /// `w` (n_tok x k, the router's weights as the combine applies them; null: none): with them the worker sends back
@@ -215,7 +251,7 @@ public:
 
 private:
     net::Client client_;
-    bool fp16_ = false, pending_ = false;
+    bool fp16_ = false, pending_ = false, act_inputs_ = false;
     int64_t n_embd_ = 0;
     std::vector<uint8_t> claimed_;
     std::vector<net::Entry> entries_;

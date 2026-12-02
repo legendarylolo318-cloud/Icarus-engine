@@ -6,14 +6,18 @@
 //
 //   header   u32 magic "XNEX" | u16 version | u16 type | u32 window | u32 bytes
 //   Hello    u32 n_embd | u32 n_layers | u32 n_expert | u32 flags(0)                      host -> worker
-//   HelloOk  u32 n_embd | u32 n_layers | u32 n_expert | u32 threads | held bitmap          worker -> host
-//   Request  u32 layer | u32 n_tok | u32 n_entries | u8 x_elem | u8 out_elem | u16 flags (bit 0: reply per entry)
-//            n_entries x { u16 tok | u16 expert | f32 weight } | n_tok x n_embd x x_elem    host -> worker
+//   HelloOk  u32 n_embd | u32 n_layers | u32 n_expert | u32 threads | held bitmap | u64 ram_free | u64 vram_free
+//                                                                                            worker -> host
+//   Request  u32 layer | u32 n_tok | u32 n_entries | u8 x_elem | u8 out_elem | u16 flags (bit 0: reply per entry;
+//            bits 8-15: the activation type, with x_elem Act)
+//            n_entries x { u16 tok | u16 expert | f32 weight } | n_tok rows of x_elem             host -> worker
+//            (F32 / F16: n_embd values; Act: act_row_bytes of the layer's activation format)
 //   Result   u32 layer | u32 n_tok | u8 out_elem | u8 reply | u8[2] 0 | f32 worker_ms
 //            reply 0: n_tok x n_embd x out_elem (weighted sums); reply 1: n_entries x n_embd x out_elem (rows)
 //                                                                                            worker -> host
 //   Hold     u32 count | count x { u16 layer | u16 expert } (most wanted first)           host -> worker
-//   HoldOk   u32 held | held bitmap (as HelloOk's)                                         worker -> host
+//   HoldOk   u32 held | held bitmap (as HelloOk's) | u64 ram_used | u64 vram_used | u64 ram_free | u64 vram_free
+//                                                                                            worker -> host
 //   Error    UTF-8 text                                                                     either way
 //   Bye      (empty)                                                                        host -> worker
 //
@@ -22,6 +26,9 @@
 #include "strata/core/net_experts.hpp"
 
 #include "ggml.h"
+#include "strata/platform/env.hpp"
+#include "strata/kernels/cpu/expert_layout.hpp"
+#include "strata/kernels/cpu/canon_expert.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -83,6 +90,13 @@ struct Reader {
 size_t elem_bytes(Elem e) { return e == Elem::F16 ? 2 : 4; }
 bool valid_elem(uint8_t e) { return e == (uint8_t) Elem::F32 || e == (uint8_t) Elem::F16; }
 
+void put_memory(std::vector<uint8_t>& out, const WorkerConfig& cfg) {
+    uint64_t ram = 0, vram = 0;
+    if (cfg.memory) cfg.memory(ram, vram);
+    put<uint64_t>(out, ram);
+    put<uint64_t>(out, vram);
+}
+
 /// A message in `buf`: header first (type, window), payload after kHeader bytes.  begin_msg() leaves room for the
 /// header; finish_msg() fills it once the payload's size is known.
 void begin_msg(std::vector<uint8_t>& buf) { buf.assign(kHeader, 0); }
@@ -125,6 +139,33 @@ void from_half(const uint8_t* src, float* dst, int64_t n) { ggml_fp16_to_fp32_ro
 
 }  // namespace
 
+bool act_wire_ok(const cpu::NativeFmt& f) {
+    if (f.had_gu || cpu::canon_layer(f) || f.gu_type == 42 || f.gu_act < 0) return false;
+    if (f.gu_act != GGML_TYPE_Q8_K && f.gu_act != GGML_TYPE_Q8_0 && f.gu_act != GGML_TYPE_Q8_1) return false;
+    return act_row_bytes(f) <= cpu::kNativeActBytes;
+}
+
+size_t act_row_bytes(const cpu::NativeFmt& f) { return ggml_row_size((ggml_type) f.gu_act, f.n_embd); }
+
+void act_to_float(const cpu::NativeFmt& f, const uint8_t* row, float* x) {
+    const int64_t n = f.n_embd;
+    if (f.gu_act == GGML_TYPE_Q8_K) {          // { f32 d | i8 qs[256] | i16 bsums[16] }
+        for (int64_t b = 0; b < n / 256; ++b, row += 4 + 256 + 32) {
+            float d;
+            std::memcpy(&d, row, 4);
+            for (int i = 0; i < 256; ++i) x[b * 256 + i] = d * (float) (int8_t) row[4 + i];
+        }
+        return;
+    }
+    const size_t head = f.gu_act == GGML_TYPE_Q8_1 ? 4 : 2;   // Q8_1 { f16 d | f16 s | i8 qs[32] }, Q8_0 { f16 d | ... }
+    for (int64_t b = 0; b < n / 32; ++b, row += head + 32) {
+        ggml_fp16_t h;
+        std::memcpy(&h, row, 2);
+        const float d = ggml_fp16_to_fp32(h);
+        for (int i = 0; i < 32; ++i) x[b * 32 + i] = d * (float) (int8_t) row[head + i];
+    }
+}
+
 void accumulate_rows(float* acc, const float* row, float w, int64_t n) {
     for (int64_t i = 0; i < n; ++i) acc[i] += w * row[i];
 }
@@ -166,6 +207,7 @@ bool Client::connect(const std::string& host, uint16_t port, uint32_t n_embd, ui
         return false;
     }
     w.held.assign(held, held + held_bytes);
+    if (!r.get(w.ram_free) || !r.get(w.vram_free)) { err = "malformed reply to Hello"; close(); return false; }
     info_ = std::move(w);
     window_ = 0;
     pending_ = false;
@@ -197,6 +239,12 @@ bool Client::hold(const std::vector<std::pair<int32_t, int32_t>>& want, std::str
         return false;
     }
     info_.held.assign(bits, bits + held_bytes);
+    HeldMemory m;
+    if (!r.get(m.ram_used) || !r.get(m.vram_used) || !r.get(m.ram_free) || !r.get(m.vram_free)) {
+        err = "malformed reply to Hold";
+        return false;
+    }
+    held_mem_ = m;
     return true;
 }
 
@@ -230,16 +278,29 @@ bool Client::begin(int64_t layer, const float* x, int64_t n_tok, const Entry* en
     put<uint32_t>(tx_, (uint32_t) n_entries);
     put<uint8_t>(tx_, (uint8_t) x_elem);
     put<uint8_t>(tx_, (uint8_t) out_elem);
-    put<uint16_t>(tx_, reply == Reply::Rows ? 1 : 0);
+    if (x_elem == Elem::Act && !act_ok(layer)) { err = "layer " + std::to_string(layer) + ": no Act inputs"; return false; }
+    put<uint16_t>(tx_, (uint16_t) ((reply == Reply::Rows ? 1 : 0) |
+                                   (x_elem == Elem::Act ? (unsigned) fmt_[(size_t) layer].gu_act << 8 : 0u)));
     for (int64_t i = 0; i < n_entries; ++i) {
         put<uint16_t>(tx_, entries[i].tok);
         put<uint16_t>(tx_, entries[i].expert);
         put<float>(tx_, entries[i].weight);
     }
     const size_t o = tx_.size();
-    tx_.resize(o + (size_t) (n_tok * H) * elem_bytes(x_elem));
-    if (x_elem == Elem::F16) to_half(x, tx_.data() + o, n_tok * H);
-    else std::memcpy(tx_.data() + o, x, (size_t) (n_tok * H) * sizeof(float));
+    if (x_elem == Elem::Act) {   // each row as the worker's CPU kernels take it: quantized once, here
+        const cpu::NativeFmt& f = fmt_[(size_t) layer];
+        const size_t rb = act_row_bytes(f);
+        tx_.resize(o + (size_t) n_tok * rb);
+        static thread_local cpu::NativeAct a;
+        for (int64_t t = 0; t < n_tok; ++t) {
+            cpu::native_quant_act(f, x + t * H, a.bytes);
+            std::memcpy(tx_.data() + o + (size_t) t * rb, a.bytes, rb);
+        }
+    } else {
+        tx_.resize(o + (size_t) (n_tok * H) * elem_bytes(x_elem));
+        if (x_elem == Elem::F16) to_half(x, tx_.data() + o, n_tok * H);
+        else std::memcpy(tx_.data() + o, x, (size_t) (n_tok * H) * sizeof(float));
+    }
     ++window_;
     if (!send_msg(sock_, tx_, Msg::Request, window_, err)) return false;
     sent_ += tx_.size();
@@ -307,6 +368,7 @@ void Worker::serve(const std::atomic<bool>& stop) {
         std::string why;
         if (!handle(s, stop, why) && !why.empty() && why != "connection closed")
             std::fprintf(stderr, "xestrata: expert link from %s ended: %s\n", s.peer().c_str(), why.c_str());
+        if (cfg_.on_disconnect) cfg_.on_disconnect();
     }
 }
 
@@ -351,6 +413,7 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
                     const bool held = cfg_.holds ? cfg_.holds(l, e) : cfg_.blob(l, e) != nullptr;
                     if (held) out[o + (size_t) l * row + (size_t) (e >> 3)] |= (uint8_t) (1u << (e & 7));
                 }
+            put_memory(out, cfg_);
             if (!send_msg(s, out, Msg::HelloOk, h.window, err)) return false;
             continue;
         }
@@ -394,6 +457,11 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
                         ++held;
                     }
             std::memcpy(out.data() + kHeader, &held, sizeof held);
+            uint64_t ram_used = 0, vram_used = 0;
+            if (cfg_.slice_bytes) cfg_.slice_bytes(ram_used, vram_used);
+            put<uint64_t>(out, ram_used);
+            put<uint64_t>(out, vram_used);
+            put_memory(out, cfg_);
             if (!send_msg(s, out, Msg::HoldOk, h.window, err)) return false;
             continue;
         }
@@ -407,7 +475,8 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
         uint16_t flags = 0;
         if (!r.get(layer) || !r.get(n_tok) || !r.get(n_entries) || !r.get(xe) || !r.get(oe) || !r.get(flags) ||
             (int) layer >= cfg_.n_layers || n_tok == 0 || n_tok > kMaxTokens ||
-            n_entries > n_tok * kMaxEntriesPerToken || !valid_elem(xe) || !valid_elem(oe)) {
+            n_entries > n_tok * kMaxEntriesPerToken || !(valid_elem(xe) || xe == (uint8_t) Elem::Act) ||
+            !valid_elem(oe)) {
             err = "malformed Request";
             send_error(s, h.window, err);
             return false;
@@ -420,20 +489,34 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
                 send_error(s, h.window, err);
                 return false;
             }
-        const uint8_t* xb = r.take((size_t) ((int64_t) n_tok * H) * elem_bytes((Elem) xe));
+        const bool act = xe == (uint8_t) Elem::Act;
+        const cpu::NativeFmt& lf = cfg_.fmt[layer];
+        if (act && (!act_wire_ok(lf) || (int) (flags >> 8) != lf.gu_act)) {
+            err = "layer " + std::to_string(layer) + ": the host's activation format is not this worker's";
+            send_error(s, h.window, err);
+            return false;
+        }
+        const size_t row_bytes = act ? act_row_bytes(lf) : (size_t) H * elem_bytes((Elem) xe);
+        const uint8_t* xb = r.take((size_t) n_tok * row_bytes);
         if (xb == nullptr || r.o != r.n) {
             err = "malformed Request rows";
             send_error(s, h.window, err);
             return false;
         }
         x.resize((size_t) ((int64_t) n_tok * H));
-        if (xe == (uint8_t) Elem::F16) from_half(xb, x.data(), (int64_t) n_tok * H);
-        else std::memcpy(x.data(), xb, x.size() * sizeof(float));
+        if (act) {   // floats only for a device beside the pool (the CPU takes the bytes as they are)
+            if (cfg_.accel != nullptr)
+                for (uint32_t t = 0; t < n_tok; ++t) act_to_float(lf, xb + (size_t) t * row_bytes, x.data() + (size_t) t * H);
+        } else if (xe == (uint8_t) Elem::F16) {
+            from_half(xb, x.data(), (int64_t) n_tok * H);
+        } else {
+            std::memcpy(x.data(), xb, x.size() * sizeof(float));
+        }
 
         const auto t0 = Clock::now();
         std::string cerr;
         const bool per_entry = (flags & 1u) != 0;
-        if (!compute(layer, n_tok, x.data(), entries, partial, per_entry, cerr)) {
+        if (!compute(layer, n_tok, x.data(), act ? xb : nullptr, entries, partial, per_entry, cerr)) {
             send_error(s, h.window, cerr);
             err = cerr;
             return false;
@@ -458,13 +541,18 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
     return true;
 }
 
-bool Worker::compute(uint32_t layer, int64_t n_tok, const float* x, const std::vector<Entry>& entries,
+bool Worker::compute(uint32_t layer, int64_t n_tok, const float* x, const uint8_t* act, const std::vector<Entry>& entries,
                      std::vector<float>& partial, bool per_entry, std::string& err) {
     const cpu::NativeFmt& f = cfg_.fmt[layer];
     const int64_t H = f.n_embd;
     const int64_t ne = (int64_t) entries.size();
     act_.resize((size_t) n_tok);
-    for (int64_t t = 0; t < n_tok; ++t) cpu::native_quant_act(f, x + t * H, act_[(size_t) t].bytes);
+    if (act != nullptr) {   // the host quantized them as native_quant_act would here
+        const size_t rb = act_row_bytes(f);
+        for (int64_t t = 0; t < n_tok; ++t) std::memcpy(act_[(size_t) t].bytes, act + (size_t) t * rb, rb);
+    } else {
+        for (int64_t t = 0; t < n_tok; ++t) cpu::native_quant_act(f, x + t * H, act_[(size_t) t].bytes);
+    }
     rows_.resize((size_t) (ne * H));
 
     // A device beside the pool takes the entries it holds first, and computes them while the pool does the others.
@@ -535,7 +623,34 @@ bool NetExperts::open(const std::string& host, uint16_t port, uint32_t n_embd, u
     fp16_ = fp16_rows;
     n_embd_ = n_embd;
     pending_ = false;
-    return client_.connect(host, port, n_embd, n_layers, n_expert, err);
+    if (!client_.connect(host, port, n_embd, n_layers, n_expert, err)) return false;
+    // the inputs in the layers' activation formats (the expert layout's); XESTRATA_NET_ACT=0 sends them as FP16
+    const auto& lay = strata::kernels::cpu::expert_layout();
+    const char* v = strata::env_get("NET_ACT");
+    act_inputs_ = lay.native && !lay.mixed() && lay.fmt.size() >= n_layers && (v == nullptr || std::strcmp(v, "0") != 0);
+    if (act_inputs_)
+        client_.set_formats(std::vector<strata::kernels::cpu::NativeFmt>(lay.fmt.begin(), lay.fmt.begin() + n_layers));
+    return true;
+}
+
+uint64_t NetExperts::copy_headroom(uint64_t outside, uint64_t avail, uint64_t budget, uint64_t usual,
+                                   std::string& why) const {
+    constexpr uint64_t small = 4ull << 30, gib = 1ull << 30;
+    if (!client_.connected() || usual <= small) return usual;
+    const net::WorkerInfo& w = client_.info();
+    const uint64_t worker = (w.ram_free > 2 * gib ? w.ram_free - 2 * gib : 0) + w.vram_free / 10 * 9;
+    uint64_t copy = avail > small ? avail - small : 0;
+    if (budget > 0) copy = std::min(copy, budget);
+    const bool fits = outside <= copy + worker;
+    char line[320];
+    std::snprintf(line, sizeof line,
+                  "%.1f GiB of experts outside the VRAM cache; this host's copy could take %.1f GiB with %.0f GiB left "
+                  "free, the worker %.1f GiB (%.1f GiB of RAM and %.1f of VRAM free): %s",
+                  (double) outside / gib, (double) copy / gib, (double) small / gib, (double) worker / gib,
+                  (double) w.ram_free / gib, (double) w.vram_free / gib,
+                  fits ? "all held, the smaller headroom" : "some left for the files, the usual headroom");
+    why = line;
+    return fits ? small : usual;
 }
 
 std::string NetExperts::report(const Stats& since, double rounds) const {
@@ -614,8 +729,10 @@ bool NetExperts::begin(int64_t layer, const float* x, const int32_t* ids, int64_
             std::memcpy(xs_.data() + t * n_embd_, x + (int64_t) tok_of_[(size_t) t] * n_embd_, (size_t) n_embd_ * sizeof(float));
         xs = xs_.data();
     }
-    const net::Elem el = fp16_ ? net::Elem::F16 : net::Elem::F32;
-    if (!client_.begin(layer, xs, ns, entries_.data(), (int64_t) entries_.size(), el, el, err,
+    // compact (the default): the inputs in the layer's activation format where it allows (else FP16), the rows FP16
+    const net::Elem out_el = fp16_ ? net::Elem::F16 : net::Elem::F32;
+    const net::Elem in_el = !fp16_ ? net::Elem::F32 : act_inputs_ && client_.act_ok(layer) ? net::Elem::Act : net::Elem::F16;
+    if (!client_.begin(layer, xs, ns, entries_.data(), (int64_t) entries_.size(), in_el, out_el, err,
                        sum_ ? net::Reply::Sum : net::Reply::Rows)) {
         claimed_.assign((size_t) n, 0);
         return false;

@@ -154,6 +154,33 @@ int main() {
         for (int i = 0; i < cpu::H; ++i) zero = zero && got[(size_t) i] == 0.0f;
         check(zero, "its row is zero");
     }
+    // Act inputs (the layer's activation format, quantized on the host): the rows bit for bit those of FP32 inputs,
+    // which the worker quantizes itself with the same function
+    {
+        client.set_formats(std::vector<cpu::NativeFmt>((size_t) kLayers, f));
+        check(net::act_wire_ok(f) && client.act_ok(0), "a Q4_0 layer's inputs go as its activation format");
+        std::mt19937 rng(5);
+        std::normal_distribution<float> nd(0.0f, 1.0f);
+        std::vector<float> x((size_t) (2 * cpu::H));
+        for (float& v : x) v = nd(rng);
+        const net::Entry es[3] = {{0, 2, 1.0f}, {1, 4, 1.0f}, {1, 0, 1.0f}};
+        std::vector<float> ref((size_t) (3 * cpu::H)), got((size_t) (3 * cpu::H));
+        check(client.begin(1, x.data(), 2, es, 3, net::Elem::F32, net::Elem::F32, err, net::Reply::Rows) &&
+                  client.finish(ref.data(), err), "FP32 inputs");
+        check(client.begin(1, x.data(), 2, es, 3, net::Elem::Act, net::Elem::F32, err, net::Reply::Rows) &&
+                  client.finish(got.data(), err), "Act inputs");
+        check(std::memcmp(ref.data(), got.data(), ref.size() * sizeof(float)) == 0, "Act inputs: rows bit for bit");
+        compared += 1;
+        // act_to_float: scale x int8, close to the row it came from
+        cpu::NativeAct a;
+        cpu::native_quant_act(f, x.data(), a.bytes);
+        std::vector<float> back((size_t) cpu::H);
+        net::act_to_float(f, a.bytes, back.data());
+        double d2 = 0, r2 = 0;
+        for (int64_t h = 0; h < cpu::H; ++h) { d2 += (back[h] - x[h]) * (back[h] - x[h]); r2 += x[h] * x[h]; }
+        check(std::sqrt(d2 / r2) < 0.02, "act_to_float within 8-bit rounding");
+        check(client.info().ram_free == 0 && client.info().vram_free == 0, "a worker without a memory hook reports 0");
+    }
     // an expert the worker does not hold: an error, and the link ends
     {
         std::vector<float> x((size_t) cpu::H, 0.5f), got((size_t) cpu::H);
@@ -196,6 +223,8 @@ int main() {
                 held[(size_t) (want[i].first * kExperts + want[i].second)] = 1;
             return true;
         };
+        hc.memory = [](uint64_t& ram, uint64_t& vram) { ram = 5ull << 30; vram = 3ull << 30; };
+        hc.slice_bytes = [](uint64_t& ram, uint64_t& vram) { ram = 1ull << 30; vram = 2ull << 30; };
         net::Worker hw(hc, pool);
         check(hw.listen("127.0.0.1", 0, err), "listen (split)");
         std::atomic<bool> hstop{false};
@@ -214,6 +243,15 @@ int main() {
         check(!asked.empty() && asked[0] == std::make_pair(1, 3) && asked[1] == std::make_pair(1, 5) &&
                   asked[2] == std::make_pair(2, 7), "in the ranking's order, the host's own left out");
         check(ne.holds(1, 3) && ne.holds(2, 7) && !ne.holds(1, 2), "holds() reports the Hold's answer");
+        check(ne.client().info().ram_free == (5ull << 30) && ne.client().info().vram_free == (3ull << 30),
+              "Hello reports the worker's free memory");
+        check(ne.client().held_memory().ram_used == (1ull << 30) && ne.client().held_memory().vram_used == (2ull << 30) &&
+                  ne.client().held_memory().ram_free == (5ull << 30), "HoldOk reports the slice and the free memory");
+        {   // the copy's headroom: everything held with the smaller one, else the usual
+            std::string why;
+            check(ne.copy_headroom(10ull << 30, 12ull << 30, 0, 8ull << 30, why) == (4ull << 30), "fits: 4 GiB");
+            check(ne.copy_headroom(30ull << 30, 12ull << 30, 0, 8ull << 30, why) == (8ull << 30), "does not fit: 8 GiB");
+        }
         // a held expert's row over the link is the local pool's
         std::vector<float> x((size_t) cpu::H), out((size_t) (2 * cpu::H), 0.0f);
         for (size_t i = 0; i < x.size(); ++i) x[i] = (float) ((int) (i % 17) - 8) / 8.0f;
