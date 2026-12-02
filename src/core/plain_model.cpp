@@ -2788,7 +2788,9 @@ void PlainModel::finish_experts() {
             const auto mem = sample_host_memory();
             const uint64_t budget = opt_.resident_gib > 0 ? (uint64_t) (opt_.resident_gib * 1073741824.0) : 0;
             std::string why;
-            const uint64_t base = net_->copy_headroom(outside, mem ? mem->available : 0, budget, 8ull << 30, why);
+            // the extra headroom above the 8 GiB is kept whatever the rule says: the copy cannot take it
+            const uint64_t extra = headroom - (8ull << 30), avail = mem ? mem->available : 0;
+            const uint64_t base = net_->copy_headroom(outside, avail > extra ? avail - extra : 0, budget, 8ull << 30, why);
             headroom -= (8ull << 30) - base;
             std::fprintf(stderr, "xestrata plain: the RAM copy beside the network worker: %s\n", why.c_str());
         }

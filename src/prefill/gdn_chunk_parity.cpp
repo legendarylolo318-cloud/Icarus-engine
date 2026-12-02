@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // src/prefill/gdn_chunk_parity.cpp - the chunked DeltaNet scan (gdn_chunk.cpp) against an FP64 recurrence on the
 // CPU: calls of 1, 16, 17 and 64 tokens (a chunk's ends) in form 0 with the output norm, and one call in each other
-// form the GPU takes; the engine's three shapes (48, 32 and 16 value heads), each with both output gates
+// form the GPU takes; the engine's four shapes (64, 48, 32 and 16 value heads), each with both output gates
 // (sigmoid(z), Qwen3.8's, and silu(z), qwen35moe's).  The line (upstream's docs/GDN_CONTRACT.md, the tier of another precision):
 // max |d| / max |ref| over the raw outputs, the normalized FP16 outputs and the state at most the larger of a floor and
 // 3x the token-by-token kernels' own (kernels.cpp, run beside it), every value finite.  Exits 77 (a CTest skip) where
@@ -184,7 +184,7 @@ int main() {
     struct Case { int form; int64_t T; bool silu; };
     std::mt19937 rng(20261114);  // NOLINT(bugprone-random-generator-seed): reproducible inputs
     int fail = 0, shapes = 0;
-    for (const int hv : {48, 32, 16}) {   // the engine's three Gdn shapes (kernels.cpp)
+    for (const int hv : {64, 48, 32, 16}) {   // the engine's four Gdn shapes (kernels.cpp)
         const auto& forms = strata::prefill::gdn_chunk_forms(strata::core::Runtime::get().compute(), HK, hv);
         if (forms.empty()) {
             std::printf("HV %d: the chunked DeltaNet scan does not run on this GPU: skipped\n", hv);

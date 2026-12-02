@@ -290,6 +290,8 @@ int main(int argc, char** argv) {
     cfg.memory = [&](uint64_t& ram, uint64_t& vram) {
         const auto m = strata::core::sample_host_memory();
         ram = m ? m->available : 0;
+        // --ram-gib caps the slice: the host takes 2 GiB off what is reported, as the default budget does
+        if (ram_gib >= 0) ram = std::min<uint64_t>(ram, (uint64_t) ((ram_gib + 2.0) * 1073741824.0));
         vram = 0;
         double free_gib = 0;
         std::string e;

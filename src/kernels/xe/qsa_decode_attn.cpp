@@ -820,7 +820,7 @@ void run_shape(const float* q, const QsaAttnPools& pools, const int32_t* ids, co
 template <int HD>
 bool with_split(int heads_per_group, auto&& f) {
     switch (heads_per_group) {
-    case 16: if constexpr (HD == 128) { f.template operator()<16>(); return true; } return false;
+    case 16: f.template operator()<16>(); return true;
     case 12: if constexpr (HD == 256) { f.template operator()<12>(); return true; } return false;
     case 10: if constexpr (HD == 128) { f.template operator()<10>(); return true; } return false;
     case 8: f.template operator()<8>(); return true;
@@ -854,13 +854,14 @@ void run_form(const float* q, const QsaAttnPools& pools, const int32_t* ids, con
 bool shape_ok(const QsaShapes& s) {
     if (s.n_head_kv <= 0 || s.n_head % s.n_head_kv) return false;
     const int64_t g = s.n_head / s.n_head_kv;
-    return (s.head_dim == 256 && (g == 12 || g == 8 || g == 4)) || (s.head_dim == 128 && (g == 10 || g == 6 || g == 16 || g == 8));
+    return (s.head_dim == 256 && (g == 16 || g == 12 || g == 8 || g == 4)) || (s.head_dim == 128 && (g == 10 || g == 6 || g == 16 || g == 8));
 }
 
 // `f` on the shape's (head_dim, query heads per KV head)
 bool with_shape(const QsaShapes& s, auto&& f) {
     const int64_t g = s.n_head / s.n_head_kv;
-    if (s.head_dim == 256 && g == 12) f.template operator()<256, 12>();
+    if (s.head_dim == 256 && g == 16) f.template operator()<256, 16>();   // Ornith-1.5-122B
+    else if (s.head_dim == 256 && g == 12) f.template operator()<256, 12>();
     else if (s.head_dim == 256 && g == 8) f.template operator()<256, 8>();
     else if (s.head_dim == 256 && g == 4) f.template operator()<256, 4>();
     else if (g == 6) f.template operator()<128, 6>();
@@ -948,7 +949,7 @@ int split_for(int g, int64_t n_kv, int hd) {
     int pick = 1;
     for (int split = 2; split <= g && n_kv * pick < 8; ++split) {
         const int gs = g / split;
-        const bool inst = gs == 8 || gs == 4 || (hd == 128 && (gs == 16 || gs == 10 || gs == 6 || gs == 3)) ||
+        const bool inst = gs == 16 || gs == 8 || gs == 4 || (hd == 128 && (gs == 10 || gs == 6 || gs == 3)) ||
                           (hd == 256 && gs == 12);
         if (g % split == 0 && gs >= 3 && inst) pick = split;
     }
