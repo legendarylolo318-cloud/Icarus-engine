@@ -2394,7 +2394,7 @@ def find_helper(a, quiet: bool = False) -> None:
                      f"--net-helper {address} takes it all the same")
             continue
         HELPER_GB = net_helper.expert_gb(info)
-        a.net_helper, a.net_helper_auto = address, not named
+        a.net_helper, a.net_helper_auto, a.net_helper_info = address, not named, info
         if not quiet:
             remember_helper(address)
             ok(f"helper PC {address}: holds about {HELPER_GB:.0f} GB of a model's experts ({info['ram_free'] / 1e9:.0f} GB "
@@ -2438,6 +2438,53 @@ def drop_helper(a, family: str, model: str, room: Room, cards: int = 1) -> None:
         a.net_helper = None
         return
     HELPER_GB = had
+
+
+MAIN_GAIN = 1.2   # how many times faster the experts must be predicted before setup speaks of the other PC as the main one
+
+
+def main_pc_tip(a, cfg: dict) -> None:
+    """Which of the two PCs should run the model and which help, from what both measured of their CPU, RAM and GPU
+    (net_helper.better_main).  Said, not done: the model's files are here."""
+    info, experts = getattr(a, "net_helper_info", None), float(cfg.get("experts_gb") or getattr(a, "moe_gb", 0.0))
+    if not info or a.net_helper in (None, "no") or experts <= 0:
+        return
+    eng = Path(str(cfg.get("exe") or ""))
+    here = net_helper.this_machine(eng, engine_env(list(cfg.get("lib_dirs") or [])))
+    gain = net_helper.better_main(here, info, experts, 1.0)
+    if here.get("ram_gbps") and info.get("ram_gbps"):
+        ok(f"this PC: RAM read at {here['ram_gbps']:.0f} GB/s by the CPU, VRAM at {here['gpu_gbps']:.0f} by the GPU; the "
+           f"helper PC: {info['ram_gbps']:.0f} and {info['gpu_gbps']:.0f}")
+    if gain >= MAIN_GAIN:
+        warn(f"the helper PC looks like the better main PC for this model: its experts are predicted {gain:.1f} times as "
+             f"fast the other way round (an estimate).  To try it, set the model up there and run {SETUP_CMD} --helper on "
+             "here; long prompts are read by the main PC alone, and one with less RAM reads them more slowly")
+
+
+def gpu_helper_cards(found: list, main: dict, cfg: dict, experts_gb: float) -> list[dict]:
+    """The other cards of this PC that help the text model (serve/local_helpers.py): those the engine runs on, with VRAM of
+    their own, where the model has experts that the first card does not hold.  None on the CPU, with a layer split, replicas
+    or a split serve, and none where image models are set up: they take the other card."""
+    args = [str(x) for x in cfg.get("args") or []]
+    if (experts_gb <= 0 or experts_gb + 5 <= main.get("vram_gb", 0.0) or "cpu" in args[:-1] + args[-1:]
+            or any(cfg.get(k) for k in ("split_pci", "images", "split_serve")) or main.get("integrated")):
+        return []
+    return [g for g in found if g.get("pci") and g["pci"] != main.get("pci") and not g.get("integrated")
+            and g.get("vram_gb", 0.0) >= 4 and gpu_problem(g) is None]
+
+
+def set_gpu_helpers(a, cfg: dict) -> None:
+    """The config's "gpu_helpers", found anew at every setup (an earlier one's card may be gone)."""
+    cfg["gpu_helpers"] = []
+    main = gpu_info(a.gpu)
+    if main is None or getattr(a, "no_gpu_helpers", False):
+        return
+    # setup_plain's models without a profile have no "experts_gb" (autotune's): their file's size instead (moe_gb)
+    cards = gpu_helper_cards(gpus(), main, cfg, float(cfg.get("experts_gb") or getattr(a, "moe_gb", 0.0)))
+    if cards:
+        cfg["gpu_pci"], cfg["gpu_helpers"] = main["pci"], [g["pci"] for g in cards]
+        ok(f"GPUs: {main['name']} runs the model, " + ", ".join(f"{g['name']} ({g['vram_gb']:.0f} GB)" for g in cards) +
+           " holds and computes experts beside it (--no-gpu-helpers leaves the others out)")
 
 
 def net_helper_args(a, eng: Path, lib_dirs: list) -> list:
@@ -9655,6 +9702,7 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
     rec = str(names.index(recommend_size(family, room_of(ram, cards), names)) + 1)
     model = a.model or names[int(ask("Which size?", [str(i) for i in range(1, len(names) + 1)], rec, a.yes)) - 1]
     d = models[model]
+    a.moe_gb = 0.0 if dense else d["size"] / 1e9
     drop_helper(a, family, model, room_of(ram, cards), len(sel))
     own = bool(a.gguf_dir or d.get("custom"))          # the person's own files: never downloaded or marked
     if not dense and ram + vram + HELPER_GB < d["size"] / 1e9 + 8:
@@ -9982,6 +10030,8 @@ def finish_setup(a, cfg: dict, tag: str, port: int, adopted: Path | None, images
     (--pcie-frac, --pool-workers and the adaptive tier's, which both engines take).
     `notes`: the model's own tips, printed with the CPU's."""
     cfg_path = CONF / f"xestrata-{tag.lower()}.json"
+    set_gpu_helpers(a, cfg)
+    main_pc_tip(a, cfg)
     CONF.mkdir(parents=True, exist_ok=True)
     STATE.mkdir(parents=True, exist_ok=True)
     if getattr(a, "custom", None):                     # a model of the user's own files: what setup read of them
@@ -10190,6 +10240,11 @@ OPTIONS = [
             kind="flag", place="advanced", when=["net-helper!=", "net-helper!=no"],
             about="Keep this off unless the network is yours alone: encryption costs about 1% of the speed.",
             default=False),
+    _option("no-gpu-helpers", "Leave this PC's other GPUs out of the text model",
+            "run the text model on one GPU alone. Without it, every other graphics card of this PC that the engine runs "
+            "on holds and computes experts of a model that does not fit the first one, each in a program of its own "
+            "(cards of different makers work side by side); not with image models, which then take the other card",
+            kind="flag", place="advanced", default=False),
     _option("parallel", "Requests decoded together (each takes VRAM from the expert cache)",
             "up to N requests decode together (batch slots; default: the server chooses by itself at every start from "
             "the card's VRAM and the experts' size, and 1 to N fixes it). Each slot takes VRAM from the expert cache; "

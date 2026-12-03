@@ -527,6 +527,7 @@ bool ask_machine(const std::string& host, uint16_t port, Tls* tls, MachineInfo& 
         return false;
     }
     out.streams = (flags & 1u) != 0;
+    if (!r.get(out.ram_gbps) || !r.get(out.gpu_gbps)) out.ram_gbps = out.gpu_gbps = 0;   // a worker from before them
     if (link != nullptr) {
         std::vector<double> t(15);
         for (double& ms : t) {
@@ -795,6 +796,8 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
             put_memory(out, cfg_);
             put<uint32_t>(out, (uint32_t) pool_.size());
             put<uint32_t>(out, cfg_.configure ? 1 : 0);
+            put<float>(out, cfg_.ram_gbps);
+            put<float>(out, cfg_.gpu_gbps);
             if (!send_msg(s, out, Msg::InfoOk, h.window, err)) return false;
             continue;
         }
@@ -1057,9 +1060,10 @@ int net_info_main(const std::string& address) {
         std::printf("%s\n", err.c_str());
         return refused ? 3 : err == "a Hello comes first" ? 5 : 4;
     }
-    std::printf("{\"ram_free\": %llu, \"vram_free\": %llu, \"threads\": %u, \"streams\": %s, \"rtt_ms\": %.3f, \"mb_s\": %.0f}\n",
+    std::printf("{\"ram_free\": %llu, \"vram_free\": %llu, \"threads\": %u, \"streams\": %s, \"rtt_ms\": %.3f, \"mb_s\": %.0f, "
+                "\"ram_gbps\": %.1f, \"gpu_gbps\": %.1f}\n",
                 (unsigned long long) m.ram_free, (unsigned long long) m.vram_free, m.threads, m.streams ? "true" : "false",
-                l.rtt_ms, l.mb_s);
+                l.rtt_ms, l.mb_s, (double) m.ram_gbps, (double) m.gpu_gbps);
     return 0;
 }
 
@@ -1115,7 +1119,8 @@ bool NetExperts::open(const std::string& host, uint16_t port, uint32_t n_embd, u
     const char* plain = strata::env_get("NET_INSECURE");
     tls_ = nullptr;
     if (insecure || (plain != nullptr && std::strcmp(plain, "1") == 0)) {
-        std::fprintf(stderr, "icarus: WARNING: the link to the network worker is NOT encrypted and not paired "
+        if (host != "localhost" && host.rfind("127.", 0) != 0)   // a worker of this PC: no network carries it
+            std::fprintf(stderr, "icarus: WARNING: the link to the network worker is NOT encrypted and not paired "
                              "(--net-experts-insecure): anyone on the network can read what is sent.  Keep encryption on "
                              "unless the network is yours alone; it costs about 1%% of the speed\n");
     } else {
@@ -1371,24 +1376,56 @@ std::string NetExperts::state_news() {
     return state_;
 }
 
-uint64_t NetExperts::copy_headroom(uint64_t outside, uint64_t avail, uint64_t budget, uint64_t usual,
-                                   std::string& why) const {
-    constexpr uint64_t small = 4ull << 30, gib = 1ull << 30;
-    if (!client_.connected() || usual <= small) return usual;
+uint64_t NetExperts::room() const {
+    if (!client_.connected()) return 0;
     const net::WorkerInfo& w = client_.info();
-    const uint64_t worker = (w.ram_free > 2 * gib ? w.ram_free - 2 * gib : 0) + w.vram_free / 10 * 9;
+    return (w.ram_free > (2ull << 30) ? w.ram_free - (2ull << 30) : 0) + w.vram_free / 10 * 9;
+}
+
+uint64_t NetExperts::headroom_rule(uint64_t worker, const std::string& who, uint64_t outside, uint64_t avail, uint64_t budget,
+                                   uint64_t usual, std::string& why) {
+    constexpr uint64_t small = 4ull << 30, gib = 1ull << 30;
     uint64_t copy = avail > small ? avail - small : 0;
     if (budget > 0) copy = std::min(copy, budget);
     const bool fits = outside <= copy + worker;
-    char line[320];
+    char line[420];
     std::snprintf(line, sizeof line,
                   "%.1f GiB of experts outside the VRAM cache; this host's copy could take %.1f GiB with %.0f GiB left "
-                  "free, the worker %.1f GiB (%.1f GiB of RAM and %.1f of VRAM free): %s",
-                  (double) outside / gib, (double) copy / gib, (double) small / gib, (double) worker / gib,
-                  (double) w.ram_free / gib, (double) w.vram_free / gib,
+                  "free, %s %.1f GiB: %s",
+                  (double) outside / gib, (double) copy / gib, (double) small / gib, who.c_str(), (double) worker / gib,
                   fits ? "all held, the smaller headroom" : "some left for the files, the usual headroom");
     why = line;
     return fits ? small : usual;
+}
+
+uint64_t NetExperts::copy_headroom(uint64_t outside, uint64_t avail, uint64_t budget, uint64_t usual,
+                                   std::string& why) const {
+    if (!client_.connected() || usual <= (4ull << 30)) return usual;
+    const net::WorkerInfo& w = client_.info();
+    char who[120];
+    std::snprintf(who, sizeof who, "the worker (%.1f GiB of RAM and %.1f of VRAM free)", (double) w.ram_free / (1ull << 30),
+                  (double) w.vram_free / (1ull << 30));
+    return headroom_rule(room(), who, outside, avail, budget, usual, why);
+}
+
+std::vector<std::pair<int32_t, int32_t>> NetExperts::hot_pairs(const std::vector<std::pair<int32_t, int32_t>>& ranked,
+                                                               const std::function<bool(int64_t, int64_t)>& here,
+                                                               const std::function<uint64_t(int64_t, int64_t)>& bytes) const {
+    std::vector<std::pair<int32_t, int32_t>> out;
+    // a GPU of this PC takes them from the CPU at once; over a network it is XESTRATA_NET_HOT=1's (no faster with a fast
+    // RAM here: Qwen3.8 UD-IQ4_XS, an RTX 4060 over 1 GbE beside DDR5, 42.8 against 43.8 tok/s, 2026-12-03)
+    const char* v = strata::env_get("NET_HOT");
+    const bool here_too = host_ == "localhost" || host_.rfind("127.", 0) == 0;
+    if (!client_.connected() || (v != nullptr ? std::strcmp(v, "1") != 0 : !here_too)) return out;
+    uint64_t room = client_.info().vram_free / 10 * 9;
+    for (const auto& [l, e] : ranked) {
+        if (l < 0 || e < 0 || l >= (int32_t) n_layers_ || e >= (int32_t) n_expert_ || here(l, e)) continue;
+        const uint64_t b = bytes(l, e);
+        if (b > room) break;
+        room -= b;
+        out.emplace_back(l, e);
+    }
+    return out;
 }
 
 std::string NetExperts::report(const Stats& since, double rounds) const {
@@ -1524,6 +1561,185 @@ bool NetExperts::finish(float* out, std::string& err) {
     for (size_t e = 0; e < entries_.size(); ++e)
         std::memcpy(out + (size_t) entry_row_[e] * H, rows_.data() + e * H, H * sizeof(float));
     return true;
+}
+
+// (the machine's own speeds are in net_machine.cpp: the engine's and the worker's programs alone have the GPU)
+
+// ==================================================== NetGroup ====================================================
+
+bool NetGroup::open(const std::string& addresses, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert, bool fp16_rows,
+                    std::string& err, bool insecure) {
+    for (size_t at = 0; at <= addresses.size();) {
+        const size_t comma = std::min(addresses.find(',', at), addresses.size());
+        const std::string one = addresses.substr(at, comma - at);
+        at = comma + 1;
+        const size_t colon = one.rfind(':');
+        const long port = colon == std::string::npos ? 0 : std::strtol(one.c_str() + colon + 1, nullptr, 10);
+        if (colon == std::string::npos || colon == 0 || port <= 0 || port > 65535 || w_.size() == kMost) {
+            err = w_.size() == kMost ? "at most " + std::to_string(kMost) + " workers" : "HOST:PORT, not '" + one + "'";
+            return false;
+        }
+        const std::string host = one.substr(0, colon);
+        const bool here = host == "localhost" || host.rfind("127.", 0) == 0;
+        auto w = std::make_unique<NetExperts>();
+        if (!w->open(host, (uint16_t) port, n_embd, n_layers, n_expert, fp16_rows, err, insecure || here)) {
+            err = one + ": " + err;
+            return false;
+        }
+        w_.push_back(std::move(w));
+        address_.push_back(one);
+    }
+    failed_.assign(w_.size(), 0);
+    return true;
+}
+
+bool NetGroup::online() const {
+    return std::any_of(w_.begin(), w_.end(), [](const auto& w) { return w->online(); });
+}
+
+bool NetGroup::holds(int64_t layer, int32_t expert) const {
+    for (const auto& w : w_) if (w->holds(layer, expert)) return true;
+    return false;
+}
+
+bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
+                      const std::function<bool(int64_t, int64_t)>& local, int64_t& held, std::string& err,
+                      NetExperts::BlobFn blob, NetExperts::ChangeFn change) {
+    held = 0;
+    const NetExperts::ChangeFn any = change ? NetExperts::ChangeFn([this, change](bool) { change(online()); }) : change;
+    for (size_t i = 0; i < w_.size();) {
+        int64_t h = 0;
+        if (!w_[i]->assign(ranked, [&](int64_t l, int64_t e) {
+                for (size_t b = 0; b < i; ++b) if (w_[b]->holds(l, (int32_t) e)) return true;
+                return local(l, e);
+            }, h, err, blob, any)) {
+            if (w_.size() == 1) { err = address_[i] + ": " + err; return false; }
+            std::fprintf(stderr, "icarus: WARNING: the worker %s is left out: %s\n", address_[i].c_str(), err.c_str());
+            err.clear();
+            w_[i]->close();
+            w_.erase(w_.begin() + (std::ptrdiff_t) i);
+            address_.erase(address_.begin() + (std::ptrdiff_t) i);
+            failed_.assign(w_.size(), 0);
+            continue;
+        }
+        held += h;
+        ++i;
+    }
+    return true;
+}
+
+std::string NetGroup::combined() const {
+    std::string best = "offline";
+    for (const std::string& s : states_) {
+        if (s == "online") return s;
+        if (s == "slow") best = s;
+    }
+    return best;
+}
+
+std::string NetGroup::state_news() {
+    if (w_.empty()) return "";
+    const std::lock_guard<std::mutex> lock(say_mu_);
+    states_.resize(w_.size());
+    for (size_t i = 0; i < w_.size(); ++i)
+        if (const std::string n = w_[i]->state_news(); !n.empty()) states_[i] = n;
+    const std::string now = combined();
+    if (now == said_) return "";
+    return said_ = now;
+}
+
+void NetGroup::idle(const std::function<void(const std::string&)>& say) {
+    for (size_t i = 0; i < w_.size(); ++i)
+        w_[i]->idle([this, i, say](const std::string& state) {   // on that worker's watcher
+            const std::lock_guard<std::mutex> lock(say_mu_);
+            states_.resize(w_.size());
+            states_[i] = state;
+            if (const std::string now = combined(); now != said_) say(said_ = now);
+        });
+}
+
+uint64_t NetGroup::copy_headroom(uint64_t outside, uint64_t avail, uint64_t budget, uint64_t usual, std::string& why) const {
+    if (w_.size() == 1) return w_[0]->copy_headroom(outside, avail, budget, usual, why);
+    if (!online() || usual <= (4ull << 30)) return usual;
+    uint64_t room = 0;
+    for (const auto& w : w_) room += w->room();
+    return NetExperts::headroom_rule(room, "the " + std::to_string(w_.size()) + " workers", outside, avail, budget, usual, why);
+}
+
+std::vector<std::pair<int32_t, int32_t>> NetGroup::hot_pairs(const std::vector<std::pair<int32_t, int32_t>>& ranked,
+                                                             const std::function<bool(int64_t, int64_t)>& here,
+                                                             const std::function<uint64_t(int64_t, int64_t)>& bytes) const {
+    std::vector<std::pair<int32_t, int32_t>> out;
+    std::vector<std::vector<uint8_t>> taken;   // [layer][expert], the workers before
+    for (const auto& w : w_) {
+        const auto more = w->hot_pairs(ranked, [&](int64_t l, int64_t e) {
+            return here(l, e) || ((size_t) l < taken.size() && (size_t) e < taken[(size_t) l].size() &&
+                                  taken[(size_t) l][(size_t) e] != 0);
+        }, bytes);
+        for (const auto& [l, e] : more) {
+            if ((size_t) l >= taken.size()) taken.resize((size_t) l + 1);
+            auto& row = taken[(size_t) l];
+            if ((size_t) e >= row.size()) row.resize((size_t) e + 1, 0);
+            row[(size_t) e] = 1;
+        }
+        out.insert(out.end(), more.begin(), more.end());
+    }
+    return out;
+}
+
+bool NetGroup::begin(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
+                     std::string& err, const float* w) {
+    std::fill(failed_.begin(), failed_.end(), 0);
+    if (w_.size() == 1) return w_[0]->begin(layer, x, ids, n_tok, k, kind, err, w);
+    const size_t n = (size_t) (n_tok * k);
+    if (kind != nullptr) kind_.assign(kind, kind + n);
+    else kind_.assign(n, -1);
+    for (auto& one : w_) {   // an entry two hold (one was away when the other was assigned) is the first's
+        if (!one->begin(layer, x, ids, n_tok, k, kind_.data(), err, w)) return false;
+        for (size_t i = 0; i < n; ++i) if (one->owns((int64_t) i)) kind_[i] = 2;
+    }
+    return true;
+}
+
+bool NetGroup::owns(int64_t i) const {
+    for (const auto& w : w_) if (w->owns(i)) return true;
+    return false;
+}
+
+bool NetGroup::finish(float* out, std::string& err) {
+    bool ok = true;
+    for (size_t i = 0; i < w_.size(); ++i)
+        if (!w_[i]->finish(out, err)) {
+            failed_[i] = 1;
+            ok = false;
+        }
+    return ok;
+}
+
+bool NetGroup::lost(int64_t i) const {
+    for (size_t w = 0; w < w_.size(); ++w) if (failed_[w] != 0 && w_[w]->owns(i)) return true;
+    return false;
+}
+
+void NetGroup::count_recomputed(uint64_t n) {
+    for (size_t i = 0; i < w_.size(); ++i)
+        if (failed_[i] != 0) { w_[i]->count_recomputed(n); return; }
+}
+
+std::vector<NetExperts::Stats> NetGroup::stats() const {
+    std::vector<NetExperts::Stats> out;
+    for (const auto& w : w_) out.push_back(w->stats());
+    return out;
+}
+
+std::string NetGroup::report(const std::vector<NetExperts::Stats>& since, double rounds) const {
+    std::string out;
+    for (size_t i = 0; i < w_.size(); ++i) {
+        if (i > 0) out += "\n                         ";
+        if (w_.size() > 1) out += address_[i] + ": ";
+        out += w_[i]->report(i < since.size() ? since[i] : NetExperts::Stats{}, rounds);
+    }
+    return out;
 }
 
 }  // namespace strata::core

@@ -2459,6 +2459,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--net-pair") == 0) return strata::core::net::net_pair_main(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--net-check") == 0) return strata::core::net::net_check_main(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--net-info") == 0) return strata::core::net::net_info_main(argv[2]);
+    if (argc == 2 && std::strcmp(argv[1], "--machine-info") == 0) return strata::core::net::machine_info_main();
 #if defined(__linux__)
     // upstream 87c9821bb1 (#4866): keep the kernel's NUMA scanner off the memory the GPU reads, before any thread is made
     // or anything allocated (include/strata/platform/numa_balancing.hpp: it evicted the GPU queues for minutes per start
@@ -6506,27 +6507,25 @@ int main(int argc, char** argv) {
     }
 
     // --net-experts: the worker's experts are computed there; a layer split has a dispatch per stage, which this does not reach
-    strata::core::NetExperts net_experts;
+    strata::core::NetGroup net_experts;
+    std::vector<std::pair<int32_t, int32_t>> net_hot;   // the experts a worker's GPU takes before the RAM and the CPU do
+    std::vector<uint8_t> net_hot_map;
     if (!o.net_experts.empty()) {
-        const size_t colon = o.net_experts.rfind(':');
-        const long port = colon == std::string::npos ? 0 : std::strtol(o.net_experts.c_str() + colon + 1, nullptr, 10);
-        if (colon == std::string::npos || colon == 0 || port <= 0 || port > 65535) {
-            std::fprintf(stderr, "icarus generate: --net-experts takes HOST:PORT, not '%s'\n", o.net_experts.c_str());
-            return 1;
-        }
         if (multi_gpu) {
             std::fprintf(stderr, "icarus generate: --net-experts does not go with a layer split\n");
             return 1;
         }
         std::string nerr;
-        if (!net_experts.open(o.net_experts.substr(0, colon), (uint16_t) port, (uint32_t) g.n_embd, (uint32_t) g.n_layers,
-                              (uint32_t) g.n_expert, !o.net_experts_fp32, nerr, o.net_experts_insecure)) {
-            std::fprintf(stderr, "icarus generate: --net-experts %s: %s\n", o.net_experts.c_str(), nerr.c_str());
+        if (!net_experts.open(o.net_experts, (uint32_t) g.n_embd, (uint32_t) g.n_layers, (uint32_t) g.n_expert,
+                              !o.net_experts_fp32, nerr, o.net_experts_insecure)) {
+            std::fprintf(stderr, "icarus generate: --net-experts: %s\n", nerr.c_str());
             return 1;
         }
-        if (net_experts.online()) std::fprintf(stderr, "icarus generate: network worker %s connected (%u threads), rows as %s; its experts are "
-                             "named once this machine's tiers are filled\n",
-                     o.net_experts.c_str(), net_experts.client().info().threads, o.net_experts_fp32 ? "FP32" : "FP16");
+        for (size_t i = 0; i < net_experts.size(); ++i)
+            if (net_experts.at(i).online())
+                std::fprintf(stderr, "icarus generate: network worker %s connected (%u threads), rows as %s; its experts are "
+                                     "named once this machine's tiers are filled\n", net_experts.address(i).c_str(),
+                             net_experts.at(i).client().info().threads, o.net_experts_fp32 ? "FP32" : "FP16");
     }
 
     Drive drive;
@@ -7703,6 +7702,17 @@ int main(int argc, char** argv) {
                                  "every %d group windows (the pipeline empties for it)%s\n", every, every,
                          o.adapt_every <= 0 || o.adapt_swaps <= 0 ? " - but the adaptive tier is off" : "");
     }
+    const auto name_hot = [&] {
+        const auto& lay_h = strata::kernels::cpu::expert_layout();
+        net_hot_map.assign((size_t) (g.n_layers * g.n_expert), 0);
+        net_hot = net_experts.hot_pairs(strata::core::remote_ranking(profile, g.n_layers, g.n_expert),
+                                        [&](int64_t l, int64_t e) { return host_res[(size_t) (l * g.n_expert + e)] >= 0; },
+                                        [&](int64_t l, int64_t e) { return lay_h.blob_bytes(l, e); });
+        for (const auto& [l, e] : net_hot) net_hot_map[(size_t) (l * g.n_expert + e)] = 1;
+        if (!net_hot.empty())
+            std::fprintf(stderr, "icarus generate: the workers' GPUs take the %zu experts used most after the VRAM "
+                                 "cache's\n", net_hot.size());
+    };
     if ((o.resident_cpu_experts || o.resident_gib != 0) && srcp == &src) {
         const uint64_t budget = o.resident_gib < 0 ? strata::core::FileExpertSource::kResidentWhatFits
                                 : (uint64_t) (o.resident_gib * 1073741824.0);
@@ -7758,7 +7768,7 @@ int main(int argc, char** argv) {
                         : pin_env != nullptr && std::strcmp(pin_env, "1") == 0 ? Pin::on
                                                                                : Pin::automatic;
         // --net-experts: a smaller headroom where this host's copy and the worker's free memory hold every expert the
-        // VRAM cache does not (NetExperts::copy_headroom), else the usual 8 GiB for the files' page cache
+        // VRAM cache does not (NetGroup::copy_headroom), else the usual 8 GiB for the files' page cache
         uint64_t copy_headroom = 8ull << 30;
         if (net_experts.online()) {
             uint64_t outside = 0;
@@ -7772,6 +7782,9 @@ int main(int argc, char** argv) {
                                                       budget == strata::core::FileExpertSource::kResidentWhatFits ? 0 : budget,
                                                       copy_headroom, why);
             std::fprintf(stderr, "icarus generate: the RAM copy beside the network worker: %s\n", why.c_str());
+            // the RAM copy takes the experts after those a worker's GPU is to hold (NetExperts::hot_pairs)
+            name_hot();
+            other_gpus.insert(other_gpus.end(), net_hot.begin(), net_hot.end());
         }
         if (!src.pin_cache_complement(xcache, err, pin, other_gpus, lend_from,
                                       strata::core::detail::ram_headroom(copy_headroom), budget,
@@ -7812,11 +7825,13 @@ int main(int argc, char** argv) {
     // --net-experts, the split: the worker takes the experts this machine would read from its files (not in the VRAM
     // cache, not in the RAM copy), the most used first, as far as its GPU and RAM hold them; the read-ahead skips them
     if (net_experts.configured()) {
+        if (net_hot_map.empty()) name_hot();   // every expert in RAM: no copy was sized above
         const bool all_in_ram = srcp != &src;   // the arena: every expert in RAM, none for the worker
         int64_t held = 0;
         const auto t0 = std::chrono::steady_clock::now();
         if (!net_experts.assign(strata::core::remote_ranking(profile, g.n_layers, g.n_expert),
                                 [&](int64_t l, int64_t e) {
+                                    if (net_hot_map[(size_t) (l * g.n_expert + e)] != 0) return false;
                                     return all_in_ram || host_res[(size_t) (l * g.n_expert + e)] >= 0 ||
                                            (src.complement_ready() && src.has_resident(l, e));
                                 },
@@ -7841,13 +7856,20 @@ int main(int argc, char** argv) {
             for (int64_t e = 0; e < g.n_expert; ++e)
                 elsewhere[(size_t) (l * g.n_expert + e)] = net_experts.holds(l, (int32_t) e) ? 1 : 0;
         if (!all_in_ram) src.set_elsewhere(elsewhere);
-        const auto& hm = net_experts.client().held_memory();
-        if (net_experts.online()) std::fprintf(stderr, "icarus generate: the network worker holds %lld of the experts this machine would read "
-                             "from its files (loaded in %.1f s): %.2f GiB in its RAM and %.2f GiB in its VRAM, "
-                             "%.2f GiB of RAM and %.2f GiB of VRAM left free there\n", (long long) held,
-                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
-                     (double) hm.ram_used / 1073741824.0, (double) hm.vram_used / 1073741824.0,
-                     (double) hm.ram_free / 1073741824.0, (double) hm.vram_free / 1073741824.0);
+        for (size_t w = 0; w < net_experts.size(); ++w) {
+            const auto& one = net_experts.at(w);
+            if (!one.online()) continue;
+            const auto& hm = one.client().held_memory();
+            int64_t n_held = 0;
+            for (int64_t l = 0; l < g.n_layers; ++l)
+                for (int64_t e = 0; e < g.n_expert; ++e) n_held += one.holds(l, (int32_t) e) ? 1 : 0;
+            std::fprintf(stderr, "icarus generate: the network worker %s holds %lld of the experts this machine would read "
+                                 "from its files (loaded in %.1f s): %.2f GiB in its RAM and %.2f GiB in its VRAM, %.2f GiB "
+                                 "of RAM and %.2f GiB of VRAM left free there\n", net_experts.address(w).c_str(),
+                         (long long) n_held, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                         (double) hm.ram_used / 1073741824.0, (double) hm.vram_used / 1073741824.0,
+                         (double) hm.ram_free / 1073741824.0, (double) hm.vram_free / 1073741824.0);
+        }
     }
     // Experts read from the model files while decoding (none held anywhere: --mmap-experts without a RAM copy; or some left
     // over by the VRAM cache, the RAM copy and a network worker): the window rule is min-p unless --spec-window was given.
@@ -9247,8 +9269,15 @@ int main(int argc, char** argv) {
         // #477 --expert-profile-save: what the adaptive tier learned, kept across restarts (opt-in; off: `heat` stays
         // empty and nothing below runs).  It needs the adaptive tier's counts and the residency table.
         std::vector<double> heat;
+        bool heat_counted = false;   // --net-experts, whose tier moves nothing: the routing is counted for the next start
         if (!o.expert_profile_save.empty()) {
-            if (drive.d.usage.empty() || host_res.empty())
+            if (drive.d.usage.empty() && !host_res.empty() && net_experts.configured() && !multi_gpu) {
+                drive.d.learned.assign((size_t) (g.n_layers * g.n_expert), 0.0f);
+                heat.assign(drive.d.learned.size(), 0.0);
+                heat_counted = true;
+                std::fprintf(stderr, "icarus serve: the experts the answers use are counted for the next start's expert "
+                                     "profile (%s)\n", o.expert_profile_save.c_str());
+            } else if (drive.d.usage.empty() || host_res.empty())
                 std::fprintf(stderr, "icarus serve: --expert-profile-save needs the adaptive tier (--adapt-every and "
                                      "--adapt-swaps above 0) and --expert-profile: nothing will be saved\n");
             else
@@ -9789,8 +9818,16 @@ int main(int argc, char** argv) {
             if (astate == AState::SwapIn)   // --adapt-async: the same for a round past its step 2
                 for (const ASwap& w : aswaps) resident[(size_t) w.layer * g.n_expert + w.in] = 1;
             std::string e;
-            const auto ranked = strata::core::rank_learned_profile(g.n_layers, g.n_expert, resident, heat,
-                                                                   profile_loaded);
+            if (heat_counted)
+                for (size_t i = 0; i < heat.size(); ++i) {
+                    heat[i] += (double) drive.d.learned[i];
+                    drive.d.learned[i] = 0.0f;
+                }
+            // the loaded profile counts as 4,000 tokens' routing (10 experts a layer each: native_router_top10)
+            const auto ranked = heat_counted
+                ? strata::core::rank_counted_profile(g.n_layers, g.n_expert, heat, profile_loaded,
+                                                     4000.0 * (double) (g.n_layers * 10))
+                : strata::core::rank_learned_profile(g.n_layers, g.n_expert, resident, heat, profile_loaded);
             if (strata::core::write_expert_profile(o.expert_profile_save, g.n_layers, g.n_expert, ranked, e))
                 std::fprintf(stderr, "icarus serve: expert profile saved to %s (%s)\n", o.expert_profile_save.c_str(),
                              why);
@@ -15425,7 +15462,7 @@ int main(int argc, char** argv) {
         const int64_t misses0 = drive.d.multi_misses, entries0 = drive.d.multi_entries;
         // the low-RAM mode's tiers during the decode only (the startup fill and the prompt read files too)
         const int64_t file_reads0 = src.file_reads(), ram_reads0 = src.ram_reads();
-        const strata::core::NetExperts::Stats net0 = net_experts.stats();
+        const std::vector<strata::core::NetExperts::Stats> net0 = net_experts.stats();
         const uint64_t file_bytes0 = src.file_read_bytes();
         const strata::core::FileExpertSource::IoCounters io0 = src.io_counters();
         const int64_t zc0 = src.zero_copies();

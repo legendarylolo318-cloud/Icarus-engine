@@ -234,3 +234,66 @@ class Reserve(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GpuHelpers(unittest.TestCase):
+    """This PC's other GPUs are found and used without being named (set_gpu_helpers)."""
+    AMD = {"index": 0, "name": "RX 7800 XT", "vram_gb": 16.0, "pci": "0000:03:00.0", "vendor": "amd"}
+    NV = {"index": 1, "name": "RTX 3060 Ti", "vram_gb": 8.0, "pci": "0000:04:00.0", "vendor": "nvidia"}
+    APU = {"index": 2, "name": "graphics", "vram_gb": 8.0, "pci": "0000:05:00.0", "integrated": True}
+
+    def cards(self, cfg=None, experts=60.0, found=None, problem=None, **a):
+        cfg = {"args": [], **(cfg or {})}
+        with mock.patch.object(setup, "gpus", return_value=found or [self.AMD, self.NV, self.APU]), \
+                mock.patch.object(setup, "gpu_info", return_value=self.AMD), mock.patch.object(setup, "ok"), \
+                mock.patch.object(setup, "gpu_problem", side_effect=lambda g: problem if g is self.NV else None):
+            setup.set_gpu_helpers(types.SimpleNamespace(**{"gpu": 0, "no_gpu_helpers": False, "moe_gb": experts, **a}), cfg)
+        return cfg
+
+    def test_the_other_card_is_used(self):
+        cfg = self.cards()
+        self.assertEqual([self.NV["pci"]], cfg["gpu_helpers"])           # of another maker too; never the CPU's graphics
+        self.assertEqual(self.AMD["pci"], cfg["gpu_pci"])
+
+    def test_where_it_is_not(self):
+        self.assertEqual([], self.cards(experts=0.0)["gpu_helpers"])     # a dense model
+        self.assertEqual([], self.cards(experts=8.0)["gpu_helpers"])     # the first card holds every expert
+        self.assertEqual([], self.cards(problem="no NVIDIA code")["gpu_helpers"])
+        self.assertEqual([], self.cards({"split_pci": ["x"]})["gpu_helpers"])
+        self.assertEqual([], self.cards({"images": {"exe": "x"}})["gpu_helpers"])
+        self.assertEqual([], self.cards({"args": ["--device", "cpu"]})["gpu_helpers"])
+        self.assertEqual([], self.cards(no_gpu_helpers=True)["gpu_helpers"])
+
+    def test_every_setup_asks(self):
+        text = Path(setup.__file__).read_text(encoding="utf-8")
+        body = text[text.index("def finish_setup("):]
+        self.assertIn("    set_gpu_helpers(a, cfg)\n", body[:body.index("\ndef ")])
+
+
+class MainPc(unittest.TestCase):
+    """Which PC should be the main one (net_helper.better_main, setup.main_pc_tip)."""
+    @staticmethod
+    def pc(ram, vram, ram_gbps, gpu_gbps):
+        return {"ram_free": int(ram * 1e9), "vram_free": int(vram * 1e9), "ram_gbps": ram_gbps, "gpu_gbps": gpu_gbps}
+
+    def test_the_faster_memory_wins(self):
+        slow, fast = self.pc(61, 16, 36, 500), self.pc(29, 15.5, 85, 550)
+        self.assertGreater(net_helper.better_main(slow, fast, 60.4, 1.0), 1.5)
+        self.assertLess(net_helper.better_main(fast, slow, 60.4, 1.0), 1.0)
+        desktop, laptop = self.pc(28, 16, 89, 550), self.pc(13.5, 7.6, 55, 200)
+        self.assertLess(net_helper.better_main(desktop, laptop, 60.4, 1.0), 1.0)   # as measured: the desktop runs the model
+
+    def test_not_known_says_nothing(self):
+        old = {"ram_free": 1, "vram_free": 1}                                      # a worker that did not measure
+        self.assertEqual(1.0, net_helper.better_main(self.pc(28, 16, 89, 550), old, 60.0, 1.0))
+        self.assertEqual(1.0, net_helper.better_main({}, self.pc(28, 16, 89, 550), 60.0, 1.0))
+
+    def test_setup_says_it_and_changes_nothing(self):
+        a = types.SimpleNamespace(net_helper="pc", net_helper_info=self.pc(29, 15.5, 85, 550))
+        cfg = {"exe": "/e", "experts_gb": 60.4, "args": ["--x"]}
+        for here, said in ((self.pc(61, 16, 36, 500), 1), (self.pc(29, 15.5, 85, 550), 0)):
+            with mock.patch.object(setup.net_helper, "this_machine", return_value=here), mock.patch.object(setup, "ok"), \
+                    mock.patch.object(setup, "warn") as w:
+                setup.main_pc_tip(a, cfg)
+            self.assertEqual(said, w.call_count)
+        self.assertEqual(["--x"], cfg["args"])

@@ -16,6 +16,9 @@ The GPUs hand off once per verify window, through the CPU's memory (12,804 float
 The prefill path borrows its buffers from each GPU's expert cache, as on one GPU (with one chunk size on every GPU).
 When a later GPU's cache is too small to lend the chunk the first GPU alone would read, the log names it (`WARNING: prompt chunk`, upstream #448).
 
+Without any option, setup puts this PC's other GPUs to work in another way: each as [a helper with experts of its own](NET_EXPERTS.md#this-pcs-other-gpus).
+The layer split below takes its place where you turn it on.
+
 It is opt-in and changes nothing when the options are absent (a port of upstream's layer split).
 
 ## Turning it on

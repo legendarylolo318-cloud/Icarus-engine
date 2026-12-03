@@ -280,6 +280,78 @@ int main() {
         hstop = true;
         hs.join();
     }
+    // several workers (NetGroup): different experts each, one that refuses is left out, a lost one's entries alone are lost
+    {
+        struct One {
+            cpu::ExpertPool pool{1, false};
+            std::vector<uint8_t> held;
+            std::unique_ptr<net::Worker> worker;
+            std::atomic<bool> stop{false};
+            std::thread thread;
+            void end() {
+                stop = true;
+                if (thread.joinable()) thread.join();
+                worker.reset();
+            }
+        };
+        const auto make = [&](One& o, int room, bool refuse) {
+            o.held.assign((size_t) (kLayers * kExperts), 0);
+            net::WorkerConfig c;
+            c.n_layers = kLayers;
+            c.n_expert = kExperts;
+            c.fmt.assign((size_t) kLayers, f);
+            c.holds = [&o](int64_t l, int64_t e) { return o.held[(size_t) (l * kExperts + e)] != 0; };
+            c.blob = [&o, &blobs](int64_t l, int64_t e) -> const uint8_t* {
+                return o.held[(size_t) (l * kExperts + e)] ? blobs[(size_t) ((l * kExperts + e) % kBlobs)].data() : nullptr;
+            };
+            c.assign = [&o, room, refuse](const std::vector<std::pair<int32_t, int32_t>>& want, net::HostBlobs&,
+                                          std::string& why) {
+                if (refuse) { why = "no"; return false; }
+                std::fill(o.held.begin(), o.held.end(), 0);
+                for (size_t i = 0; i < want.size() && i < (size_t) room; ++i)
+                    o.held[(size_t) (want[i].first * kExperts + want[i].second)] = 1;
+                return true;
+            };
+            c.memory = [](uint64_t& ram, uint64_t& vram) { ram = 3ull << 30; vram = 0; };
+            o.worker = std::make_unique<net::Worker>(c, o.pool);
+            check(o.worker->listen("127.0.0.1", 0, err), "listen (group)");
+            o.thread = std::thread([&o] { o.worker->serve(o.stop); });
+            return "127.0.0.1:" + std::to_string(o.worker->port());
+        };
+        One a, b, bad;
+        const std::string where = make(a, 2, false) + "," + make(bad, 2, true) + "," + make(b, 2, false);
+        strata::core::NetGroup g;
+        check(!strata::core::NetGroup().open("nowhere", (uint32_t) cpu::H, kLayers, kExperts, false, err), "an address without a port");
+        check(g.open(where, (uint32_t) cpu::H, kLayers, kExperts, false, err) && g.size() == 3, "three workers");
+        std::string why;
+        check(g.copy_headroom(6ull << 30, 8ull << 30, 0, 8ull << 30, why) == (4ull << 30), "their memory counts together");
+        int64_t n = 0;
+        const std::vector<std::pair<int32_t, int32_t>> ranked = {{1, 0}, {1, 1}, {1, 2}, {1, 3}};
+        check(g.assign(ranked, [](int64_t, int64_t) { return false; }, n, err) && n == 4 && g.size() == 2,
+              "one that refuses is left out, the others hold their own");
+        check(a.held[kExperts] && a.held[kExperts + 1] && b.held[kExperts + 2] && b.held[kExperts + 3] && g.at(0).holds(1, 0) &&
+                  !g.at(0).holds(1, 2) && g.at(1).holds(1, 2) && g.holds(1, 3) && !g.holds(2, 0), "no expert twice, the most used first");
+        std::vector<float> x((size_t) cpu::H), both((size_t) (3 * cpu::H), 0.0f), again = both;
+        for (size_t i = 0; i < x.size(); ++i) x[i] = (float) ((int) (i % 17) - 8) / 8.0f;
+        const int32_t ids[3] = {0, 2, 5};
+        check(g.begin(1, x.data(), ids, 1, 3, nullptr, err) && g.owns(0) && g.owns(1) && !g.owns(2) && g.finish(both.data(), err),
+              "a request to both");
+        const auto some = [&](const std::vector<float>& v, size_t row) {
+            return std::any_of(v.begin() + (std::ptrdiff_t) (row * cpu::H), v.begin() + (std::ptrdiff_t) ((row + 1) * cpu::H),
+                               [](float y) { return y != 0.0f; });
+        };
+        check(some(both, 0) && some(both, 1) && !some(both, 2), "each worker's row in its place");
+        check(g.begin(1, x.data(), ids, 1, 3, nullptr, err), "asked again");
+        b.end();   // the second one is gone, its answer perhaps on the way
+        if (!g.finish(again.data(), err)) check(!g.lost(0) && g.lost(1) && !g.lost(2), "only its entry is lost");
+        check(std::memcmp(both.data(), again.data(), (size_t) cpu::H * sizeof(float)) == 0, "the other's row is as before");
+        check(g.begin(1, x.data(), ids, 1, 3, nullptr, err) && g.owns(0), "and the other goes on");
+        (void) g.finish(again.data(), err);
+        check(g.online(), "one of two answers");
+        g.close();
+        a.end();
+        bad.end();
+    }
     // SHA-256 against FIPS 180-4's examples, in one piece and byte by byte
     {
         const auto hex = [](const strata::platform::Sha256Digest& d) {

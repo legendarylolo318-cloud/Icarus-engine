@@ -2090,7 +2090,7 @@ That is the same value as the text-only default, but the engine then no longer l
 ([XE.md](XE.md#the-vram-reserve-on-a-small-card)).
 The GPU encoder's own VRAM can leave the expert cache smaller and the text a little slower.
 
-**The encoder only while there are pictures** (upstream ca41a6b9): with the expert cache held in pieces (`vram_elastic`), the GPU encoder does not start with the server by default, so the expert cache keeps all of the VRAM. `"elastic": false` in the `"vision"` section starts it with the model, as before.
+**The encoder only while there are pictures** (upstream ca41a6b9): with the expert cache held in pieces (`vram_elastic`), the GPU encoder does not start with the server by default, so the expert cache keeps all of the VRAM. `"elastic": false` in the `"vision"` section starts it with the model, as before. Where the expert cache cannot give VRAM back (the resident low-RAM mode, which a helper PC uses), the encoder borrows the VRAM that is free and stops 15 seconds after its last picture; with less than about 2 GB free the CPU reads the picture instead (measured at 12 to 13 s a turn with one picture on a Core Ultra 7).
 The first picture's request makes the cache keep `"elastic_mib"` (default 2048) free on top of the reserve and starts the encoder there (a few seconds).
 If the cache cannot shrink (the resident low-RAM mode, an engine without `--vram-elastic`, a layer split) the encoder starts anyway and the log says why; on a layer split the server says at start that the encoder's VRAM has to be kept free with `--vram-reserve-mib`.
 An encoder that fails to start (out of VRAM) ends the request with a `503`; the next picture tries again.

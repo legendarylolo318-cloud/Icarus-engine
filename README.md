@@ -129,6 +129,9 @@ setups use the helper by themselves, and leave it out for a model that is faster
 
 More: [NET_EXPERTS](docs/NET_EXPERTS.md).
 
+**A second graphics card in the same PC** needs no step: setup finds it and puts it to work beside the first, also when the
+two are of different makers (an NVIDIA card needs the NVIDIA archive).
+
 ## Choosing a model
 
 **Not sure? Press Enter at setup's questions.** It picks a model by your RAM, your VRAM and the helper. Among the choices:

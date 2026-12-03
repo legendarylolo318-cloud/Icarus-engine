@@ -295,6 +295,7 @@
  "setup.net-helper.takes": "地址（HOST 或 HOST:PORT）或 no",
  "setup.net-helper-insecure.label": "不加密与辅助电脑的连接（不推荐）",
  "setup.net-helper-insecure.about": "除非网络只归你自己使用，否则请保持关闭：加密大约只损失 1% 的速度。",
+ "setup.no-gpu-helpers.label": "不将此电脑的其他 GPU 用于文本模型",
  "helper.about": "同一有线网络中的第二台电脑可以保存并计算本机放不下的模型的一部分。",
  "helper.address": "辅助电脑的地址，例如 192.168.1.20",
  "helper.model": "然后在安装模型时，在高级选项中输入它的地址。",

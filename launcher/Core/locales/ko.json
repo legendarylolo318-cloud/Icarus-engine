@@ -295,6 +295,7 @@
  "setup.net-helper.takes": "주소(HOST 또는 HOST:PORT) 또는 no",
  "setup.net-helper-insecure.label": "도우미와의 연결을 암호화하지 않음(권장하지 않음)",
  "setup.net-helper-insecure.about": "혼자 쓰는 네트워크가 아니라면 꺼 두세요. 암호화로 인한 속도 저하는 약 1%입니다.",
+ "setup.no-gpu-helpers.label": "이 PC의 다른 GPU를 텍스트 모델에 쓰지 않기",
  "helper.about": "같은 유선 네트워크의 다른 PC가 이 PC에 들어가지 않는 모델의 일부를 맡아 계산할 수 있습니다.",
  "helper.address": "도우미의 주소, 예: 192.168.1.20",
  "helper.model": "그런 다음 모델을 설치할 때 고급 설정에 주소를 입력하세요.",

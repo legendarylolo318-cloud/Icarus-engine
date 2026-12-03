@@ -53,7 +53,7 @@ struct ExpertLayout;
 namespace strata::core {
 
 class RemoteExperts;
-class NetExperts;
+class NetGroup;
 class LatentDense;
 struct LoadStats;
 
@@ -347,7 +347,7 @@ struct ExpertDispatch {
     RouterLookahead* lookahead = nullptr;   ///< CS-T: warms the next layer's predicted file-tier experts
     RemoteExperts* remote[3] = {}; ///< optional CUDA1..3 tiers for otherwise CPU-served rows
     int remote_count = 0;
-    NetExperts* net = nullptr;     ///< optional: a worker on another machine for otherwise CPU-served rows (--net-experts)
+    NetGroup* net = nullptr;       ///< optional: workers on other machines and GPUs for otherwise CPU-served rows (--net-experts)
     int64_t n_expert = strata::kernels::cpu::NE;
 
     /// Counters, for the driver to report rather than for control flow.
@@ -507,6 +507,9 @@ struct ExpertDispatch {
     /// Plan v0.3 P6: decayed routing counts per (layer, expert) during decode (sized by the caller; empty = off),
     /// which the driver uses to swap the most-routed missing experts into the VRAM tier between rounds.
     std::vector<float> usage;
+    /// The same counts without a tier that moves experts, for --expert-profile-save alone (sized by the caller; empty =
+    /// off): no code reads them while the model answers.
+    std::vector<float> learned;
     /// The decode loop counts `usage` itself from the windows' accepted rows (Verifier::add_routing): the dispatch
     /// then leaves it alone.
     bool usage_by_window = false;
@@ -621,7 +624,7 @@ void set_tail_skip_rank(int r);
 /// STRATA_ROUTE_TAIL_SKIP=auto: the serve start-up's rule picks the rank (7, or off with every expert in VRAM, 90% or
 /// more cached, or --batch slots)
 bool tail_skip_auto();
-/// `w` (n_tok x k, optional): the router's weights, for the network worker's weighted sums (NetExperts::begin).
+/// `w` (n_tok x k, optional): the router's weights, for the network worker's weighted sums (NetGroup::begin).
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
                                 float* out, const float* w = nullptr);
 /// The routing counts expert_pool_dispatch_multi keeps for layer d.layers (d.usage, or d.route_rec by window), for a

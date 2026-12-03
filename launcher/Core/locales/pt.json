@@ -295,6 +295,7 @@
  "setup.net-helper.takes": "um endereço (HOST ou HOST:PORT) ou no",
  "setup.net-helper-insecure.label": "Não criptografar a ligação com o auxiliar (não recomendado)",
  "setup.net-helper-insecure.about": "Deixe desligado, a menos que a rede seja só sua: a criptografia custa cerca de 1% da velocidade.",
+ "setup.no-gpu-helpers.label": "Não usar as outras GPUs deste PC para o modelo de texto",
  "helper.about": "Um segundo PC na mesma rede com fio pode guardar e calcular uma parte de um modelo que não cabe neste.",
  "helper.address": "o endereço do auxiliar, ex.: 192.168.1.20",
  "helper.model": "Depois digite o endereço nas opções avançadas ao instalar um modelo.",

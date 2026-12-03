@@ -24,6 +24,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -101,7 +102,17 @@ struct HoldServer {
 struct LinkSpeed { double rtt_ms = 0, mb_s = 0; };
 
 /// What a worker says of itself before any model is named (setup's question, --net-info).
-struct MachineInfo { uint64_t ram_free = 0, vram_free = 0; uint32_t threads = 0; bool streams = false; };
+struct MachineInfo {
+    uint64_t ram_free = 0, vram_free = 0;
+    uint32_t threads = 0;
+    bool streams = false;
+    float ram_gbps = 0, gpu_gbps = 0;   ///< how fast its CPU reads the RAM and its GPU the VRAM (0: not measured, or an older worker)
+};
+/// This machine's own, as a worker says them: the engines' measurements for the choice of a split (split_predict.hpp).
+/// `gpu`: the engine device (negative: none).  Takes a second or two, and never fails: what cannot be measured is 0.
+void measure_machine(int gpu, float& ram_gbps, float& gpu_gbps);
+/// `icarus-engine --machine-info`: this PC's MachineInfo as --net-info prints a helper's.
+int machine_info_main();
 /// Asks the worker at `host`:`port` over `tls` (null: plain).  `refused`: something answered that is not a worker this
 /// machine may use.  A worker from before Info answers with an error (false, not refused).
 bool ask_machine(const std::string& host, uint16_t port, Tls* tls, MachineInfo& out, LinkSpeed* link, bool& refused, std::string& err);
@@ -256,6 +267,7 @@ struct WorkerConfig {
     /// Optional: called when a host's connection ends, so a worker can give back the slice that host's Hold loaded (the
     /// next host's Hello then reports the memory as free, and the machine has it back while no host is connected).
     std::function<void()> on_disconnect;
+    float ram_gbps = 0, gpu_gbps = 0;        ///< this machine's speeds (measure_machine), for a host's Info
 };
 
 class Worker {
@@ -352,6 +364,19 @@ public:
     /// smaller headroom is returned; else `usual` (Unsloth's UD-IQ4_XS, which the two machines cannot hold: a 3 GiB
     /// headroom starved the page cache, 4.1 tok/s against 17, 2026-12-01).  `why` gets the numbers.
     uint64_t copy_headroom(uint64_t outside, uint64_t avail, uint64_t budget, uint64_t usual, std::string& why) const;
+    /// copy_headroom()'s rule for workers that take `worker` bytes in all.
+    static uint64_t headroom_rule(uint64_t worker, const std::string& who, uint64_t outside, uint64_t avail, uint64_t budget,
+                                  uint64_t usual, std::string& why);
+    /// What the worker said it can take: its free RAM less 2 GiB, nine tenths of its free VRAM.
+    uint64_t room() const;
+    /// The state as it is ("online", "slow", "offline"), whether said already or not.
+    const std::string& state() const { return state_; }
+    /// For a worker of this PC, and with XESTRATA_NET_HOT=1 for every one (0: none): the pairs of `ranked` (most used first, without those `here` says this host's GPUs hold) that fill
+    /// nine tenths of the worker's free VRAM: the RAM copy leaves them out, and assign(), which names the most used first,
+    /// gives them to the worker's GPU.  Empty: off, or no worker.
+    std::vector<std::pair<int32_t, int32_t>> hot_pairs(const std::vector<std::pair<int32_t, int32_t>>& ranked,
+                                                       const std::function<bool(int64_t, int64_t)>& here,
+                                                       const std::function<uint64_t(int64_t, int64_t)>& bytes) const;
     /// `ids` (n_tok x k), `x` (n_tok rows of n_embd), `kind[i]` the plan's classification (-1: a CPU candidate; null:
     /// every entry).  Sends one request for the claimed entries, if any.
     /// `w` (n_tok x k, the router's weights as the combine applies them; null: none): with them the worker sends back
@@ -435,6 +460,55 @@ private:
     bool sum_ = false;
     int64_t k_ = 0;
     uint64_t claimed_total_ = 0;
+};
+
+/// Several workers (--net-experts A:PORT,B:PORT): PCs on the network, and the other GPUs of this one, each with a worker of its
+/// own.  What the dispatch and the engines ask one NetExperts they ask this: the workers hold different experts, each gets the
+/// requests for its own, and a lost one's entries alone are computed here.  With one worker it only passes on.
+class NetGroup {
+public:
+    static constexpr size_t kMost = 8;
+    /// `addresses`: HOST:PORT, or several with commas.  A worker of this PC (127.0.0.1, localhost) is spoken to without
+    /// encryption and pairing: it listens there only, and no network carries it.
+    bool open(const std::string& addresses, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert, bool fp16_rows,
+              std::string& err, bool insecure = false);
+    void close() { for (auto& w : w_) w->close(); }
+    size_t size() const { return w_.size(); }
+    const NetExperts& at(size_t i) const { return *w_[i]; }
+    const std::string& address(size_t i) const { return address_[i]; }
+    bool configured() const { return !w_.empty(); }
+    bool online() const;   ///< one of them at least
+    bool holds(int64_t layer, int32_t expert) const;
+    /// As NetExperts::assign, worker by worker, each what the ones before it do not hold.  `change` gets whether any is online.
+    bool assign(const std::vector<std::pair<int32_t, int32_t>>& ranked, const std::function<bool(int64_t, int64_t)>& local,
+                int64_t& held, std::string& err, NetExperts::BlobFn blob = {}, NetExperts::ChangeFn change = {});
+    void between_replies() { for (auto& w : w_) w->between_replies(); }
+    void idle(const std::function<void(const std::string&)>& say);
+    /// The state for the server's status when it changed: "online" or "slow" while one worker answers, else "offline".
+    std::string state_news();
+    uint64_t copy_headroom(uint64_t outside, uint64_t avail, uint64_t budget, uint64_t usual, std::string& why) const;
+    std::vector<std::pair<int32_t, int32_t>> hot_pairs(const std::vector<std::pair<int32_t, int32_t>>& ranked,
+                                                       const std::function<bool(int64_t, int64_t)>& here,
+                                                       const std::function<uint64_t(int64_t, int64_t)>& bytes) const;
+    bool begin(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
+               std::string& err, const float* w = nullptr);
+    bool owns(int64_t i) const;
+    /// False when a worker did not answer: lost(i) names its entries, the others' rows are in `out`.
+    bool finish(float* out, std::string& err);
+    bool lost(int64_t i) const;
+    void count_recomputed(uint64_t n);
+    std::vector<NetExperts::Stats> stats() const;
+    std::string report(const std::vector<NetExperts::Stats>& since, double rounds) const;   ///< a line a worker
+
+private:
+    std::string combined() const;
+    std::vector<std::unique_ptr<NetExperts>> w_;
+    std::vector<std::string> address_;
+    std::vector<uint8_t> failed_;
+    std::vector<int32_t> kind_;
+    std::mutex say_mu_;                       ///< the watchers' threads, one a worker
+    std::vector<std::string> states_;
+    std::string said_;
 };
 
 }  // namespace strata::core

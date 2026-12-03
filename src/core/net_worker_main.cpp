@@ -387,10 +387,15 @@ int main(int argc, char** argv) {
         if (gpu_experts != 0) {
             std::vector<uint8_t> claimed((size_t) (L * E), 0);
             const int slots = (int) std::min<int64_t>((int64_t) want.size(), gpu_experts > 0 ? gpu_experts : INT32_MAX);
-            if (!gpu.remote.open(gpu_device, slots, L, E, want, none, src, claimed, why, /*fit=*/true,
-                                 /*allow_device0=*/true))
-                return false;
-            on_gpu = std::move(claimed);
+            if (gpu.remote.open(gpu_device, slots, L, E, want, none, src, claimed, why, /*fit=*/true,
+                                /*allow_device0=*/true)) {
+                on_gpu = std::move(claimed);
+            } else if (streams && !host.why().empty()) {
+                return false;   // the host did not send an expert: the RAM would not get it either
+            } else {            // a GPU without room (another program has it): what the RAM takes is of use all the same
+                std::printf("icarus-net-worker: no experts on GPU %d this time (%s)\n", gpu_device, why.c_str());
+                why.clear();
+            }
         }
         const uint64_t budget = ram_budget();
         std::vector<std::pair<int32_t, int32_t>> to_ram;
@@ -568,11 +573,16 @@ int main(int argc, char** argv) {
         std::string e;
         if (gpu_experts != 0 && strata::core::RemoteExperts::preflight(gpu_device, free_gib, e))
             vram = (uint64_t) (free_gib * 1073741824.0);
+        // --gpu-experts N caps them: the host counts on nine tenths of what is reported
+        if (gpu_experts > 0 && L > 0)
+            vram = std::min<uint64_t>(vram, (uint64_t) gpu_experts * cpu::expert_layout().max_blob / 9 * 10);
     };
     cfg.slice_bytes = [&](uint64_t& ram, uint64_t& vram) {
         ram = arena_bytes;
         vram = gpu.remote.device() >= 0 ? (uint64_t) (gpu.remote.gib() * 1073741824.0) : 0;
     };
+    if (bind != "127.0.0.1")   // another PC's setup asks (measured now: a host's answers must not wait for it)
+        strata::core::net::measure_machine(gpu_experts != 0 ? gpu_device : -1, cfg.ram_gbps, cfg.gpu_gbps);
     strata::core::net::Worker worker(std::move(cfg), pool);
     if (!worker.listen(bind, (uint16_t) port, err)) { std::fprintf(stderr, "listen: %s\n", err.c_str()); return 1; }
     if (tls == nullptr)

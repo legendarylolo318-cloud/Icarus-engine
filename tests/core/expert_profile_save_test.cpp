@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Niko1221 and the Strata contributors
-// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
+// SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 // #477: --expert-profile-save's profile - rank_learned_profile's order (resident first, then the counted routing, then
 // the profile the engine started from) and write_expert_profile's file, byte for byte tools/make_profile.py's format,
 // read back by read_expert_profile.  CPU only: no device is touched.
@@ -43,6 +44,17 @@ int main() {
     const std::vector<Pair> r0 = strata::core::rank_learned_profile(L, E, resident, {}, prior);
     check(r0.size() == 12 && r0[0] == Pair(0, 2) && r0[1] == Pair(1, 1) && r0[2] == Pair(2, 0) &&
           r0[3] == Pair(1, 3) && r0[4] == Pair(0, 1) && r0[5] == Pair(0, 0), "without heat: resident, then prior");
+
+    // where no tier moves experts (--net-experts): what is resident does not come first, a few counts leave the loaded
+    // order alone, and many outrank it
+    std::vector<double> few(12, 0.0), many(12, 0.0);
+    few[11] = 1.0;
+    many[11] = 1e6;
+    const std::vector<Pair> rf = strata::core::rank_counted_profile(L, E, few, prior, 1000.0);
+    check(rf.size() == 12 && rf[0] == Pair(2, 0) && rf[1] == Pair(1, 3) && rf[2] == Pair(0, 1) && rf[3] == Pair(2, 3),
+          "a short session changes little");
+    const std::vector<Pair> rm = strata::core::rank_counted_profile(L, E, many, prior, 1000.0);
+    check(rm.size() == 12 && rm[0] == Pair(2, 3) && rm[1] == Pair(2, 0), "much use outranks the loaded profile");
 
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / "strata_profile_save_test";
     std::filesystem::create_directories(dir);

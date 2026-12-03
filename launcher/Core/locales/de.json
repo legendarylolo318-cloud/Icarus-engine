@@ -295,6 +295,7 @@
  "setup.net-helper.takes": "eine Adresse (HOST oder HOST:PORT) oder no",
  "setup.net-helper-insecure.label": "Die Verbindung zum Helfer nicht verschlüsseln (nicht empfohlen)",
  "setup.net-helper-insecure.about": "Lassen Sie das aus, außer das Netz gehört Ihnen allein: Die Verschlüsselung kostet etwa 1 % der Geschwindigkeit.",
+ "setup.no-gpu-helpers.label": "Die anderen Grafikkarten dieses PCs nicht für das Textmodell nutzen",
  "helper.about": "Ein zweiter PC im selben kabelgebundenen Netz kann einen Teil eines Modells übernehmen, das auf diesen nicht passt.",
  "helper.address": "die Adresse des Helfers, z. B. 192.168.1.20",
  "helper.model": "Geben Sie dann seine Adresse unter „Erweitert“ ein, wenn Sie ein Modell installieren.",

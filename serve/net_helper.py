@@ -215,6 +215,47 @@ def expert_gb(info: dict) -> float:
     return (max(0, info.get("ram_free", 0) - (2 << 30)) + 0.9 * info.get("vram_free", 0)) / 1e9
 
 
+def this_machine(exe: Path, env: dict) -> dict:
+    """This PC as ask_machine says a helper ({}: an engine from before --machine-info, or it did not measure)."""
+    try:
+        r = subprocess.run([str(exe), "--machine-info"], env=env, capture_output=True, text=True, timeout=60)
+        return json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 else {}
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return {}
+
+
+# The share of the routing that the most used part `f` of a model's experts takes, f ** USE: Qwen3.8 UD-IQ4_XS with a ninth
+# to a seventh of its experts in VRAM served 27 to 40% of the routed ones there (RX 9070 XT, 2026-12-03)
+USE = 0.5
+
+
+def token_ms(main: dict, helper: dict, experts_gb: float, per_token_gb: float) -> float:
+    """The time the experts of a token take, in ms, with `main` running the model: the main PC's GPU holds the most used ones,
+    then its RAM, then the helper's GPU and RAM, and the rest is read from an SSD (3 GB/s).  A prediction from how fast each
+    reads its memory; what a helper's answers cost on the link is the same either way round and left out."""
+    ram_bw, gpu_bw = main.get("ram_gbps", 0.0), main.get("gpu_gbps", 0.0)
+    tiers = [(max(0.0, main.get("vram_free", 0) / 1e9 - 5.5), gpu_bw), (max(0.0, main.get("ram_free", 0) / 1e9 - 8), ram_bw),
+             (0.9 * helper.get("vram_free", 0) / 1e9, helper.get("gpu_gbps", 0.0)),
+             (max(0.0, helper.get("ram_free", 0) / 1e9 - 2), helper.get("ram_gbps", 0.0)), (1e9, 3.0)]
+    done = ms = 0.0
+    for size, speed in tiers:
+        if speed <= 0 or done >= experts_gb:
+            continue
+        upto = min(experts_gb, done + size)
+        share = (upto / experts_gb) ** USE - (done / experts_gb) ** USE
+        ms += 1000.0 * share * per_token_gb / speed
+        done = upto
+    return ms
+
+
+def better_main(here: dict, there: dict, experts_gb: float, per_token_gb: float) -> float:
+    """How many times faster the experts are with the helper PC as the main one (1.0: no better, or not known)."""
+    if not all(x.get(k) for x in (here, there) for k in ("ram_gbps", "ram_free")) or experts_gb <= 0:
+        return 1.0
+    as_is, swapped = token_ms(here, there, experts_gb, per_token_gb), token_ms(there, here, experts_gb, per_token_gb)
+    return as_is / swapped if swapped > 0 else 1.0
+
+
 def set_host_args(args: list, address: str, insecure: bool) -> None:
     """The engine's arguments in `args` for the helper at `address` ("" or "no": none)."""
     for name, width in (("--net-experts", 2), ("--net-experts-insecure", 1)):

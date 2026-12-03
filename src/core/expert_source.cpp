@@ -2812,7 +2812,7 @@ bool net_recompute(ExpertDispatch& d, const float* x_f, const int32_t* ids, int6
     std::vector<uint8_t> have((size_t) n_tok, 0);
     uint64_t rows = 0;
     for (int64_t i = 0; i < n; ++i) {
-        if (done[(size_t) i] || !d.net->owns(i)) continue;
+        if (done[(size_t) i] || !d.net->lost(i)) continue;
         const int32_t e = ids[i];
         const NativeFmt& f = lay.format(L, e);
         blob.resize((size_t) lay.blob_bytes(L, e));
@@ -2822,7 +2822,7 @@ bool net_recompute(ExpertDispatch& d, const float* x_f, const int32_t* ids, int6
             job.blob = blob.data();
             job.fmt = lay.mixed() ? &f : nullptr;
             for (; j < n && job.nt < MAXT; ++j) {
-                if (done[(size_t) j] || ids[j] != e || !d.net->owns(j)) continue;
+                if (done[(size_t) j] || ids[j] != e || !d.net->lost(j)) continue;
                 const int64_t t = j / k;
                 if (!have[(size_t) t]) {
                     native_quant_act(lay.fmt[(size_t) L], x_f + t * W, act[(size_t) t].bytes);
@@ -3219,6 +3219,9 @@ bool tail_skip_auto() {
 }
 
 void expert_pool_count(ExpertDispatch& d, const int32_t* ids, int64_t n_tok, int64_t k) {
+    if (!d.learned.empty())
+        for (int64_t i = 0; i < n_tok * k; ++i)
+            if (ids[i] >= 0 && ids[i] < d.n_expert) d.learned[(size_t) d.layers * (size_t) d.n_expert + (size_t) ids[i]] += 1.0f;
     if (!d.usage.empty() && d.usage_by_window && !d.route_rec.empty() && d.layers < d.route_rec_layers &&
         n_tok <= d.route_rec_t) {
         int32_t* rec = d.route_rec.data() + (size_t) d.layers * (size_t) (d.route_rec_t * k);

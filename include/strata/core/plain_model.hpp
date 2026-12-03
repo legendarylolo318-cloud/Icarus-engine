@@ -66,7 +66,7 @@ namespace strata::core {
 
 
 class RemoteExperts;
-class NetExperts;
+class NetGroup;
 class PlainCpu;
 
 struct PlainOptions {
@@ -635,8 +635,8 @@ public:
     /// STRATA_RAM_ADAPT's moves into the RAM copy so far
     int64_t ram_adapts() const { return complement_ != nullptr ? complement_->ram_adapts() : 0; }
     /// --net-experts: the connection to the worker (null without one)
-    const NetExperts* net_experts() const { return net_.get(); }
-    NetExperts* net_experts() { return net_.get(); }
+    const NetGroup* net_experts() const { return net_.get(); }
+    NetGroup* net_experts() { return net_.get(); }
     /// ...of them, copied out of a stage buffer
     int64_t ram_staged() const { return complement_ != nullptr ? complement_->ram_staged() : 0; }
     /// The layer split's first blocks after GPU 0's (empty: one GPU).
@@ -661,7 +661,10 @@ private:
     std::array<std::unique_ptr<RemoteExperts>, 3> helpers_;
     bool open_helpers(std::string& err);
     /// the root's --net-experts: the connection to the worker, in every stage's dispatch
-    std::shared_ptr<NetExperts> net_;
+    std::shared_ptr<NetGroup> net_;
+    std::vector<std::pair<int32_t, int32_t>> net_hot_;   ///< name_net_hot(); net_hot_map_: [moe layer][expert]
+    std::vector<uint8_t> net_hot_map_;
+    void name_net_hot();
     bool connect_net_experts(std::string& err);   ///< before finish_experts: the RAM copy sizes itself by the worker
     bool open_net_experts(std::string& err);      ///< after it: the Hold (what this machine would read from its files)
     /// The free slots of each layer take `want`'s (layer, expert) pairs in order, read in parallel; `filled`: how many

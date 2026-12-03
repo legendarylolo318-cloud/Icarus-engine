@@ -295,6 +295,7 @@
  "setup.net-helper.takes": "アドレス（HOST または HOST:PORT）か no",
  "setup.net-helper-insecure.label": "ヘルパーとの通信を暗号化しない（非推奨）",
  "setup.net-helper-insecure.about": "自分だけのネットワークでない限り、オフのままにしてください。暗号化による速度の低下は約 1% です。",
+ "setup.no-gpu-helpers.label": "この PC の他の GPU をテキストモデルに使わない",
  "helper.about": "同じ有線ネットワーク上の 2 台目の PC が、この PC に収まらないモデルの一部を持って計算できます。",
  "helper.address": "ヘルパーのアドレス（例: 192.168.1.20）",
  "helper.model": "その後、モデルをインストールするときに詳細設定でそのアドレスを入力します。",

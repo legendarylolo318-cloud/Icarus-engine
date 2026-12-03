@@ -45,6 +45,10 @@ The address is remembered for that model. Setup checks the pairing and asks for 
 
 Setup counts the memory of a paired helper that answers when it says which models fit and picks the RAM mode.
 
+### Which PC should run the model
+
+Both PCs measure how fast their processor reads RAM and their GPU reads VRAM (`icarus-engine --machine-info` shows this PC's). When the experts are predicted at least 1.2 times as fast the other way round, setup says that the helper looks like the better main PC. It is an estimate that compares the two ways only, and setup changes nothing by itself: the model's files are on this PC. It does not measure the processor's computing, nor the prompt, which the main PC reads alone. A helper of an older version does not report its speeds, and setup then says nothing.
+
 ### By hand
 
 On the helper:
@@ -102,6 +106,26 @@ On the host, the usual engine options and:
 
 The replies are as fast either way. The host sends only plain native experts: a model whose experts are folded, rotated or latent is not served in either mode.
 
+## This PC's other GPUs
+
+Setup finds the other graphics cards of this PC and puts them to work by itself, where the model does not fit the first one. Each gets a helper of its own on this PC, which holds and computes the experts used most after those in the first card's VRAM. The cards may be of different makers, as long as the engine runs on each: the free build runs AMD and Intel cards, the contrib-llvm build NVIDIA's too.
+
+- The server starts and stops these helpers with the model. They listen on 127.0.0.1 only, so nothing on the network reaches them, and they need no pairing.
+- They use VRAM alone. The RAM stays the model's own.
+- Setup leaves out cards with less than 4 GB, the processor's own graphics, and every card where image models are set up or the model is split over the GPUs ([MULTIGPU](MULTIGPU.md)).
+- `--no-gpu-helpers` leaves the other cards out. In the model's config it is `"gpu_helpers"`, a list of PCI addresses.
+- They go together with a helper on another PC.
+
+## Several helpers
+
+`--net-experts A:5555,B:5555` takes up to eight. The first in the list takes the most used experts, and what it has no room for goes to the next. A helper that cannot be used is left out with a warning, and one that goes away during a reply leaves the others working. `--net-helper` in setup takes one other PC.
+
+## Which experts stay in the first GPU
+
+With a saved profile, Qwen3.8-Flash-Next's engine learns from your own use: the counts of the experts your replies used are mixed into the profile, and the next start puts the most used ones into the VRAM. A model with a helper moves nothing while it runs (`--adapt-every 0`), so this takes effect at the next start. In one run of eight questions, Qwen3.8-Flash-Next UD-IQ4_XS went from 43.8 to 46.6 tok/s after ten other questions.
+
+`XESTRATA_NET_HOT=1` gives the most used of the remaining experts to the GPU of a helper on the network too, `0` turns it off. It is on for this PC's other GPUs and off for another PC, where it was measured no faster (42.8 against 43.8 tok/s over 1 GbE).
+
 ## Encryption and pairing
 
 - Each machine makes a key and a certificate on first use, in `~/.config/xestrata/net` (Windows: `%APPDATA%\xestrata\net`; `XESTRATA_NET_DIR` sets another folder). Only its user may read it.
@@ -155,4 +179,5 @@ A host that loses its helper holds fewer experts in RAM than it would have chose
 
 - A prompt is read on the host, which needs the whole model file.
 - It does not go with a layer split over several GPUs.
+- The helper on this PC's second GPU was run with one AMD card standing in for both. Two cards of different makers have not been run together.
 - Windows: the code has a Winsock branch that has not been compiled.

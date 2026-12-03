@@ -73,6 +73,13 @@ std::vector<std::pair<int32_t, int32_t>> rank_learned_profile(int64_t n_layers, 
                                                               const std::vector<uint8_t>& resident,
                                                               const std::vector<double>& heat,
                                                               const std::vector<std::pair<int32_t, int32_t>>& prior);
+/// The ranking where no tier moves experts (--net-experts): by what was routed (`heat`), with the loaded ranking `prior`
+/// counting as `prior_entries` routed entries spread as the routing falls off with the rank, (r+1)^-0.8 (the split
+/// prediction's).  So a short session changes little, and what is loaded at each start is the memory of those before.
+std::vector<std::pair<int32_t, int32_t>> rank_counted_profile(int64_t n_layers, int64_t n_expert,
+                                                              const std::vector<double>& heat,
+                                                              const std::vector<std::pair<int32_t, int32_t>>& prior,
+                                                              double prior_entries);
 
 /// #477: writes `ranked` in tools/make_profile.py's format, byte for byte: `STRP`, `1, n_layers, n_expert,
 /// n_ranked, n_ranked` (uint32), the pairs (uint16 layer, uint16 expert), then the n_layers x n_expert int32 table

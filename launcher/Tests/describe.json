@@ -3003,6 +3003,13 @@
    "default": false
   },
   {
+   "name": "no-gpu-helpers",
+   "label": "Leave this PC's other GPUs out of the text model",
+   "kind": "flag",
+   "place": "advanced",
+   "default": false
+  },
+  {
    "name": "parallel",
    "label": "Requests decoded together (each takes VRAM from the expert cache)",
    "kind": "int",

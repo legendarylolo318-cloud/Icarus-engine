@@ -355,6 +355,10 @@ def engine_frozen(base: tuple[float, int], now: tuple[float, int]) -> bool:
 #: what the GPU picture reader takes from the card (1,342 MiB measured on an RTX A6000 and an R9700; upstream
 #: 79dc46376): a start with less free VRAM than this reads the picture on the CPU where a CPU reader exists
 READER_NEEDS_MIB = 1536
+#: a picture reader in the VRAM kept free for other programs (Service._vision_up) stops this soon after its last picture
+BORROW_IDLE_S = 15.0
+#: and starts there only where this much is left beside it: the VRAM is kept free for the desktop
+BORROW_SPARE_MIB = 512
 VISION_READY_S = _timeout_env("VISION_READY_S", 600.0)   # a first GPU start compiles its kernels (JIT)
 VISION_ENCODE_S = _timeout_env("VISION_ENCODE_S", 300.0)
 ENGINE_READY_S = _timeout_env("ENGINE_READY_S", 900.0)
@@ -4025,6 +4029,12 @@ def vision_elastic_on(cfg: dict) -> bool:
     return v if isinstance(v, bool) else vision.get("gpu") is True and vram_elastic_on(cfg)
 
 
+def flag_int(args: list[str], name: str, default: int) -> int:
+    """The whole number after `name` in an engine's arguments (`default` without one)."""
+    v = args[args.index(name) + 1] if name in args[:-1] else ""
+    return int(v) if v.isdigit() else default
+
+
 def vram_elastic_key(cfg: dict) -> str:
     """What an engine's answer about --vram-elastic holds for: the engine's file, the GPU and the model's arguments (the
     resident low-RAM mode and a layer split turn it off, as a GPU's runtime without virtual memory does)."""
@@ -4051,8 +4061,9 @@ def vram_elastic_answer(cfg: dict) -> bool | None:
 
 
 def note_vram_elastic(cfg: dict, info: dict) -> None:
-    """Remembers whether the running engine can give VRAM back (its INFO vram_elastic).  Where it cannot, the next start
-    has a picture reader running before the model: with the first picture the model had to be loaded again, and the
+    """Remembers whether the running engine can give VRAM back (its INFO vram_elastic).  Where it cannot and
+    keeps too little VRAM free for the reader to borrow, the next start has the reader running before the model: with the
+    first picture the model had to be loaded again, and the
     conversation, 82,809 tokens of it, was read again (Qwen3.8 UD-IQ4_XS in the resident low-RAM mode, RX 9070 XT,
     2026-12-02)."""
     said, key = str((info or {}).get("vram_elastic")), vram_elastic_key(cfg)
@@ -5051,19 +5062,36 @@ class Service:
         v = self.vision
         if not getattr(v, "elastic", False) or v.alive():
             return
-        if str((getattr(self.engine, "info", None) or {}).get("vram_elastic")) in ("0", "False") and self.loaded():
+        args = [str(a) for a in v.spawn[0]] if getattr(v, "spawn", None) else []
+        card = args[args.index("--gpu-pci") + 1].lower() if "--gpu-pci" in args[:-1] else ""
+        mine = str(getattr(self, "gpu_pci", "") or "").lower()
+        own_card = bool(card and mine and card != mine)   # another GPU's VRAM: nothing of the model's is in its way
+        fixed = str((getattr(self.engine, "info", None) or {}).get("vram_elastic")) in ("0", "False") and self.loaded()
+        self.vision_borrows = False
+        if fixed and not own_card:
             # the engine cannot give VRAM back (the resident low-RAM mode, or a runtime that keeps an unmapped segment's
-            # VRAM: ROCm 7.x's HIP): the encoder starts before the model from now on, as a non-elastic one does, the model loaded again once
-            print("[icarus] images: the expert cache cannot give VRAM back here (the engine's log says why), so the image "
-                  "encoder starts before the model from now on (the model loads again once)", flush=True)
-            v.elastic = False
-            if getattr(self.engine, "kept_arena", None) is not None:
-                self.engine.unload(keep_arena=True)
+            # VRAM: ROCm 7.x's HIP): the encoder goes into the VRAM that is free, the reserve for other programs, for the
+            # seconds it reads (BORROW_IDLE_S), else the processor reads this picture.  Without a processor reader the
+            # encoder starts before the model from now on, the model loaded again once (and the conversations read again)
+            free, need = self.free_vram_mib(), min(v.elastic_mib, READER_NEEDS_MIB) + BORROW_SPARE_MIB
+            if free is None or free >= need:
+                self.vision_borrows = True
+                print(f"[icarus] images: the image encoder borrows the free VRAM ({free} MiB)", flush=True)
+            elif hasattr(v, "use_cpu") and v.use_cpu():
+                print(f"[icarus] images: only {free} MiB of VRAM is free (the image encoder and the desktop need about {need}): this "
+                      "picture is read on the CPU", flush=True)
             else:
-                self.engine.unload()
-            self.ensure_loaded()
-            return
-        if hasattr(self.engine, "vram") and self.loaded():
+                print("[icarus] images: the expert cache cannot give VRAM back here (the engine's log says why) and "
+                      f"{free} MiB is free, so the image encoder starts before the model from now on (the model loads "
+                      "again once)", flush=True)
+                v.elastic = False
+                if getattr(self.engine, "kept_arena", None) is not None:
+                    self.engine.unload(keep_arena=True)
+                else:
+                    self.engine.unload()
+                self.ensure_loaded()
+                return
+        if not fixed and not own_card and hasattr(self.engine, "vram") and self.loaded():
             try:
                 out = self.engine.vram((self._engine_reserve() or 0) + v.elastic_mib)
                 self.vision_held = True
@@ -5123,7 +5151,8 @@ class Service:
         v = self.vision
         if v is None or not getattr(v, "elastic", False) or not (self.vision_held or v.alive()):
             return "nothing"
-        if not force and time.time() - self.last_image_at < v.elastic_idle_s:
+        idle_s = min(v.elastic_idle_s, BORROW_IDLE_S) if getattr(self, "vision_borrows", False) else v.elastic_idle_s
+        if not force and time.time() - self.last_image_at < idle_s:
             return "busy"
         if not self.fifo.acquire(blocking=False):
             return "busy"
@@ -5135,7 +5164,7 @@ class Service:
                 back = (f"; the expert cache took its VRAM back ({out.get('expert_cache_mib')} of "
                         f"{out.get('expert_cache_full_mib')} MiB)")
             # also when the cache never made room (a layer split, an engine without --vram-elastic): the stop happened
-            print(f"[icarus] images: the image encoder stopped after {v.elastic_idle_s:g} s without a picture{back}",
+            print(f"[icarus] images: the image encoder stopped after {idle_s:g} s without a picture{back}",
                   flush=True)
             self.vision_held = False
             return "down"
@@ -5155,7 +5184,7 @@ class Service:
                 self._vision_idle_down()
             except Exception as e:                     # tried again at the next turn
                 print(f"[icarus] images: stopping the idle image encoder: {e}", flush=True)
-        idle_watch.watch.add(max(1.0, min(30.0, v.elastic_idle_s / 4)), check, repeat=True)
+        idle_watch.watch.add(max(1.0, min(5.0, v.elastic_idle_s / 4)), check, repeat=True)
 
     def free_vram_mib(self) -> int | None:
         """Free VRAM on the engine's GPU (an Intel card by PCI address, read through Level Zero's sysman);
@@ -12642,7 +12671,11 @@ def _main() -> int:
         vision_error = vision_fallback = None
         lazy = a.lazy or cfg.get("lazy_load") is True
         if cfg.get("vision"):
-            cannot = cfg["vision"].get("elastic") is not True and vram_elastic_answer(cfg) is False
+            # an engine that cannot give VRAM back: the reader borrows the VRAM kept free (_vision_up), and where that is
+            # less than it needs it starts before the model
+            kept = flag_int([str(x) for x in cfg.get("args") or []], "--vram-reserve-mib", 700)
+            cannot = (cfg["vision"].get("elastic") is not True and vram_elastic_answer(cfg) is False
+                      and kept < READER_NEEDS_MIB)
             elastic = vision_elastic_on(cfg) and vram_elastic_on(cfg) and not cannot
             print("the vision encoder starts with the first picture (elastic) ..." if elastic else
                   "loading the vision encoder ..." if not lazy else
@@ -12716,6 +12749,15 @@ def _main() -> int:
             engine = start_split(cfg, split_serve, exe, effort_end or [], lazy)
         else:
             eargs = engine_args(cfg) + (effort_end or [])
+            cards = cfg.get("gpu_helpers")
+            if isinstance(cards, list) and cards and not cfg.get("split_pci"):   # the PC's other GPUs (local_helpers)
+                import atexit
+
+                from serve import local_helpers
+                helpers = local_helpers.LocalHelpers(
+                    exe, env, cards, log=open(cfg["log"], "a", encoding="utf-8") if cfg.get("log") else None)
+                atexit.register(helpers.close)
+                eargs = local_helpers.with_addresses(eargs, helpers.addresses)
             kept, said = (None, "") if image_env(cfg, env)[1] else kept_arena(cfg, eargs)
             if said:
                 print(f"[icarus] {said}", flush=True)

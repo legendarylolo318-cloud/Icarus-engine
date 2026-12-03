@@ -1248,14 +1248,14 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
         std::fflush(stdout);
     };
     const auto net_say = [&] {
-        if (strata::core::NetExperts* net = model.net_experts(); net != nullptr)
+        if (strata::core::NetGroup* net = model.net_experts(); net != nullptr)
             if (const std::string news = net->state_news(); !news.empty()) net_print(news);
     };
     for (;;) {
         if (probe_running && probe_lines.empty()) probe_finish();   // the measurement's last request has run
         strata::platform::downgrades_say();   // a request's fallbacks, between whole lines
         net_say();                            // --net-experts: the worker lost or back, for the server's status
-        if (strata::core::NetExperts* net = model.net_experts(); net != nullptr && !batch_on() && probe_lines.empty())
+        if (strata::core::NetGroup* net = model.net_experts(); net != nullptr && !batch_on() && probe_lines.empty())
             net->idle(net_print);             // until the next line: the link is looked after meanwhile
         if (!probe_lines.empty()) {   // the start's measurement's requests, before any line is read
             line = std::move(probe_lines.front());
@@ -1284,7 +1284,7 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                 }
         }
         if (line == "QUIT") break;
-        if (strata::core::NetExperts* net = model.net_experts(); net != nullptr && !batch_on()) {
+        if (strata::core::NetGroup* net = model.net_experts(); net != nullptr && !batch_on()) {
             net->between_replies();   // a worker that came back is taken in here, never inside a reply
             net_say();
         }
@@ -3395,7 +3395,7 @@ int plain_main(int argc, char** argv) {
         std::fprintf(stderr, "icarus (%s): below the VRAM tier: %lld routed entries read over PCIe; experts taken "
                              "from RAM %lld, from the files %lld (%.1f MB)\n", arch.c_str(), (long long) model.offloaded(),
                      (long long) model.ram_reads(), (long long) model.file_reads(), (double) model.file_read_bytes() / 1e6);
-    if (const strata::core::NetExperts* net = model.net_experts(); net != nullptr)   // the whole run, by token
+    if (const strata::core::NetGroup* net = model.net_experts(); net != nullptr)   // the whole run, by token
         std::fprintf(stderr, "icarus (%s): network experts, a generated token: %s\n", arch.c_str(),
                      net->report({}, (double) std::max<size_t>(1, produced.size())).c_str());
     if (model.ram_adapts() > 0)

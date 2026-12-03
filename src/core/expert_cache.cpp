@@ -8,6 +8,7 @@
 #include "strata/platform/env.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -116,6 +117,27 @@ std::vector<std::pair<int32_t, int32_t>> rank_learned_profile(int64_t n_layers, 
     for (size_t r = 0; r < n; ++r)
         ranked[r] = {(int32_t) (order[r] / n_expert), (int32_t) (order[r] % n_expert)};
     return ranked;
+}
+
+std::vector<std::pair<int32_t, int32_t>> rank_counted_profile(int64_t n_layers, int64_t n_expert,
+                                                              const std::vector<double>& heat,
+                                                              const std::vector<std::pair<int32_t, int32_t>>& prior,
+                                                              double prior_entries) {
+    const size_t n = (size_t) (n_layers * n_expert);
+    std::vector<double> score(heat.begin(), heat.begin() + (std::ptrdiff_t) std::min(n, heat.size()));
+    score.resize(n, 0.0);
+    double mass = 0.0;
+    for (size_t r = 0; r < prior.size(); ++r) mass += std::pow((double) r + 1.0, -0.8);
+    std::vector<uint8_t> seen(n, 0);
+    for (size_t r = 0; r < prior.size(); ++r) {
+        const auto [l, e] = prior[r];
+        if (l < 0 || l >= n_layers || e < 0 || e >= n_expert) continue;
+        const size_t i = (size_t) (l * n_expert + e);
+        if (seen[i]) continue;
+        seen[i] = 1;
+        score[i] += prior_entries * std::pow((double) r + 1.0, -0.8) / mass;
+    }
+    return rank_learned_profile(n_layers, n_expert, {}, score, prior);
 }
 
 bool write_expert_profile(const std::string& path, int64_t n_layers, int64_t n_expert,
