@@ -137,7 +137,7 @@ All can be chosen with `icarus --setup`. Whether they read images is also listed
 | **GLM-5.3-Flash** | 320B (18B a token) | 101-165 GB of RAM and VRAM | a large thinking model; a PC with a lot of RAM |
 
 Ornith-1.5, Qwen3.6-35B-A3B, Qwen3.5's 9B, 2B and 0.8B and SenseNova-Loop-9B read images (2B and 0.8B only
-on a GPU). With a GPU, image generation can be added too ([image generation](../README.md#image-generation-optional)).
+on a GPU). With a GPU, image generation can be added too ([image generation](IMAGE.md)).
 
 ## Edge0
 

@@ -235,7 +235,7 @@ The same executable runs on Intel GPUs too.
 1. It checks the GPU: through sysfs and the kernel driver's memory query, an Intel GPU on the xe or i915 driver,
    its VRAM, the render node's permissions, Resizable BAR and the PCIe link.
    An AMD GPU on amdgpu has its gfx (`gfx1200`, for example) read from the kernel's KFD topology, and `/dev/kfd`'s permissions checked too.
-   A GPU older than RDNA2, or one the distribution's rocBLAS (in a package, its engine) has no code for, is shown as not usable ([README](../README.md#amd-gpus)).
+   A GPU older than RDNA2, or one the distribution's rocBLAS (in a package, its engine) has no code for, is shown as not usable ([README](INSTALL.md#amd-gpus)).
 1. It checks RAM and CPU and asks its questions.
    After the image models, choose whether to prepare the bases for LoRA training too. On the command line, use `--images qwen-image-turbo --image-lora-training`. Omit the second option for inference alone.
 1. It chooses the SYCL compiler ([below](#the-sycl-compiler)) and compiles the engine in `build-xe`.
@@ -428,7 +428,7 @@ Every variant has AMD code for the GPUs the distribution's rocBLAS (ROCm 7.1; Fe
 
 ### The portable archive
 
-`tools/package/portable.sh DEB` makes `xestrata-<variant>-<version>-linux-x86_64.tar.zst` from the Ubuntu package: the same programs, with Ubuntu's libssl, libcrypto, libblosc2 and libhwloc beside them, which other distributions have in other versions, and their licenses. GPU makers' libraries and drivers stay the system's. `tools/package/install.sh` in it installs for one user without administrator rights: the program into `~/.local/lib/xestrata`, the Python packages into a venv there, the command into `~/.local/bin/xestrata`. It stops where the glibc is older than the programs need, or the processor has no AVX2.
+`tools/package/portable.sh DEB` makes `icarus-<variant>-<version>-linux-x86_64.tar.zst` from the Ubuntu package: the same programs, with Ubuntu's libssl, libcrypto, libblosc2 and libhwloc beside them, which other distributions have in other versions, and their licenses. GPU makers' libraries and drivers stay the system's. `tools/package/install.sh` in it installs for one user without administrator rights: the program into `~/.local/lib/xestrata`, the Python packages into a venv there, the command into `~/.local/bin/xestrata`. It stops where the glibc is older than the programs need, or the processor has no AVX2.
 
 ```bash
 tools/package/portable.sh build/pkg/ubuntu26.04-free/xestrata-free_VERSION_amd64.deb
@@ -524,7 +524,7 @@ xe0.1.43.1-1 is `0.1.43.1-1` (for rpm, Version 0.1.43.1 and Release 1).
 
 ## Podman
 
-The Containerfile and the compose files in `container/` run Icarus in a rootless Podman container (how to use it: [README](../README.md#podman)).
+The Containerfile and the compose files in `container/` run Icarus in a rootless Podman container (how to use it: [README](INSTALL.md#podman)).
 The image is built on the user's PC and not distributed: the contrib packages' image holds cuBLAS and oneMKL, which are not free software.
 
 - **What it holds**: the Fedora 45 image `tools/package/build.sh` uses (pinned by digest), with the release's rpm, checked against `SHA256SUMS`.

@@ -111,6 +111,6 @@ Remove user names, personal paths, host names, IP addresses and keys before past
 ### The speed
 
 - Run `icarus --bench` and paste `records/bench-<date and time>/summary.md` from the data folder.
-  Nothing is sent anywhere, so check what it says before pasting ([docs/BENCH.md](docs/BENCH.md#xestrata---bench)).
+  Nothing is sent anywhere, so check what it says before pasting ([docs/BENCH.md](docs/BENCH.md#icarus---bench)).
 - To keep the record itself, send a pull request that adds a folder to `bench/XeStrataBenchResults/` (it goes in under
   LGPL-3.0-or-later without the additional permission).

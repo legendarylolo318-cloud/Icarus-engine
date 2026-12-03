@@ -121,6 +121,12 @@ path = ["third_party/main/aotriton/patches/*.patch"]
 SPDX-FileCopyrightText = ["Advanced Micro Devices, Inc.", "2026 MistVVK and the XeStrata contributors"]
 SPDX-License-Identifier = "MIT"
 
+# the README's banner: The Fall of Icarus, 1636, with the project's name beside it
+[[annotations]]
+path = ["docs/assets/banner.jpg"]
+SPDX-FileCopyrightText = "1636 Peter Paul Rubens"
+SPDX-License-Identifier = "LicenseRef-PublicDomain"
+
 [[annotations]]
 path = ["third_party/main/aozora-bunko/nowaki-*.txt"]
 SPDX-FileCopyrightText = "1907 Natsume Soseki"
