@@ -2452,7 +2452,9 @@ MAIN_GAIN = 1.2
 
 def main_pc_tip(a, cfg: dict) -> None:
     """Which of the two PCs should run the model and which help, from what both measured of their CPU, RAM and GPU
-    (net_helper.better_main).  Said, not done: the model's files are here."""
+    (net_helper.better_main for the replies, better_main_prompts for long prompts, which the main PC reads alone).  The
+    two can disagree (a faster PC with less RAM answers faster and reads long prompts more slowly): both are said.
+    Said, not done: the model's files are here."""
     info = getattr(a, "net_helper_info", None)
     experts = float(cfg.get("experts_gb") or getattr(a, "moe_gb", 0.0) or 0.0)
     if not info or a.net_helper in (None, "no") or experts <= 0:
@@ -2460,14 +2462,22 @@ def main_pc_tip(a, cfg: dict) -> None:
     eng = Path(str(cfg.get("exe") or ""))
     here = net_helper.this_machine(eng, engine_env(list(cfg.get("lib_dirs") or [])))
     gain = net_helper.better_main(here, info, experts, 1.0)
+    prompts = net_helper.better_main_prompts(here, info, experts)
     if here.get("ram_gbps") and info.get("ram_gbps"):
         ok(f"this PC: RAM read at {here['ram_gbps']:.0f} GB/s by the CPU, VRAM at {here['gpu_gbps']:.0f} by the GPU; "
            f"the helper PC: {info['ram_gbps']:.0f} and {info['gpu_gbps']:.0f}")
-    if gain >= MAIN_GAIN:
-        warn(f"the helper PC looks like the better main PC for this model: its experts are predicted {gain:.1f} times "
-             f"as fast the other way round (an estimate).  To try it, set the model up there and run {SETUP_CMD} "
-             "--helper on "
-             "here; long prompts are read by the main PC alone, and one with less RAM reads them more slowly")
+    swap = f"set the model up there and run {SETUP_CMD} --helper on here"
+    if gain >= MAIN_GAIN and prompts * MAIN_GAIN > 1:
+        warn(f"the helper PC looks like the better main PC for this model: its replies are predicted {gain:.1f} times "
+             f"as fast the other way round, and long prompts {prompts:.1f} times (estimates).  To try it, {swap}")
+    elif gain >= MAIN_GAIN:
+        ok(f"the helper PC as the main one would answer about {gain:.1f} times as fast, but read long prompts "
+           f"{1 / prompts:.1f} times more slowly (estimates: it holds fewer of the experts).  For chat that PC is the "
+           f"better main one ({swap}); for coding agents and long documents, this one")
+    elif prompts >= MAIN_GAIN and gain * MAIN_GAIN > 1:
+        warn(f"the helper PC as the main one would read long prompts about {prompts:.1f} times as fast (it holds more "
+             f"of the experts), and answer at {gain:.1f} times this speed (estimates).  For coding agents and long "
+             f"documents, {swap}")
 
 
 def gpu_helper_cards(found: list, main: dict, cfg: dict, experts_gb: float) -> list[dict]:

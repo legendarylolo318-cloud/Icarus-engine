@@ -47,7 +47,13 @@ Setup counts the memory of a paired helper that answers when it says which model
 
 ### Which PC should run the model
 
-Both PCs measure how fast their processor reads RAM and their GPU reads VRAM (`icarus-engine --machine-info` shows this PC's). When the experts are predicted at least 1.2 times as fast the other way round, setup says that the helper looks like the better main PC. It is an estimate that compares the two ways only, and setup changes nothing by itself: the model's files are on this PC. It does not measure the processor's computing, nor the prompt, which the main PC reads alone. A helper of an older version does not report its speeds, and setup then says nothing.
+Both PCs measure how fast their processor reads RAM and their GPU reads VRAM (`icarus-engine --machine-info` shows this PC's). From that and how much each holds, setup estimates two things both ways round: how fast the replies are, and how fast a long prompt is read (the main PC reads it alone, so the one that holds more of the experts in VRAM and RAM reads it faster).
+
+- Both favour the helper (replies at least 1.2 times as fast, long prompts no slower): setup says the helper looks like the better main PC.
+- They disagree: setup says both. A faster PC with less RAM answers faster and reads long prompts more slowly. It is the better main PC for chat; the one with more RAM is better for coding agents and long documents.
+- Long prompts at least 1.2 times as fast the other way round, replies about the same: setup says so.
+
+These are estimates, and setup changes nothing by itself: the model's files are on this PC. It does not measure the processor's computing. A helper of an older version does not report its speeds, and setup then says nothing.
 
 ### By hand
 

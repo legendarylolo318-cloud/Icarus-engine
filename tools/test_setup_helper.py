@@ -304,13 +304,35 @@ class MainPc(unittest.TestCase):
         self.assertEqual(1.0, net_helper.better_main(self.pc(28, 16, 89, 550), old, 60.0, 1.0))
         self.assertEqual(1.0, net_helper.better_main({}, self.pc(28, 16, 89, 550), 60.0, 1.0))
 
-    def test_setup_says_it_and_changes_nothing(self):
-        a = types.SimpleNamespace(net_helper="pc", net_helper_info=self.pc(29, 15.5, 85, 550))
-        cfg = {"exe": "/e", "experts_gb": 60.4, "args": ["--x"]}
-        for here, said in ((self.pc(61, 16, 36, 500), 1), (self.pc(29, 15.5, 85, 550), 0)):
-            with mock.patch.object(setup.net_helper, "this_machine", return_value=here), \
-                    mock.patch.object(setup, "ok"), \
-                    mock.patch.object(setup, "warn") as w:
-                setup.main_pc_tip(a, cfg)
-            self.assertEqual(said, w.call_count)
+    def test_long_prompts_favour_the_pc_with_more_ram(self):
+        ai, gaming = self.pc(60, 24, 40, 400), self.pc(29, 16, 80, 419)   # 64 GB DDR4 + two GPUs; 32 GB DDR5
+        self.assertGreater(net_helper.better_main_prompts(gaming, ai, 109), 1.5)
+        self.assertLess(net_helper.better_main_prompts(ai, gaming, 109), 1.0)
+        self.assertEqual(1.0, net_helper.better_main_prompts({}, ai, 109))
+
+    def tip(self, here, there, experts):
+        a = types.SimpleNamespace(net_helper="pc", net_helper_info=there)
+        cfg = {"exe": "/e", "experts_gb": experts, "args": ["--x"]}
+        with mock.patch.object(setup.net_helper, "this_machine", return_value=here), \
+                mock.patch.object(setup, "ok") as o, mock.patch.object(setup, "warn") as w:
+            setup.main_pc_tip(a, cfg)
         self.assertEqual(["--x"], cfg["args"])
+        return [c.args[0] for c in w.call_args_list], [c.args[0] for c in o.call_args_list][1:]
+
+    def test_setup_says_it_and_changes_nothing(self):
+        slow, fast = self.pc(40, 16, 36, 500), self.pc(40, 15.5, 85, 550)   # the same RAM: replies decide
+        warned, said = self.tip(slow, fast, 60.4)
+        self.assertEqual(1, len(warned))
+        self.assertIn("long prompts", warned[0])
+        self.assertEqual(([], []), self.tip(fast, slow, 60.4))
+
+    def test_replies_and_prompts_disagree_both_are_said(self):
+        ai, gaming = self.pc(60, 24, 40, 400), self.pc(29, 16, 80, 419)
+        warned, said = self.tip(ai, gaming, 60)          # Q4: the gaming PC answers faster, reads prompts slower
+        self.assertEqual([], warned)
+        self.assertEqual(1, len(said))
+        self.assertIn("more slowly", said[0])
+        warned, said = self.tip(gaming, ai, 109)          # Q6 on the gaming PC: the AI desktop reads prompts faster
+        self.assertEqual(1, len(warned))
+        self.assertIn("long prompts", warned[0])
+        self.assertEqual(([], []), self.tip(ai, gaming, 109))

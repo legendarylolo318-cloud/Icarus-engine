@@ -257,6 +257,33 @@ def better_main(here: dict, there: dict, experts_gb: float, per_token_gb: float)
     return as_is / swapped if swapped > 0 else 1.0
 
 
+# A long prompt's chunk uses nearly every expert, and the main PC alone reads them: from its VRAM, from its RAM copy
+# over the GPU's link (PCIE_GBPS, a PCIe 4.0 x16's pinned copies), the rest from an SSD (SSD_GBPS).  A 17,000-token
+# prompt of Qwen3.8 UD-IQ4_XS took 61 s on a main PC holding half of its 60 GB of experts (RX 9070 XT, 31 GB RAM,
+# 2026-12-03), almost all of it the SSD's
+PCIE_GBPS, SSD_GBPS = 25.0, 3.0
+
+
+def prompt_s(main: dict, experts_gb: float) -> float:
+    """The seconds a long prompt's chunk waits for its experts with `main` running the model (an estimate: only the
+    ratio of two of them is used)."""
+    vram = max(0.0, main.get("vram_free", 0) / 1e9 - 5.5)
+    ram = max(0.0, main.get("ram_free", 0) / 1e9 - 8)
+    in_ram = min(ram, max(0.0, experts_gb - vram))
+    on_ssd = max(0.0, experts_gb - vram - in_ram)
+    return in_ram / min(PCIE_GBPS, max(main.get("ram_gbps", 0.0), 1.0)) + on_ssd / SSD_GBPS
+
+
+def better_main_prompts(here: dict, there: dict, experts_gb: float) -> float:
+    """How many times faster a long prompt is read with the helper PC as the main one (1.0: no better, or not known)."""
+    if not all(x.get(k) for x in (here, there) for k in ("ram_gbps", "ram_free")) or experts_gb <= 0:
+        return 1.0
+    as_is, swapped = prompt_s(here, experts_gb), prompt_s(there, experts_gb)
+    if swapped <= 0:
+        return 1.0 if as_is <= 0 else 10.0   # the other PC holds them all: say "much faster", not infinitely
+    return as_is / swapped
+
+
 def set_host_args(args: list, address: str, insecure: bool) -> None:
     """The engine's arguments in `args` for the helper at `address` ("" or "no": none)."""
     for name, width in (("--net-experts", 2), ("--net-experts-insecure", 1)):
