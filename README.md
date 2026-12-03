@@ -46,7 +46,7 @@ Two PCs, tokens per second while answering, eight 400-token replies (2026-12-02,
 | Model | Speed |
 | --- | --- |
 | Qwen3.8-Flash-Next UD-IQ4_XS (125B, 4-bit, 94 GB download) | 43 |
-| Ornith-1.5-122B UD-IQ3_XXS (3-bit, 50 GB) | 36 |
+| Ornith-1.5-122B UD-IQ3_XXS (3-bit, 50 GB; installed from its GGUF files with `--gguf`) | 36 |
 
 What the second PC adds (the first version of the helper, a day earlier):
 
@@ -68,7 +68,7 @@ about 15 GB RAM, i7-13620H), joined by a gigabit cable.
 | GPU | Intel Arc, AMD RDNA2 or later, or NVIDIA; 12 GB of VRAM or more recommended | optional, its VRAM is used too |
 | CPU | 64-bit with AVX2 | the same |
 | RAM | 32 GB or more for the big models | the more, the better |
-| Disk | an NVMe SSD, 60-110 GB a model | up to about 40 GB for its cache |
+| Disk | an NVMe SSD, 60-110 GB a model | up to 64 GB for its cache (the default) |
 | Network | a gigabit cable between the two, not Wi-Fi | |
 
 Full requirements and the list of AMD GPUs: [INSTALL](docs/INSTALL.md).

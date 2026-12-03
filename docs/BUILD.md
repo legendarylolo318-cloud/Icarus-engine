@@ -34,7 +34,7 @@ setup checks the GPU, RAM and CPU, chooses a SYCL compiler and builds the engine
   (`xestrata-<model>.json`) in `~/.config/xestrata` and the logs in `~/.local/state/xestrata` (as with the packages).
 
 **Afterwards**, `./setup.sh` starts the model right away.
-The README's `xestrata` options work the same with `./setup.sh`. The terminal chat is `.venv/bin/python chat.py`, the terminal monitor `.venv/bin/python monitor.py`.
+The README's `icarus` options work the same with `./setup.sh`. The terminal chat is `.venv/bin/python chat.py`, the terminal monitor `.venv/bin/python monitor.py`.
 
 **The window**: `./setup.sh gui` opens the window.
 It builds `launcher/` into `build/launcher` with the .NET 10 SDK (Ubuntu: `sudo apt install dotnet-sdk-10.0`, Fedora:
@@ -487,7 +487,7 @@ xe0.1.43.1-1 is `0.1.43.1-1` (for rpm, Version 0.1.43.1 and Release 1).
 
 | What | Where |
 | --- | --- |
-| the `xestrata` command (setup.py), the server, the web app, the tools setup runs, llama.cpp's gguf-py, the data files, a systemd user unit | `/usr/share/xestrata`, `/usr/bin/xestrata`, `/usr/lib/systemd/user/icarus.service` |
+| the `icarus` command (setup.py), the server, the web app, the tools setup runs, llama.cpp's gguf-py, the data files, a systemd user unit | `/usr/share/xestrata`, `/usr/bin/icarus`, `/usr/lib/systemd/user/icarus.service` |
 | the engine (`icarus-engine`), the image encoders, intel/llvm's SYCL runtime (`libsycl.so.9`, UR's loader, its Level Zero and HIP (AMD) adapters and in the cuda variants its CUDA adapter, `libumf`), oneMath (its rocBLAS backend, and in the cuda variants its oneMKL and cuBLAS backends) | `<libdir>/xestrata/engine` |
 
 - The packages provide `icarus-engine` at their version and conflict with it: one is installed at a time, and
@@ -513,7 +513,7 @@ xe0.1.43.1-1 is `0.1.43.1-1` (for rpm, Version 0.1.43.1 and Release 1).
   With AMD's own ROCm installed from AMD's packages (amdrocm, `/opt/rocm/core-<version>`), the tree holding the libraries the engine links (its executables' NEEDED) and the code of the GPUs in use, the distribution's ROCm is not asked for: the engine's library path is pointed at that tree.
 - `third_party/nonfree/` is not packaged: the chat template is the one setup writes into the model's pack.
   The experimental speed projection's vector is downloaded by setup from the version's tag on GitHub when it is turned on.
-- The Python files are compiled when the package is built, and `xestrata` runs with `PYTHONDONTWRITEBYTECODE=1`: nothing is written
+- The Python files are compiled when the package is built, and `icarus` runs with `PYTHONDONTWRITEBYTECODE=1`: nothing is written
   under `/usr` later and nothing goes in `/etc`, so removing the packages leaves nothing behind.
 
 ### Distributions not covered

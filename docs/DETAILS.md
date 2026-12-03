@@ -267,7 +267,7 @@ Unless asked, the device's reported virtual-memory granularity decides: on at 2 
 
 ### How setup asks and recommends
 
-setup (`./setup.sh`, the packages' `xestrata`, the launcher's window) asks for the model, its version (the original, Swift 1.5, the Coder, or whose copy with the refusals removed), its quantization (whose files) and the size, in that order.
+setup (`./setup.sh`, the packages' `icarus`, the launcher's window) asks for the model, its version (the original, Swift 1.5, the Coder, or whose copy with the refusals removed), its quantization (whose files) and the size, in that order.
 A level with one choice is not asked.
 On the command line, choose each level with `--base`, `--variant` and `--quantizer`, or all of them with `--family` (`--base qwen3.8-flash-next --variant sc117` is `--family sc117`).
 `--model` is the size.
@@ -788,7 +788,7 @@ Given a new place with `--data-dir` while model files are elsewhere, setup leave
 
 ### Run `./setup.sh`
 
-With the packages, run `xestrata` instead of `./setup.sh`: the same options, and no engine is built.
+With the packages, run `icarus` instead of `./setup.sh`: the same options, and no engine is built.
 
 **The first time** it asks a few questions and does the rest:
 
@@ -2052,7 +2052,7 @@ Once it is added, you can ask your assistant "install Icarus for this PC", "star
 In Claude Code, add it with:
 
 ```bash
-claude mcp add icarus -- python3 /path/to/XeStrata/tools/strata_mcp.py
+claude mcp add icarus -- python3 /path/to/Icarus-engine/tools/strata_mcp.py
 ```
 
 Other clients take the same command (`python3` with the script's path) in their MCP settings, as a stdio server.
