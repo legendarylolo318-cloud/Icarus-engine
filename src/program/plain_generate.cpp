@@ -22,6 +22,7 @@
 
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/core/session_save_reclaim.hpp"
+#include "strata/core/short_read_cost.hpp"
 #include "strata/core/conversation_cache.hpp"
 #include "strata/core/kv_grow_hold.hpp"
 #include "strata/core/conversation_disk.hpp"
@@ -262,7 +263,7 @@ struct ConversationCache {
     bool spread = false;          // --prompt-cache-spread: the kept ones thin out back from the newest
     int64_t min_tokens = 0;       // --conversation-cache-min-tokens: park only conversations of this many tokens
     int64_t park_gain = 0;        // --conversation-cache-park-gain: ... and N tokens past the copy they supersede
-    int64_t short_read = -1;      // --short-read N: fresh reads of up to N tokens through the windows (-1: --max-t)
+    int64_t short_read = -1;      // --short-read N: fresh reads of up to N tokens through the windows (-1: measured)
     bool save_reclaim = false;    // --session-save-reclaim: a SAVE short of RAM lets the parked ones go
     struct Entry {
         std::vector<int32_t> ids;
@@ -2221,23 +2222,40 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                 dr.note_rows(ids.data() + resume, n - resume, resume);
             }
         }
+        static strata::core::ShortReadCost sr_cost;   // which way a short part of a prompt is read (below)
+        const int64_t read_from = read_to;
         for (const Cut& c : cuts) {
             if (c.to <= read_to) continue;   // (prefill=1: a cut at the token it leaves out)
             // a part past token 0 as short as a window (the new turn's header after its checkpoint) goes through
             // one: the prompt's chunk would borrow the tier's slots and fill them again for it.  The same whether the
             // state there was just read or put back from a checkpoint, so that both give the same tokens.
-            const int64_t short_read = cache.short_read >= 0 ? cache.short_read : opt.max_t;
-            const bool win = windows || (read_to > 0 && c.to - read_to <= short_read);
+            // Past that, the measured rule Qwen3.8-Flash-Next's engine uses (strata/core/short_read_cost.hpp): a part
+            // goes through the windows while they cost less than the batched path here, which differs by machine.  A
+            // window computes its experts where they are held (VRAM, RAM, a helper GPU or PC); the batched path streams
+            // every routed expert it lacks in VRAM, from the files where RAM does not hold them, so on two PCs a
+            // 20-30 token message took 2-4 s batched (Ornith-1.5-122B, 2026-12-03).  Until both paths are measured
+            // near this position, --short-read's limit (default --max-t) decides.  Picture rows need the batched path.
+            const bool sr_given = cache.short_read >= 0;
+            const int64_t short_read = sr_given ? cache.short_read : opt.max_t;
+            bool pictures = false;
+            if (geni)
+                for (int64_t i = read_to; i < c.to && !pictures; ++i) pictures = row_ptr[(size_t) i] != nullptr;
+            const bool win = windows || (!pictures && sr_cost.windows(c.to - read_to, short_read, sr_given, read_to));
+            const Clock::time_point part0 = Clock::now();
             if (!win) {
                 model.set_prompt_progress([&, from = read_to](int64_t read, int64_t) { pp(from + read); });
                 ok = model.prompt(ids.data() + read_to, c.to - read_to, read_to, out.data(),
                                   lrow.empty() ? nullptr : lrow.data(), err);
                 model.set_prompt_progress(nullptr);
                 next = out[0];
+                if (ok && !windows)
+                    sr_cost.add_batched(c.to - read_to, std::chrono::duration<double, std::milli>(Clock::now() - part0).count(),
+                                        read_to);
                 if (!ok && err.empty()) ok = windows = true;   // no room for the chunks: through the windows
             }
             if (win || windows) {   // (--pipeline-windows on a layer split: the windows pipelined over the stages)
                 const int64_t from = read_to;
+                const Clock::time_point win0 = Clock::now();
                 ok = model.forward_run(ids.data() + from, c.to - from, from, out.data(),
                                        wlog.empty() ? nullptr : wlog.data(), err, [&](int64_t read) {
                                            if (from + read < n && Clock::now() - told >= std::chrono::seconds(1)) {
@@ -2245,6 +2263,9 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                                                told = Clock::now();
                                            }
                                        });
+                if (ok && win && !windows)
+                    sr_cost.add_windows(c.to - from, std::chrono::duration<double, std::milli>(Clock::now() - win0).count(),
+                                        from);
                 const int w = (int) ((c.to - from - 1) % opt.max_t) + 1;   // the last window's rows
                 next = out[(size_t) w - 1];
                 if (ok && !wlog.empty())   // the last row's logits: the first pick's
@@ -2256,6 +2277,16 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
             if (c.to < n_end) checkpoint_at(c.to, c.root, c.pin, c.tail);
         }
         model.set_embeddings(nullptr);
+        if (ok && cache.short_read < 0) {
+            const int64_t lim = sr_cost.limit_now(read_from);
+            if (lim >= 0 && (sr_cost.said < 0 || std::llabs(lim - sr_cost.said) * 4 > std::max<int64_t>(sr_cost.said, 4))) {
+                std::fprintf(stderr, "icarus (%s): short reads go through the verify windows up to %lld tokens (a window "
+                             "token %.1f ms, a batched read %.0f ms + %.1f ms a token)\n", arch.c_str(), (long long) lim,
+                             sr_cost.window_ms(read_from), sr_cost.batched_ms(0, read_from),
+                             sr_cost.batched_ms(1, read_from) - sr_cost.batched_ms(0, read_from));
+                sr_cost.said = lim;
+            }
+        }
         if (!ok) {   // the state is the device's, half written: the next request starts over
             live.clear();
             checks.clear();
@@ -2671,7 +2702,8 @@ static void plain_usage(const std::string& arch) {
                  "  --prompt-cache-spread  --serve: keep the checkpoints spread back from the conversation's end\n"
                  "  --conversation-cache-min-tokens N  --serve: park only conversations of at least N tokens\n"
                  "  --conversation-cache-park-gain N  --serve: park only N tokens past the copy it would supersede\n"
-                 "  --short-read N       --serve: read up to N fresh tokens through the decode windows (default --max-t)\n"
+                 "  --short-read N       --serve: read up to N fresh tokens through the decode windows (default: by what\n"
+                 "                       the two paths cost here, --max-t until both are measured)\n"
                  "  --session-save-reclaim  --serve: a SAVE short of RAM lets the parked conversations go\n"
                  "  --conversation-save DIR  --serve: also keep the conversations the RAM cache lets go, and those\n"
                  "                       held at the end, in DIR (default off; needs the conversation cache)\n"

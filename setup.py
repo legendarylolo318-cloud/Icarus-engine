@@ -3991,11 +3991,11 @@ def gpu_problem(g, together=False):
         archs = [int(x[3:]) for x in meta.get("cuda_archs", []) if x[3:].isdigit()]   # "sm_75" -> 75
         if not archs:
             return (f"{meta.get('package', 'this package')} has no NVIDIA code: an NVIDIA GPU needs "
-                    "xestrata-contrib-cuda<version> in its place")
+                    "icarus-contrib-cuda<version> in its place")
         # unknown without nvidia-smi: the engine says so if it has no code for the card
         if re.fullmatch(r"\d+\.\d+", cc) and round(float(cc) * 10) < min(archs):
             return (f"compute capability {g.get('cc')} is older than the sm_{min(archs)} {meta.get('package')} has "
-                    "code for: xestrata-contrib-cuda12.4 in its place has code for it (from Pascal, sm_60)")
+                    "code for: icarus-contrib-cuda12.4 in its place has code for it (from Pascal, sm_60)")
         return None
     if g.get("vendor") == "nvidia" and license_mode(ARGS) != "contrib":
         return "an NVIDIA GPU needs the contrib build (--license contrib: NVIDIA's CUDA toolkit, not free software)"

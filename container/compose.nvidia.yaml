@@ -4,7 +4,7 @@
 # specification (sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml)
 # (podman compose -f compose.yaml -f compose.nvidia.yaml ...)
 services:
-  xestrata:
+  icarus:
     devices:
       - nvidia.com/gpu=all
     # the host's /dev/dri/by-path, whole: CDI's hook makes the folder with the NVIDIA GPU's links alone, and Intel's

@@ -150,7 +150,7 @@ def main() -> None:
         sys.exit("launcher_notices: libraries of no component (components() in this script): " + ", ".join(unknown))
     lines = ["# Third-party notices", "",
              f"Icarus's launcher window {a.version} (the icarus-gui package) carries the components below. "
-             "XeStrata's own code is under the LGPL (/usr/share/doc/xestrata-*/: NOTICE, COPYING, COPYING.LESSER); "
+             "XeStrata's own code is under the LGPL (/usr/share/doc/icarus-*/: NOTICE, COPYING, COPYING.LESSER); "
              "its source is at https://github.com/MistVVK/XeStrata. The license texts are in `licenses/`.", "",
              "The .NET runtime is not part of it: the distribution's dotnet-runtime-10.0 package brings it.", "",
              "| Component | Version | License | Source | Texts |", "| --- | --- | --- | --- | --- |"]

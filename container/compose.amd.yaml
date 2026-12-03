@@ -2,6 +2,6 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # AMD GPUs: ROCm's compute device besides the render node (podman compose -f compose.yaml -f compose.amd.yaml ...)
 services:
-  xestrata:
+  icarus:
     devices:
       - /dev/kfd

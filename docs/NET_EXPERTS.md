@@ -175,9 +175,22 @@ A host that loses its helper holds fewer experts in RAM than it would have chose
 - `XESTRATA_NET_ACT=0`: the inputs as FP16 instead of in the layers' own 8-bit activation format.
 - `--adapt-every` defaults to 0 with a helper.
 
+## Prompts
+
+A short new message (up to 256 tokens) goes through the same path as the reply, so the helper computes the experts it
+holds. Both engines measure, on each PC, what a short read costs that way and what it costs through the batched prompt
+path, and take the cheaper one; the engine's log says up to how many tokens the first is taken. On the two test PCs a
+short question's prompt went from about 1.5 s to 0.6 s.
+
+A long prompt is read on the main PC. Each chunk of it (8,192 tokens or more) uses nearly every expert, and over a
+gigabit link sending each expert's tokens to the helper and back would take longer than reading the expert from an NVMe
+SSD. The experts come from VRAM, then from the RAM copy, then from the file through the page cache. The more RAM the main
+PC has free, the more of them stay in RAM, and the engine takes larger chunks (fewer passes over the experts) where the
+RAM allows them. A 17,000-token prompt took about a minute on a 31 GB main PC, almost all of it reading the SSD.
+
 ## Limits
 
-- A prompt is read on the host, which needs the whole model file.
+- A long prompt is read on the main PC, which needs the whole model file.
 - It does not go with a layer split over several GPUs.
 - The helper on this PC's second GPU was run with one AMD card standing in for both. Two cards of different makers have not been run together.
 - Windows: the code has a Winsock branch that has not been compiled.

@@ -367,9 +367,9 @@ What any distribution needs:
 Each time it starts a new container from the distribution's official image and builds in it.
 
 ```bash
-tools/package/build.sh ubuntu26.04 free       # xestrata-free
-tools/package/build.sh ubuntu26.04 cuda13.1   # xestrata-contrib-cuda13.1
-tools/package/build.sh ubuntu26.04 cuda12.4   # xestrata-contrib-cuda12.4
+tools/package/build.sh ubuntu26.04 free       # icarus-free
+tools/package/build.sh ubuntu26.04 cuda13.1   # icarus-contrib-cuda13.1
+tools/package/build.sh ubuntu26.04 cuda12.4   # icarus-contrib-cuda12.4
 tools/package/build.sh fedora44 free
 tools/package/build.sh fedora44 cuda13.4
 tools/package/build.sh fedora45 free
@@ -428,7 +428,7 @@ Every variant has AMD code for the GPUs the distribution's rocBLAS (ROCm 7.1; Fe
 `tools/package/portable.sh DEB` makes `icarus-<variant>-<version>-linux-x86_64.tar.zst` from the Ubuntu package: the same programs, with Ubuntu's libssl, libcrypto, libblosc2 and libhwloc beside them, which other distributions have in other versions, and their licenses. GPU makers' libraries and drivers stay the system's. `tools/package/install.sh` in it installs for one user without administrator rights: the program into `~/.local/lib/xestrata`, the Python packages into a venv there, the command into `~/.local/bin/xestrata`. It stops where the glibc is older than the programs need, or the processor has no AVX2.
 
 ```bash
-tools/package/portable.sh build/pkg/ubuntu26.04-free/xestrata-free_VERSION_amd64.deb
+tools/package/portable.sh build/pkg/ubuntu26.04-free/icarus-free_VERSION_amd64.deb
 ```
 
 ### The Windows 7z
@@ -477,7 +477,7 @@ tools/package/build.sh fedora45 gui      # icarus-gui-<version>-<release>.fc45.x
 
 ### What the packages hold
 
-Each variant (`xestrata-free`, `xestrata-contrib-cuda<version>`) is one package with the following.
+Each variant (`icarus-free`, `icarus-contrib-cuda<version>`) is one package with the following.
 Its version is, after Debian's, the upstream version integrated and the count of XeStrata's releases on it (from 1):
 xe0.1.43.1-1 is `0.1.43.1-1` (for rpm, Version 0.1.43.1 and Release 1).
 
@@ -524,7 +524,7 @@ xe0.1.43.1-1 is `0.1.43.1-1` (for rpm, Version 0.1.43.1 and Release 1).
 The Containerfile and the compose files in `container/` run Icarus in a rootless Podman container (how to use it: [README](INSTALL.md#podman)).
 The image is built on the user's PC and not distributed: the contrib packages' image holds cuBLAS and oneMKL, which are not free software.
 
-- **What it holds**: the Fedora 45 image `tools/package/build.sh` uses (pinned by digest), with the release's rpm, checked against `SHA256SUMS`.
+- **What it holds**: the Fedora 45 image `tools/package/build.sh` uses (pinned by digest), with Icarus's rpm from `container/rpm/` (or a release's, checked against its `SHA256SUMS`).
   Then every maker's package its `BUILD.json` records in `runtime` (Level Zero, cuBLAS, oneMKL)
   NVIDIA's driver libraries and `nvidia-smi` are not in it: CDI brings the host's.
 - **AMD's ROCm**: not Fedora's (7.2) but the ROCm of AMD's Radeon repository (its RHEL 10 one; 10.1 by default): its HIP runtime, rocBLAS and hipBLASLt.
@@ -536,13 +536,13 @@ The image is built on the user's PC and not distributed: the contrib packages' i
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `XESTRATA_VERSION` | `latest` | the release's tag (`xe0.1.43.1`, for example) |
+| `XESTRATA_RELEASES` | none | a GitHub repository whose Releases have Icarus's rpms (`https://github.com/OWNER/NAME`); without it the build takes the rpm in `container/rpm/` and stops when there is none |
+| `XESTRATA_VERSION` | `latest` | that repository's release tag |
 | `XESTRATA_VARIANT` | `contrib-cuda13.5` | the rpm's variant |
 | `XESTRATA_NONFREE` | `1` | `0` leaves out oneMKL and NVIDIA's cuBLAS and cuDNN (Intel's and NVIDIA's dense products and NVIDIA's image attention then run on Icarus's own kernels) |
 | `XESTRATA_ROCM` | `10.1` | the ROCm version for AMD GPUs (AMD's repository's; `10.1` for now); `fedora` installs Fedora's (7.2). Both are free software, installed with `XESTRATA_NONFREE=0` as well |
 
-- **A local rpm**: one rpm in `container/rpm/` is installed instead of the release's.
-  `xestrata-free`, which the Releases do not have, is made with `tools/package/build.sh fedora45 free` and put there.
+- **The rpm**: one rpm in `container/rpm/`, made with `tools/package/build.sh fedora45 <variant>` (`icarus-free`, `icarus-contrib-cuda13.5`).
 - **GPU**: `/dev/dri` is passed, and `userns_mode: keep-id` with `group_add: keep-groups` opens it as the host's user, with its uid and render group
   (`keep-groups` needs the crun runtime). For AMD, `compose.amd.yaml` adds `/dev/kfd`.
   For NVIDIA, `compose.nvidia.yaml` passes CDI's `nvidia.com/gpu=all`: install the NVIDIA Container Toolkit (`nvidia-container-toolkit`, in NVIDIA's repository) on the host and make its CDI specification once.

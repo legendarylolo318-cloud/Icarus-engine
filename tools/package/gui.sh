@@ -6,7 +6,7 @@
 # the package.
 #
 # The window is framework-dependent: the distribution's dotnet-runtime-10.0 runs it (Ubuntu's archive, Fedora's
-# updates), never bundled, and only this package depends on it - the main package (xestrata-<variant>) only suggests
+# updates), never bundled, and only this package depends on it - the main package (icarus-<variant>) only suggests
 # this one.  It depends on the main package of the same version, by the name every variant provides
 # (icarus-engine), as the window draws its fields from that setup.py's --describe.  One package for every variant,
 # free and contrib-llvm alike: nothing in it depends on the GPU's path, and its parts are free software

@@ -1,14 +1,14 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# XeStrata with rootless Podman (PODMAN_COMPOSE_PROVIDER=podman-compose: README, Podman): podman compose build, then
+# Icarus with rootless Podman (PODMAN_COMPOSE_PROVIDER=podman-compose: README, Podman): podman compose build, then
 # podman compose run --rm icarus --setup, then podman compose up -d (http://127.0.0.1:8095).  Intel GPUs as it is; AMD's add compose.amd.yaml, NVIDIA's
 # compose.nvidia.yaml (podman compose -f compose.yaml -f compose.nvidia.yaml ...).  docs/BUILD.md#podman
-name: xestrata
+name: icarus
 # podman-compose: no pod (a pod and the user namespace below cannot go together)
 x-podman:
   in_pod: false
 services:
-  xestrata:
+  icarus:
     build:
       context: .
       # named, as docker-compose (which podman compose runs where it is installed) looks for a Dockerfile only
@@ -18,7 +18,8 @@ services:
         XESTRATA_VARIANT: ${XESTRATA_VARIANT:-contrib-cuda13.5}
         XESTRATA_NONFREE: ${XESTRATA_NONFREE:-1}
         XESTRATA_ROCM: ${XESTRATA_ROCM:-10.1}
-    image: localhost/xestrata
+        XESTRATA_RELEASES: ${XESTRATA_RELEASES:-}
+    image: localhost/icarus
     # the server as the package's: on 127.0.0.1, which with the host's network is the host's own
     network_mode: host
     # the host user's uid and groups (render, video), so the GPU's device files open as on the host

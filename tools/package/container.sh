@@ -14,8 +14,8 @@ case "$variant" in
   cuda*) license=contrib llvm=$src/.tools/intel-llvm-contrib ;;
 esac
 cuda_ver=${variant#cuda}
-pkgname=xestrata-$variant
-[ "$license" = free ] || pkgname=xestrata-contrib-$variant
+pkgname=icarus-$variant
+[ "$license" = free ] || pkgname=icarus-contrib-$variant
 # the NVIDIA architectures SYCL names (intel/llvm 7.1.1's nvidia_gpu_sm_*; a newer GPU runs the newest one's PTX,
 # which its driver compiles): what each CUDA version builds, from Pascal on (CUDA 13 dropped Pascal and Volta)
 case "$cuda_ver" in

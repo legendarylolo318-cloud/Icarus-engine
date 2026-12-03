@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # cmake/packaging.cmake - the deb and rpm packages (STRATA_PACKAGE=ON; tools/package/build.sh builds them in a clean
 # container and passes the distribution's package names).  One package comes out of a build, named for the engine
-# (STRATA_PACKAGE_NAME, e.g. xestrata-free or xestrata-contrib-cuda13.1), with:
+# (STRATA_PACKAGE_NAME, e.g. icarus-free or icarus-contrib-cuda13.1), with:
 #
 # - the program XeStrata's users run (setup.py as `xestrata`, the server, the web app, the tools setup runs, gguf-py,
 #   the data files), in <datadir>/xestrata, read-only; the user's files go to the XDG folders (setup.py, PACKAGED).
@@ -17,7 +17,7 @@
 
 include(GNUInstallDirs)
 
-set(STRATA_PACKAGE_NAME "" CACHE STRING "the package's name, e.g. xestrata-free (STRATA_PACKAGE)")
+set(STRATA_PACKAGE_NAME "" CACHE STRING "the package's name, e.g. icarus-free (STRATA_PACKAGE)")
 set(STRATA_PACKAGE_DEPENDS "" CACHE STRING "the package's dependencies, the distribution's names")
 set(STRATA_PACKAGE_RECOMMENDS "" CACHE STRING "the package's weak dependencies, installed by default")
 set(STRATA_PACKAGE_SUGGESTS "" CACHE STRING "the package's suggestions, not installed by default")
@@ -223,11 +223,11 @@ install(CODE "
   endif()")
 
 # ---- CPack
-set(CPACK_PACKAGE_NAME xestrata)
+set(CPACK_PACKAGE_NAME icarus)
 set(CPACK_PACKAGE_VERSION ${XESTRATA_PACKAGE_UPSTREAM})
 set(CPACK_PACKAGE_VENDOR "MistVVK and the XeStrata contributors")
 set(CPACK_PACKAGE_CONTACT "MistVVK <jffyc82pzv@privaterelay.appleid.com>")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Qwen3.8-Flash-Next on a PC: a GPU, system RAM and the CPU")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Icarus: big MoE models on a PC and its helpers (a GPU, system RAM, the CPU, other PCs)")
 set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/MistVVK/XeStrata")
 set(CPACK_PACKAGING_INSTALL_PREFIX ${CMAKE_INSTALL_PREFIX})
 set(CPACK_STRIP_FILES ON)
@@ -249,8 +249,9 @@ set(CPACK_DEBIAN_PACKAGE_SUGGESTS "${STRATA_PACKAGE_SUGGESTS}")
 # icarus-engine: the name every variant provides, which icarus-gui depends on at the same version (its window draws
 # its fields from this setup.py); one variant at a time
 set(CPACK_DEBIAN_PACKAGE_PROVIDES "icarus-engine (= ${XESTRATA_PACKAGE_UPSTREAM}-${XESTRATA_REVISION})")
-set(CPACK_DEBIAN_PACKAGE_CONFLICTS icarus-engine)
-set(CPACK_DEBIAN_PACKAGE_REPLACES icarus-engine)
+# xestrata-engine: XeStrata's packages, which install the same folders (<datadir>/xestrata, <libdir>/xestrata)
+set(CPACK_DEBIAN_PACKAGE_CONFLICTS "icarus-engine, xestrata-engine")
+set(CPACK_DEBIAN_PACKAGE_REPLACES "icarus-engine, xestrata-engine")
 
 set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
 set(CPACK_RPM_PACKAGE_NAME ${STRATA_PACKAGE_NAME})
@@ -259,7 +260,7 @@ set(CPACK_RPM_PACKAGE_LICENSE "LGPL-3.0-or-later AND MIT AND Apache-2.0 AND Apac
 set(CPACK_RPM_PACKAGE_GROUP "Applications/Engineering")
 set(CPACK_RPM_PACKAGE_REQUIRES "${STRATA_PACKAGE_DEPENDS}")
 set(CPACK_RPM_PACKAGE_PROVIDES "icarus-engine = ${XESTRATA_PACKAGE_UPSTREAM}-${XESTRATA_REVISION}")
-set(CPACK_RPM_PACKAGE_CONFLICTS icarus-engine)
+set(CPACK_RPM_PACKAGE_CONFLICTS "icarus-engine, xestrata-engine")
 set(CPACK_RPM_PACKAGE_AUTOREQPROV ON)
 # The bundled libraries are found through the engine's own RUNPATH: they neither need nor give the system anything,
 # and the GPU makers' libraries they open are suggested, not required.  No /usr/lib/.build-id links, which every

@@ -128,15 +128,15 @@ fastest (about 15-30 minutes, longer on a slow card; it asks first whether to me
 The record is not sent anywhere. What it measures and what the record holds: [docs/BENCH.md](BENCH.md).
 
 **Changing the package:** on Ubuntu, `sudo apt install` the other one and it replaces the first.
-On Fedora, name the installed one and the new one, for example `sudo dnf swap xestrata-contrib-cuda13.4 ./xestrata-free-*.rpm`.
+On Fedora, name the installed one and the new one, for example `sudo dnf swap icarus-contrib-cuda13.4 ./icarus-free-*.rpm`.
 
 **Removing it:** delete the model files, settings and logs with `icarus --remove-data` (it shows their sizes and asks),
 then remove the packages.
 
 ```bash
 icarus --remove-data
-sudo apt purge xestrata-contrib-cuda13.1     # Ubuntu (the package you installed)
-sudo dnf remove xestrata-contrib-cuda13.4    # Fedora (the same)
+sudo apt purge icarus-contrib-cuda13.1     # Ubuntu (the package you installed)
+sudo dnf remove icarus-contrib-cuda13.4    # Fedora (the same)
 ```
 
 Removed without `icarus --remove-data`, the packages leave the model files and settings in your home folder.
@@ -149,14 +149,14 @@ Installing from the source with `./setup.sh` is in [docs/BUILD.md](BUILD.md#inst
 Only Podman and podman-compose go on the host. Icarus goes into a rootless Fedora 45 container.
 
 > [!IMPORTANT]
-> Without an rpm in `container/rpm/`, the image downloads XeStrata's latest release, not Icarus. Build Icarus's Fedora 45
-> rpm first ([BUILD](BUILD.md#the-deb-and-rpm-packages)) and put it there. This is not checked under Icarus's name yet.
+> Icarus has no ready-made rpm yet. Build its Fedora 45 rpm first ([BUILD](BUILD.md#the-deb-and-rpm-packages)) and put it
+> in `container/rpm/`; without one, the image's build stops and says so.
 
 ```bash
 cd container                                 # in Icarus's folder, with the rpm in container/rpm/
 mkdir -p ~/.config/xestrata ~/.local/state/xestrata ~/.local/share/xestrata
 export PODMAN_COMPOSE_PROVIDER=podman-compose
-podman compose build                         # the image, with the latest release and the GPU libraries
+podman compose build                         # the image, with the rpm and the GPU libraries
 podman compose run --rm icarus --setup     # answer the questions; it downloads the model
 podman compose up -d                         # http://127.0.0.1:8095 (podman compose down stops it)
 ```

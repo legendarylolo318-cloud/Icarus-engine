@@ -5,7 +5,7 @@
 # made: the same programs, with the libraries other distributions have in other versions, and install.sh, which needs no
 # administrator rights.  Needs bsdtar, zstd and rootless Podman (the libraries come from the package's own distribution).
 #
-#   tools/package/portable.sh build/pkg/ubuntu26.04-free/xestrata-free_VERSION_amd64.deb
+#   tools/package/portable.sh build/pkg/ubuntu26.04-free/icarus-free_VERSION_amd64.deb
 #
 # Out: icarus-VARIANT-VERSION-linux-x86_64.tar.zst beside the deb.  Ubuntu's libssl, libcrypto, libblosc2 and libhwloc go
 # in (free software, their texts in licenses/), GPU makers' libraries and drivers do not.
@@ -22,7 +22,7 @@ bsdtar -xf "$deb" -C "$work/deb"
 bsdtar -xf "$work"/deb/data.tar.* -C "$work/deb"
 name=$(bsdtar -xOf "$work"/deb/control.tar.* ./control | sed -n 's/^Package: *//p')
 version=$(bsdtar -xOf "$work"/deb/control.tar.* ./control | sed -n 's/^Version: *//p')
-out=$work/icarus-${name#xestrata-}-$version-linux-x86_64
+out=$work/icarus-${name#icarus-}-$version-linux-x86_64
 engine=$(find "$work/deb/usr/lib" -type d -path '*/xestrata/engine')
 mkdir -p "$out/licenses"
 cp -R "$work/deb/usr/share/xestrata" "$out/app"

@@ -1,17 +1,22 @@
 #!/bin/sh
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# container/install.sh - the inside of the Containerfile: installs XeStrata's rpm (container/rpm/*.rpm when there is
-# one, else the release's, checked against its SHA256SUMS), then every GPU maker's packages its BUILD.json records
+# container/install.sh - the inside of the Containerfile: installs Icarus's rpm (container/rpm/*.rpm when there is
+# one, else the release's of XESTRATA_RELEASES, checked against its SHA256SUMS), then every GPU maker's packages its BUILD.json records
 # ("runtime"), so that the image runs Intel's, AMD's and NVIDIA's GPUs; NVIDIA's driver libraries come from the host
 # (CDI), and those of NVIDIA's libraries Fedora's own repositories do not have (cuBLAS, cuDNN, the CUDA runtime) from
 # pip, into the image (on the linker's path).  XESTRATA_NONFREE=0 leaves out oneMKL (and its repository) and those.
 # AMD's ROCm is AMD's own release XESTRATA_ROCM (below), free software, in either case.
 set -eu
-repo=https://github.com/MistVVK/XeStrata
+repo=${XESTRATA_RELEASES:-}
 local=$(find /ctx/rpm -maxdepth 1 -name '*.rpm' 2>/dev/null | head -n 1)
 if [ -n "$local" ]; then
   rpm=$local
+elif [ -z "$repo" ]; then
+  # Icarus has no Releases yet: XeStrata's would install XeStrata, not Icarus
+  echo "no rpm in container/rpm/: build Icarus's Fedora 45 rpm (docs/BUILD.md, the deb and rpm packages) and put it" \
+       "there, or name a repository with Icarus's Releases in XESTRATA_RELEASES" >&2
+  exit 1
 else
   tag=$XESTRATA_VERSION
   if [ "$tag" = latest ]; then
@@ -20,9 +25,9 @@ else
   fi
   cd /tmp
   curl -fsSL -o SHA256SUMS "$repo/releases/download/$tag/SHA256SUMS"
-  name=$(sed -n "s/^[0-9a-f]\{64\} [ *]\(xestrata-$XESTRATA_VARIANT-[^ ]*\.x86_64\.rpm\)$/\1/p" SHA256SUMS | head -n 1)
+  name=$(sed -n "s/^[0-9a-f]\{64\} [ *]\(icarus-$XESTRATA_VARIANT-[^ ]*\.x86_64\.rpm\)$/\1/p" SHA256SUMS | head -n 1)
   if [ -z "$name" ]; then
-    echo "release $tag has no rpm of xestrata-$XESTRATA_VARIANT (XESTRATA_VARIANT)" >&2
+    echo "release $tag has no rpm of icarus-$XESTRATA_VARIANT (XESTRATA_VARIANT)" >&2
     exit 1
   fi
   curl -fsSL -o "$name" "$repo/releases/download/$tag/$name"
