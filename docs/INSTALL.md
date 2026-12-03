@@ -5,43 +5,41 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 -->
 # Installing Icarus: the details
 
-The short way is in the [README](../README.md#install). This page has the rest: requirements in full, AMD GPU support,
-packages, Podman and Windows.
+The short way is in the [README](../README.md#install), and compiling it yourself is in [COMPILE](COMPILE.md). This page
+has the rest: the full requirements, which AMD GPUs work, the packages, Podman and Windows.
 
 > [!IMPORTANT]
-> Icarus has published no release yet. The releases at MistVVK/XeStrata are XeStrata's: they have no helper PC and none
-> of Icarus's changes. Build Icarus's packages from this repository until it has releases of its own.
+> Icarus has no release yet. The releases at MistVVK/XeStrata are XeStrata's: they have no helper PC and none of
+> Icarus's changes. Until Icarus has its own, [compile it](COMPILE.md) or build its packages from this repository.
 
 ## What you need
 
 | | |
 | --- | --- |
-| GPU | Intel Arc (A series, B series), AMD Radeon (RDNA2 or later, [AMD GPUs](#amd-gpus)), or an NVIDIA GPU (Pascal or later; Pascal has no tensor cores and runs the slower paths). 12 GB of VRAM or more is recommended (less works, but slower). |
-| CPU | x86-64 with AVX2. With AVX-512 (F, BW, VL, VNNI, VBMI) the CPU's part runs on AVX-512. |
-| RAM | Usually 32-62 GB; see [the models in full](MODELS.md). The small Sync-XS needs 24 GiB; the largest sizes 100 GB or more. |
-| Disk | About 60-110 GB for the model (up to 190 GB for the largest sizes), and about 5 GB for the MTP layer. An SSD (NVMe) is strongly recommended. |
-| OS | Linux (the packages are for Ubuntu 26.04 and Fedora 44 and 45; on other distributions, [Podman](#podman) or [from the source](BUILD.md#installing-from-the-source)), Windows 10 and 11 (x64, [Windows](#windows)). WSL 2 may work. |
-| BIOS | For a discrete GPU: Above 4G Decoding and Re-Size BAR on, CSM off. |
+| GPU | Intel Arc (A or B series), AMD Radeon RDNA2 or later ([which ones](#amd-gpus)), or NVIDIA Pascal or later. 12 GB of VRAM or more is best; less works, more slowly. |
+| CPU | x86-64 with AVX2. With AVX-512 (F, BW, VL, VNNI, VBMI) the processor's part uses it. |
+| RAM | Usually 32 to 62 GB, by model ([MODELS](MODELS.md)). Sync-XS needs 24 GB; the largest sizes 100 GB or more. |
+| Disk | 60 to 110 GB for a model (up to 190 GB for the largest), about 5 GB more for the draft layer. Use an NVMe SSD. |
+| System | Linux: packages for Ubuntu 26.04 and Fedora 44 and 45; [Podman](#podman) or [the source](COMPILE.md) elsewhere. Windows 10 and 11 ([Windows](#windows)). WSL 2 may work. |
+| BIOS | For a graphics card: Above 4G Decoding and Re-Size BAR on, CSM off. |
 
-- **Matrix engines:** Intel's XMX, AMD's WMMA (RDNA3 or later) and NVIDIA's tensor cores are used; a GPU without
-  them computes with integer dot-product instructions such as DP4a. Which one is chosen comes from what the GPU
-  reports, and it runs without them too.
-- **GPUs checked:** development and checks are done on an Arc Pro B70 (Xe2, 32 GB). On NVIDIA, an RTX 4070 and an
-  RTX 3070 are checked; on AMD, an RX 9060 XT (RDNA4). On an Arc A380 only the arithmetic is checked. Windows is
-  checked on an RTX 3050 Laptop (4 GB). Smaller cards are checked by limiting the memory and XMX the B70 may use.
-- **The GPU's name:** `icarus --check` and Monitor show the card's product name from udev's PCI database (or the
-  PCI ID's name when it is not there); the die name alone is not shown.
-- **The processor's own graphics:** checked up to starting and prefill. Its memory is shared with the RAM,
-  and most have no XMX, so it is slow.
+**Good to know:**
 
+- **Matrix engines:** Icarus uses Intel's XMX, AMD's WMMA (RDNA3 and later) and NVIDIA's tensor cores. A GPU without them
+  still works, with slower instructions. Icarus picks by what the GPU reports.
+- **GPUs checked:**
+  - Intel: Arc Pro B70 (development), Arc A380 (the arithmetic only).
+  - NVIDIA: RTX 4070, RTX 3070, RTX 3050 Laptop (Windows).
+  - AMD: RX 9060 XT, and with a helper PC the RX 9070 XT.
+  - Smaller cards are simulated by limiting the B70's memory and turning off its XMX.
+- **The processor's own graphics** work up to starting and reading a prompt. They share the RAM and most have no XMX, so
+  they are slow.
+- **The GPU's name** in `icarus --check` and the Monitor is the product name from the PCI database.
 
 ## AMD GPUs
 
-On AMD GPUs, prefill's dense matrix products run in the distribution's ROCm rocBLAS and hipBLASLt.
-So Icarus runs only on the GPUs the distribution's rocBLAS has code for.
-When AMD's own ROCm is installed (the amdrocm packages, `/opt/rocm/core-<version>`) and holds the three libraries the
-engine links and the code of the GPUs in use, setup uses that one instead and does not ask for the distribution's (the
-engine's library path is pointed at it).
+On AMD GPUs, part of the work runs in ROCm's rocBLAS and hipBLASLt libraries. So Icarus runs only on the GPUs your
+distribution's rocBLAS supports:
 
 | GPU | gfx | Ubuntu 26.04 | Fedora 44 / 45 and Windows |
 | --- | --- | :-: | :-: |
@@ -57,135 +55,170 @@ engine's library path is pointed at it).
 | RX 9060 | gfx1200 | yes | yes |
 | RX 9070 | gfx1201 | yes | yes |
 
-- **On an RX 6700 or an RX 7600, use Fedora 44 or 45.** Ubuntu 26.04's rocBLAS has no code for these GPUs.
-- The RX 6600 (gfx1032) and the RX 6500 / 6400 (gfx1034) do not run: neither distribution's rocBLAS has code for them.
-- gfx1152 and gfx1153 (some Ryzen AI integrated graphics) do not run: Fedora's rocBLAS (44 and 45) has code for them, but the
-  intel/llvm Icarus builds with has no target for them.
+- **RX 6700 or RX 7600: use Fedora 44 or 45.** Ubuntu 26.04's rocBLAS has no code for them.
+- **Not supported:** the RX 6600 (gfx1032) and RX 6500 / 6400 (gfx1034), in neither distribution. Also gfx1152 and
+  gfx1153 (some Ryzen AI graphics): Fedora's rocBLAS has them, but the compiler Icarus uses does not.
+- **AMD's own ROCm:** if it is installed (`/opt/rocm/core-<version>`) and has what your GPU needs, setup uses it instead of
+  the distribution's.
 - `icarus --check` shows your GPU's gfx after its name.
-- The table is that of Ubuntu 26.04's ROCm 7.1 and Fedora 44's 7.1 / 45's 7.2 rocBLAS. Only the RX 9060 XT (gfx1200) has been checked.
-
+- The table follows Ubuntu 26.04's ROCm 7.1 and Fedora 44's 7.1 and 45's 7.2. Of these, the RX 9060 XT and RX 9070 XT have
+  been run.
 
 ## The deb and rpm packages
 
-Build them in a container from this repository ([BUILD](BUILD.md#the-deb-and-rpm-packages)), then install the one for
-your GPU with `sudo apt install ./<file>.deb` or `sudo dnf install ./<file>.rpm`. The files still carry XeStrata's name.
+There are no ready-made packages yet. Build them in a container from this repository
+([BUILD](BUILD.md#the-deb-and-rpm-packages)), then install the one for your GPU:
 
-| GPU | Ubuntu 26.04 | Fedora 44 / 45 |
+```bash
+sudo apt install ./<file>.deb    # Ubuntu
+sudo dnf install ./<file>.rpm    # Fedora
+```
+
+| Your GPU | Ubuntu 26.04 | Fedora 44 / 45 |
 | --- | --- | --- |
 | Intel, AMD (RDNA2 or later), NVIDIA (Turing or later) | `cuda13.1` | `cuda13.4` (44), `cuda13.5` (45) |
-| The same and NVIDIA Pascal or Volta (P100, P40, GTX 10 series, V100) | `cuda12.4` | none ([from the source](BUILD.md#installing-from-the-source)) |
-| Intel and AMD with free software only | `free` | `free` |
+| The same, plus NVIDIA Pascal or Volta (GTX 10 series, P100, P40, V100) | `cuda12.4` | none: [compile it](COMPILE.md) |
+| Intel and AMD, free software only | `free` | `free` |
 
-One package is installed at a time. Run `icarus --setup` afterwards: if a GPU library or the render group is missing, it
-prints the command that installs it and stops.
+Install one package at a time. Then run `icarus --setup`: if a GPU library or the render group is missing, it prints the
+command that fixes it.
 
 ## What setup asks
 
-`icarus --setup` checks the GPU, the RAM and the CPU, then asks. Pressing Enter takes the recommended choice.
+`icarus --setup` checks the GPU, RAM and CPU, then asks a few questions. Enter takes the recommended answer.
 
-- **The model and its size:** see [Choosing a model](../README.md#choosing-a-model).
-- **The context:** how much text it can keep in mind at once. It suggests one for your GPU.
-- **Images:** whether it should also read pictures.
-- **Image models:** which models that make images to install: three models by default (about 60 GB to download together), none for none ([Image generation](IMAGE.md)).
-- **Translation model:** auto by default (PLaMo 3 Translate's 2B or 0.8B, by the RAM), no for none ([Translation](TRANSLATE.md)).
-- **Experimental speed projection:** an experimental feature that changes how the model answers, off by default.
-  Read [what it does](DETAILS.md#experimental-speed-projection-experimental-off-by-default) before you turn it on.
+| Question | What it means |
+| --- | --- |
+| The model and its size | which model to run ([Choosing a model](../README.md#choosing-a-model)) |
+| The context | how much text the model keeps in mind at once; it suggests one for your GPU |
+| Images | whether the model should also read pictures |
+| Image models | which picture-making models to install: three by default (about 60 GB), or none ([IMAGE](IMAGE.md)) |
+| Translation model | auto by default, by your RAM, or none ([TRANSLATE](TRANSLATE.md)) |
+| Experimental speed projection | changes how the model answers; off by default ([read first](DETAILS.md#experimental-speed-projection-experimental-off-by-default)) |
+| The answers' language | Any, or one language whose answers keep other languages' characters out |
 
-When the driver is old, or something that makes it faster can be installed (oneMKL, cuBLAS, cuDNN), setup says so and shows the command.
-Then it downloads the model and starts it, and your browser opens `http://127.0.0.1:8095`.
+If the driver is old, or a speed-up can be installed (oneMKL, cuBLAS, cuDNN), setup says so and shows the command. Then it
+downloads the model, starts it and opens <http://127.0.0.1:8095>.
 
-- **Time:** the first time, the download (60-110 GB) takes a while. If you stop it, the next run continues where it
-  stopped. The driver compiles the GPU code the first time it is used, so it ends by running the model once to get
-  that done.
-- **The PC is slow while the model starts:** it reads 23-50 GB into RAM. The first start takes longest, and the PC
-  can respond slowly for 1-3 minutes. Don't close the window; wait.
-- **Where things go:** the model files in `~/.local/share/xestrata` (`--data-dir` chooses another place), the settings
-  in `~/.config/xestrata`, the logs in `~/.local/state/xestrata`.
+**The first time:**
 
-**Next time**, run `icarus`: it starts right away. Close its window to stop the model.
+- The download (60 to 110 GB) takes a while. If you stop it, the next run continues.
+- The driver compiles the GPU code on first use, so setup ends by running the model once.
+- Starting reads 23 to 50 GB into RAM. The PC can be slow for 1 to 3 minutes. Don't close the window; wait.
 
-**Running it while you are logged in:** `systemctl --user enable --now icarus` keeps the model set up last running
-(no browser opens). Set it up with `icarus` once first.
-Starting that model again (`icarus`, the window's Start) starts no second server: it connects to the one running.
+**Where things go:**
 
-**The window (optional):** the window that installs, starts and sets up the models is a package of its own,
-`icarus-gui` (Ubuntu 26.04 and Fedora 44 and 45; it goes with every variant).
-`sudo apt install ./icarus-gui_*.deb` or `sudo dnf install ./icarus-gui-*.rpm` installs it, with the distribution's
-.NET 10 runtime.
-`icarus gui` or Icarus in the menu opens it.
-Without it everything is there through `icarus` in a terminal and the browser; only the window needs .NET.
-A distribution without an official .NET 10 package (Debian, for example) has no window: `icarus gui` says so and
-stops.
+| What | Where |
+| --- | --- |
+| Model files | `~/.local/share/xestrata` (choose another place with `--data-dir`) |
+| Settings | `~/.config/xestrata` |
+| Logs | `~/.local/state/xestrata` |
 
-**Updating:** build and install the new package as before. The model's settings are updated at the next start. The
-update check is off by default, because it asks for XeStrata's releases.
+## Everyday use
 
-**Fitting it to your PC:** the engine and setup fit the settings to this PC from what they measure, so usually
-nothing is needed. `icarus --calibrate` measures some of the engine's settings on this PC again and keeps the
-fastest (about 15-30 minutes, longer on a slow card; it asks first whether to measure anyway).
+| To | Run |
+| --- | --- |
+| Start the model | `icarus` (close its window to stop it) |
+| Keep it running while you're logged in | `systemctl --user enable --now icarus` (set it up with `icarus` once first) |
+| Chat in the terminal | `icarus chat` |
+| Watch the load of this PC and its helpers | `icarus monitor` |
+| Change the model or settings | `icarus --setup` |
+| Tune the engine to this PC (15 to 30 minutes) | `icarus --calibrate` |
+| Measure the speed (about 40 minutes; stop Icarus first) | `icarus --bench` ([BENCH](BENCH.md)) |
 
-**Measuring its speed:** `icarus --bench` measures the speed on this PC and where the time goes, and writes a record to the data folder's `records/` (about 40 minutes; stop a running Icarus first).
-The record is not sent anywhere. What it measures and what the record holds: [docs/BENCH.md](BENCH.md).
+Starting a model that is already running starts no second server: it connects to the running one. `--bench` writes its
+record to the data folder's `records/` and sends nothing anywhere.
 
-**Changing the package:** on Ubuntu, `sudo apt install` the other one and it replaces the first.
-On Fedora, name the installed one and the new one, for example `sudo dnf swap icarus-contrib-cuda13.4 ./icarus-free-*.rpm`.
+**The window (optional):** the `icarus-gui` package installs, starts and sets up the models in a window. Install it with
+`sudo apt install ./icarus-gui_*.deb` or `sudo dnf install ./icarus-gui-*.rpm` (it brings the distribution's .NET 10),
+then run `icarus gui` or open Icarus from the menu. Everything also works without it, from a terminal and the browser.
+A distribution without .NET 10 (Debian, for example) has no window.
 
-**Removing it:** delete the model files, settings and logs with `icarus --remove-data` (it shows their sizes and asks),
-then remove the packages.
+**Updating:** build and install the new package. The model's settings are updated at the next start. The update check
+(it asks Icarus's GitHub for a newer release) is off unless `XESTRATA_UPDATE_CHECK=1` is set.
+
+**Changing the package:** on Ubuntu, `sudo apt install` the other one and it replaces the first. On Fedora, swap them:
+`sudo dnf swap icarus-contrib-cuda13.4 ./icarus-free-*.rpm`.
+
+**Removing it:** first delete the model files, settings and logs (it shows their sizes and asks), then the package.
+Without the first step, they stay in your home folder.
 
 ```bash
 icarus --remove-data
-sudo apt purge icarus-contrib-cuda13.1     # Ubuntu (the package you installed)
-sudo dnf remove icarus-contrib-cuda13.4    # Fedora (the same)
+sudo apt purge icarus-contrib-cuda13.1     # Ubuntu: the package you installed
+sudo dnf remove icarus-contrib-cuda13.4    # Fedora: the same
 ```
-
-Removed without `icarus --remove-data`, the packages leave the model files and settings in your home folder.
-
-Installing from the source with `./setup.sh` is in [docs/BUILD.md](BUILD.md#installing-from-the-source).
-
 
 ## Podman
 
-Only Podman and podman-compose go on the host. Icarus goes into a rootless Fedora 45 container.
+Only Podman and podman-compose go on the host. Icarus runs in a rootless Fedora 45 container.
 
 > [!IMPORTANT]
-> Icarus has no ready-made rpm yet. Build its Fedora 45 rpm first ([BUILD](BUILD.md#the-deb-and-rpm-packages)) and put it
-> in `container/rpm/`; without one, the image's build stops and says so.
+> There is no ready-made rpm yet. Build Icarus's Fedora 45 rpm first ([BUILD](BUILD.md#the-deb-and-rpm-packages)) and put
+> it in `container/rpm/`. Without it, the image's build stops and says so.
 
 ```bash
 cd container                                 # in Icarus's folder, with the rpm in container/rpm/
 mkdir -p ~/.config/xestrata ~/.local/state/xestrata ~/.local/share/xestrata
 export PODMAN_COMPOSE_PROVIDER=podman-compose
-podman compose build                         # the image, with the rpm and the GPU libraries
-podman compose run --rm icarus --setup     # answer the questions; it downloads the model
+podman compose build                         # builds the image
+podman compose run --rm icarus --setup       # answer the questions; it downloads the model
 podman compose up -d                         # http://127.0.0.1:8095 (podman compose down stops it)
 ```
 
-- **podman-compose**: `PODMAN_COMPOSE_PROVIDER` makes `podman compose` run podman-compose. Where Docker's compose plugin
-  is installed too, it is taken otherwise, and stops unless Podman's API socket runs.
-- **GPU**: Intel's as it is. For AMD add `-f compose.yaml -f compose.amd.yaml` after `podman compose`, for NVIDIA
-  `-f compose.yaml -f compose.nvidia.yaml` (or `export COMPOSE_FILE=compose.yaml:compose.nvidia.yaml`). With NVIDIA's, an Intel GPU can be used as well.
-  NVIDIA needs the NVIDIA Container Toolkit's CDI specification on the host ([docs/BUILD.md](BUILD.md#podman)).
-  The container has cuda13.4, so Pascal and Volta (P100, P40, the GTX 10 series, V100) are not used.
-- **What the host needs**: the GPU's driver, and your user in the render group (`sudo usermod -aG render $USER`).
-- **Where things go**: the settings, logs and model files are the host's own (the same places as the packages below), so the packages and the container can take each other's place and keep them.
-- **Other commands**: what follows `icarus`, as in `podman compose run --rm icarus --bench` or `chat`.
-- **Updating**: put the new rpm into `container/rpm/`; `podman compose build --pull --no-cache` builds the image again, and `podman compose up -d` restarts it.
-
+- **The GPU:** Intel works as it is. For AMD, add `-f compose.yaml -f compose.amd.yaml` after `podman compose`; for NVIDIA,
+  `-f compose.yaml -f compose.nvidia.yaml`. NVIDIA also needs the NVIDIA Container Toolkit's CDI file on the host
+  ([BUILD](BUILD.md#podman)). The container has CUDA 13.4, so Pascal and Volta cards are not used.
+- **The host needs** the GPU's driver, and your user in the render group: `sudo usermod -aG render $USER`.
+- **Your files** (settings, logs, models) stay on the host, in the same places as with the packages. So the packages and
+  the container can replace each other.
+- **Other commands:** put what you'd type after `icarus` at the end, as in `podman compose run --rm icarus --bench`.
+- **Updating:** put the new rpm into `container/rpm/`, then `podman compose build --pull --no-cache` and
+  `podman compose up -d`.
+- **Why the variable:** `PODMAN_COMPOSE_PROVIDER` makes `podman compose` use podman-compose. If Docker's compose plugin is
+  installed, it would be used instead and would need Podman's API socket.
 
 ## Windows
 
 > [!NOTE]
-> The Windows build is not checked under Icarus's name yet, and a helper PC does not work with Windows on either side.
-> There is no download: build the 7z with [BUILD](BUILD.md#the-windows-7z).
+> Windows is not checked under Icarus's name yet, and a helper PC does not work with Windows on either side. There is
+> no download: build the 7z yourself ([BUILD](BUILD.md#the-windows-7z)).
 
-1. Unpack the `XeStrata-<version>-windows-x64.7z` you built into a folder of your choice.
-1. Start `icarus.exe`. It takes you through the install (the GPU and the model, the download) and the start on screen. Setup's questions and options, tuning, measuring the speed and removing the data are on screen too. Installing from your own GGUF files (`--gguf`) is "Install from files on this PC". The window is in Windows' display language (English, German, French, Spanish, Japanese, Korean, Portuguese, Russian or Chinese; English for the others), or the one `icarus.exe --lang ja` names; setup's steps and the models' descriptions are in English. On the console, `icarus-cli.exe` (used as `icarus` on Linux, `icarus-cli chat`, `icarus-cli images` and `icarus-cli gui` included).
+1. Unpack the 7z you built into a folder of your choice.
+2. Start `icarus.exe`. It takes you through choosing the GPU and the model, the download and the start.
 
-- **What it needs:** the [.NET 10 runtime](https://dotnet.microsoft.com/download/dotnet/10.0), the [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) and the GPU's driver.
-  Without the Visual C++ Redistributable, `icarus.exe` says so and stops.
-- **GPUs:** Intel, NVIDIA (from Pascal on, the code of the cuda12.4 package) and AMD (RDNA2 and later, the gfx of the "Fedora 44 / 45 and Windows" column [above](#amd-gpus)). AMD needs Adrenalin 26.5.1 or a later driver (`amdhip64_7.dll`).
-- **Math libraries:** Intel's oneMKL, NVIDIA's cuBLAS and cuDNN, and AMD's rocBLAS and hipBLASLt are not in the 7z.
-  Where they are missing, setup asks whether to install them and, on a y, installs them into the 7z's Python with `pip install`. With `--check`, and where the 7z's folder cannot be written, it only shows the command. Without them Icarus's own kernels do the work.
-- **Where things go:** the only things written into the 7z's folder are the math libraries above (in the 7z's `python\`). The settings go to `%APPDATA%\xestrata`, the logs and the rest to `%LOCALAPPDATA%\xestrata`, the models to the data folder (by default `%LOCALAPPDATA%\xestrata\data`). When the window stops on an unexpected error, it leaves why in `%LOCALAPPDATA%\xestrata\state\launcher.log`. When the window closes and leaves nothing there, start it from a Command Prompt with `icarus.exe --software-render`: it is then drawn without the GPU.
-- **Updates:** unpack the new 7z into a folder of its own and start its `icarus.exe`. The settings and the models carry over. The math libraries are not in the new 7z's Python, so setup asks again whether to install them.
+Everything setup can do is in the window, including tuning, speed tests, removing the data and installing your own GGUF
+files ("Install from files on this PC"). In a console, `icarus-cli.exe` works like `icarus` on Linux (`icarus-cli chat`,
+`icarus-cli monitor`, `icarus-cli images`, `icarus-cli gui`).
+
+**What it needs:** the [.NET 10 runtime](https://dotnet.microsoft.com/download/dotnet/10.0), the
+[Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) and the GPU's driver.
+
+**GPUs:**
+
+- Intel.
+- NVIDIA, Pascal and later.
+- AMD RDNA2 and later, as in the "Fedora 44 / 45 and Windows" column [above](#amd-gpus), with Adrenalin 26.5.1 or later.
+
+**Math libraries:** Intel's oneMKL, NVIDIA's cuBLAS and cuDNN, and AMD's rocBLAS and hipBLASLt are not in the 7z. Where
+they're missing, setup offers to install them with `pip` into the 7z's Python. Without them, Icarus's own kernels do the
+work.
+
+**Where things go:**
+
+| What | Where |
+| --- | --- |
+| Settings | `%APPDATA%\xestrata` |
+| Logs and the rest | `%LOCALAPPDATA%\xestrata` |
+| Models | `%LOCALAPPDATA%\xestrata\data` (the data folder) |
+| Math libraries | the 7z's `python\` folder |
+
+**The language:** the window follows Windows' display language (English, German, French, Spanish, Japanese, Korean,
+Portuguese, Russian or Chinese). `icarus.exe --lang ja` picks one. Setup's steps and the model descriptions are in
+English.
+
+**If the window fails:** it writes why to `%LOCALAPPDATA%\xestrata\state\launcher.log`. If it closes without a word,
+start it from a Command Prompt with `icarus.exe --software-render`, which draws it without the GPU.
+
+**Updating:** unpack the new 7z into a folder of its own and start its `icarus.exe`. Settings and models carry over. The
+math libraries are not in the new folder, so setup offers them again.

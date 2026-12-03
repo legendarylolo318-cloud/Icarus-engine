@@ -5,13 +5,25 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 -->
 # The models in full
 
-This document fills in [Choosing a model in the README](../README.md#choosing-a-model).
-`icarus --setup` asks which of these fits your PC. **Not sure? Press Enter.**
+Every model and size Icarus runs. `icarus --setup` asks which one you want and recommends one that fits your PC.
+**Not sure? Press Enter.**
+
+## A quick pick
+
+| Your PC | A good start |
+| --- | --- |
+| 32 GB of RAM or more | Qwen3.8-Flash-Next, the size setup recommends |
+| 24 GB of RAM | Sync-XS |
+| A 12 to 24 GB graphics card, less RAM | Inkling-2-Mini or SenseNova-Loop-9B |
+| A small GPU, or none | Qwen3.5 2B |
+| Two PCs with a helper | setup counts both PCs' memory and recommends a larger model |
+
+The rest of this page has every version and size.
 
 ## The first install and how setup asks
 
-The first install takes the first family this PC runs, in this order (`FIRST_CHOICE` in `setup.py`).
-A family whose Hugging Face repository answers 401 is passed over.
+On the first install, setup offers the first family in this list that your PC runs (one whose download is closed to you
+is skipped):
 
 1. SC117 Swift (Qwen3.8-Flash-Next's Swift 1.5; IQ3_S where it fits, else IQ3_XXS)
 1. Signal-2-Flash-Next (Gyro)
@@ -20,9 +32,9 @@ A family whose Hugging Face repository answers 401 is passed over.
 1. SenseNova-Loop-9B (QSA)
 1. Qwen3.5 2B (also runs on the CPU alone on a PC without a GPU)
 
-setup asks for the model, its version, its quantization (who made the files) and the size, in that order.
-The size is chosen by quality: the GSQ-RCO versions at **IQ3_S** where it fits, else **IQ3_XXS**, else the best
-quality that fits; UD-IQ4_XS on a Ryzen AI Max with 80 GB or more.
+Setup asks four things, in this order: the model, its version, whose quantization (who made the files), and the size.
+It recommends the best quality that fits: **IQ3_S** where it fits, else **IQ3_XXS**, else the next that fits. On a Ryzen
+AI Max with 80 GB or more, it recommends UD-IQ4_XS.
 See [how setup asks and recommends](DETAILS.md#how-setup-asks-and-recommends) and
 [the low-RAM mode](DETAILS.md#less-ram-than-the-model-the-low-ram-mode).
 
@@ -31,7 +43,8 @@ To add a model later, run `icarus --setup` again. GGUF files you already have ca
 
 ## Qwen3.8-Flash-Next's versions and sizes
 
-How far the same model is compressed. Sizes and RAM are in GB; Sync's are in GiB.
+The same model, compressed by different amounts. Smaller sizes need less RAM and run faster, larger ones answer better.
+Sizes and RAM are in GB (Sync's in GiB).
 
 | Version | Size | Download | RAM (about) | Speed and quality |
 | --- | --- | ---: | ---: | --- |
@@ -96,24 +109,16 @@ It is **text only**: it does not read pictures. It is fourth in the first-instal
 | **SQ-10** | `Inkling-2-Mini-SQ-10.strata` | 14.3 GiB or more | 2- and 3-bit experts, the smallest |
 | **UD-Q4_K_XL** | `Inkling-2-Mini-UD-Q4_K_XL.gguf` | 21.0 GiB or more | Unsloth's GGUF, picked by hand; setup does not recommend it |
 
-The card figures are the sizes that hold every expert in VRAM at 32K, measured on a B70. At least 8 GB of RAM
-is needed. A smaller card still runs, but reads some experts from host memory, which slows decode (on a 12 GiB
-card, SQ-10 19.5 and SQ-15 14.2 tok/s in the B70 measurement).
-
-The **QSA** version (`inkling-qsa`) adds a block-sparse indexer that speeds up long chats; it is the version in
-the first-install order. On a B70 it found 9 of 9 needles at 4K, 16K and 30K and made 30K prefill 21% faster
-than without QSA. It can miss fine detail far back, so the version without QSA can also be chosen when many
-exact facts have to be answered at once.
-
-**The speed measurement** (B70, greedy, the same 1,062-token input, drafting off, runs reversed): the adopted
-implementation reaches 170.56 tok/s prefill and 27.72 tok/s decode, against the old Icarus implementation's
-4.35 and 1.72 tok/s, or about 39 and 16 times as fast. The GGUF has been run as well: at five tokens into a
-prose, the next token's argmax matches SQ-15's, with KL 0.0081 (the quantization floor, the same as the
-difference between SQ-20 and SQ-15); in 512 generated tokens only one token, the 17th, differs from SQ-15.
-The raw numbers are in the data folder's `records/2026-11-23-upstream-0219/model-verify/REPORT.md`.
-
-**Drafting (DSpark)** is off by default: on a B70 it is slower and changes the greedy tokens. It is used only
-when the configuration names `"drafting": "dspark"`.
+- **The card column** is the VRAM that holds every expert at a 32K context (measured on an Arc Pro B70). A smaller card
+  still runs, but more slowly: on a 12 GiB card, SQ-10 ran at 19.5 and SQ-15 at 14.2 tokens/s.
+- **RAM:** at least 8 GB.
+- **QSA** (`inkling-qsa`, the version setup offers first) makes long chats faster: 21% faster on a 30K prompt, and it
+  still found all 9 test facts hidden at 4K, 16K and 30K. It can miss fine detail far back, so pick the version without
+  QSA when many exact facts must be recalled at once.
+- **Speed** on a B70: 171 tokens/s reading the prompt and 28 tokens/s answering. The Unsloth GGUF gives the same answers
+  as SQ-15, within the quantization's own error.
+- **Drafting (DSpark)** is off: on a B70 it is slower and changes the answers. A config can turn it on with
+  `"drafting": "dspark"`.
 
 ## SenseNova-Loop-9B (QSA)
 
@@ -145,11 +150,9 @@ Edge0's latent-MoE distillations come in 145B and 120B, with Q3_K or NVFP4 exper
 They take about 86-105 GB on disk. Edge0 is **not** in the first install or in setup's default choices; to install
 it, name the family: `icarus --setup --family edge0`.
 
-Its prefill and decode have been measured on a B70, an RTX 4070 and an RX 9060 XT. The figures for the models
-that stay in VRAM and for small cards (with the VRAM limit set) are in
-[the table in docs/XE.md](XE.md#integration-through-strata-0220). On a small card the D/U formats differ from
-those of the resident model, so the answers differ too. The measurements from 2026-11-13 to 11-17 are kept in
-the data folder's `records/2026-11-13-upstream-02131/` (`EDGE`, `EDGEM`, `EDGES`, `EDGEFIX`).
+It has been measured on an Arc Pro B70, an RTX 4070 and an RX 9060 XT; the numbers are in
+[XE.md](XE.md#integration-through-strata-0220). On a small card it uses other number formats than on a large one, so the
+answers differ slightly.
 
 ## Image and translation models
 

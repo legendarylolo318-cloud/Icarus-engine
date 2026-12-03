@@ -19,9 +19,10 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
   <a href="https://github.com/Niko1221/Strata"><img src="https://img.shields.io/badge/Original_engine-Strata-CD7F32?style=for-the-badge" alt="Original engine: Strata"></a>
 </p>
 
-**The local AI engine that runs models too big for one PC by adding a second one.** A spare laptop on a network cable holds
-and computes part of the model, and your main PC does the rest. Chat in the browser or the terminal, or point your coding
-agent at it. Mold your own set of wings.
+**Run AI models that are too big for one PC, by adding a second one.**
+
+A spare laptop on a network cable holds part of the model and does part of the work. Your main PC does the rest. You chat
+in the browser or the terminal, or connect your coding agent. Mold your own set of wings.
 
 Icarus is a modified [XeStrata](https://github.com/MistVVK/XeStrata), which is a port of
 [Strata](https://github.com/Niko1221/Strata). Most of the engine is their work ([credits](#credits)).
@@ -47,10 +48,16 @@ Two PCs, tokens per second while answering, eight 400-token replies (2026-12-02,
 | Qwen3.8-Flash-Next UD-IQ4_XS (125B, 4-bit, 94 GB download) | 43 |
 | Ornith-1.5-122B UD-IQ3_XXS (3-bit, 50 GB) | 36 |
 
-The first build of the helper, the day before, shows what the second PC is worth: Qwen 7.4 alone and 16.8 with it, Ornith
-2.7 alone and 21.7 with it. A cold 17,000-token prompt takes about a minute.
+What the second PC adds (the first version of the helper, a day earlier):
 
-Measured on a desktop (Radeon RX 9070 XT 16 GB, 31 GB RAM, Core Ultra 7 270K Plus) and a laptop (GeForce RTX 4060 8 GB,
+| Model | Main PC alone | With the helper |
+| --- | --- | --- |
+| Qwen3.8-Flash-Next | 7.4 | 16.8 |
+| Ornith-1.5-122B | 2.7 | 21.7 |
+
+A long prompt (17,000 tokens) takes about a minute the first time.
+
+The PCs: a desktop (Radeon RX 9070 XT 16 GB, 31 GB RAM, Core Ultra 7 270K Plus) and a laptop (GeForce RTX 4060 8 GB,
 about 15 GB RAM, i7-13620H), joined by a gigabit cable.
 
 ## What you need
@@ -82,62 +89,71 @@ XeStrata itself was tested on single PCs with Intel, AMD and NVIDIA GPUs.
 
 ## Install
 
-> [!NOTE]
-> No archive is published yet. Until there is one, [compile Icarus yourself](docs/COMPILE.md): a short guide for
-> the main PC and a helper PC.
+You need a current Linux: Ubuntu 26.04, Fedora 44, Arch, or newer.
 
-You need a current Linux (Ubuntu 26.04, Fedora 44, Arch or newer) and no administrator rights for Icarus itself.
+### Today: from the source
 
-**1. Take the archive for your GPU** from [Releases](../../releases): `icarus-free` for AMD and Intel, `icarus-contrib` for
-NVIDIA (it runs AMD and Intel too).
-
-**2. Unpack it and run the installer** in the folder:
+There is no ready-made download yet, so you compile Icarus. Setup does it for you:
 
 ```bash
-./install.sh
+git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
+cd Icarus-engine
+./setup.sh --packages     # prints the command that installs what the build needs: run it
+./setup.sh                # checks your PC, compiles, downloads a model and starts it
 ```
 
-**3. Set a model up:**
+The first run takes a while: 20 to 40 minutes to compile, plus the model's download. Step by step, with a helper PC too:
+[COMPILE](docs/COMPILE.md).
 
-```bash
-icarus
-```
+### Later: from the archive
 
-It checks your PC, gives you the command for any missing GPU driver part, asks a few questions and downloads a model. Enter
-takes the recommended answer. The browser then opens <http://127.0.0.1:8095>. Next time, `icarus` starts the model right
-away.
+Once there is a release, you won't need to compile:
 
-Already have the model as GGUF files? `icarus --setup --gguf FILE --name NAME` uses them. Packages, Podman and Windows:
-[INSTALL](docs/INSTALL.md).
+1. Take the archive for your GPU from [Releases](../../releases): `icarus-free` for AMD and Intel, `icarus-contrib` for
+   NVIDIA.
+2. Unpack it and run `./install.sh` in the folder.
+3. Run `icarus` to set a model up.
+
+### Either way
+
+Setup checks your PC and asks a few questions. Enter takes the recommended answer. If a GPU driver part is missing, it
+prints the command that installs it. When the model is ready, your browser opens <http://127.0.0.1:8095>. Next time,
+`icarus` (or `./setup.sh`) starts the model right away.
+
+- Already have the model as GGUF files? `icarus --setup --gguf FILE --name NAME` uses them.
+- Packages, Podman and Windows: [INSTALL](docs/INSTALL.md).
 
 ## Add a second PC
 
-**On the helper**, unpack the archive for its GPU and run this (from the source: `./setup.sh --helper on`, see
-[COMPILE](docs/COMPILE.md#a-helper-pc)). It needs no model and shows a one-time code:
+The helper needs no model. It only lends its memory and GPU.
+
+**1. On the helper**, start the helper and show a pairing code:
 
 ```bash
-./install.sh --helper
+./setup.sh --helper on      # from the source: compiles the engine the first time
+./setup.sh --helper pair    # shows a one-time code
 ```
 
-If a firewall is running there, it also says the command that opens it.
+With the archive, `./install.sh --helper` does both. If a firewall is running, it prints the command that opens it.
 
-**On the main PC:**
+**2. On the main PC**, connect and type the code:
 
 ```bash
 icarus --setup --net-helper find
 ```
 
-It looks for the helper on your network, asks for the code, counts both PCs' memory and recommends a model that fits. Later
-setups use the helper by themselves, and leave it out for a model that is faster without it.
+From the source it is `./setup.sh --setup --net-helper find`. `find` looks for the helper on your network. Setup counts both PCs' memory and recommends a model that fits. From then on
+it uses the helper by itself, and leaves it out for a model that runs faster without it.
 
 More: [NET_EXPERTS](docs/NET_EXPERTS.md).
 
-**A second graphics card in the same PC** needs no step: setup finds it and puts it to work beside the first, also when the
-two are of different makers (an NVIDIA card needs the NVIDIA archive).
+**A second graphics card in the same PC** needs nothing: setup finds it and uses it too, even if it's from another maker
+(an NVIDIA card needs the contrib build).
 
 ## Choosing a model
 
-**Not sure? Press Enter at setup's questions.** It picks a model by your RAM, your VRAM and the helper. Among the choices:
+**Not sure? Press Enter at setup's questions.** It picks a model that fits your RAM, your VRAM and the helper. Some of the
+choices:
 
 | Model | Good for |
 | --- | --- |
@@ -152,16 +168,21 @@ Every model and size: [MODELS](docs/MODELS.md).
 
 - **Browser:** <http://127.0.0.1:8095>
 - **Apps and coding agents:** an "OpenAI-compatible" provider at `http://127.0.0.1:8095/v1`, with any key and model name.
-- **From a phone:** `icarus --host 0.0.0.0 --api-key SECRET`, then open the address it prints.
+- **From a phone:** start it with `icarus --host 0.0.0.0 --api-key SECRET`, then open the address it prints.
+- **Watch the load** of both PCs: the Monitor tab in the browser, or `icarus monitor` in a terminal.
 
 Every option: [DETAILS](docs/DETAILS.md#using-it). Something wrong? [TROUBLESHOOTING](docs/TROUBLESHOOTING.md).
 
 ## How it works
 
-The model is a team of thousands of small specialists ("experts"), and each word needs only a few. The GPU keeps the most
-used ones, the RAM the next, and the helper PC those that would otherwise be read from the slow SSD. Each machine computes
-its own experts, so only small results cross the cable. A small draft model guesses the next words and the big one checks
-them, which makes it faster without changing who decides. The long version: [DETAILS](docs/DETAILS.md#how-it-works).
+The model is a team of thousands of small specialists ("experts"). Each word needs only a few of them.
+
+- The GPU keeps the most used experts, the RAM the next ones.
+- The helper PC keeps the ones that would otherwise be read from the slow SSD.
+- Each PC computes its own experts, so only small results cross the cable.
+- A small draft model guesses the next words and the big one checks them. That makes it faster without changing the answer.
+
+The long version: [DETAILS](docs/DETAILS.md#how-it-works).
 
 ## Documentation
 
@@ -190,8 +211,12 @@ Icarus stands on other people's work:
 
 Neither project is responsible for Icarus. Please report Icarus's problems here, not to them.
 
-Icarus adds the helper PC and its encryption, setup's automatic mode for it, an installer without administrator rights, and
-fixes for AMD GPUs that stalled when RAM ran low.
+What Icarus adds:
+
+- the helper PC, with an encrypted link and pairing
+- setup's automatic mode for the helper
+- an installer that needs no administrator rights
+- fixes for AMD GPUs that stalled when RAM ran low
 
 ## License
 

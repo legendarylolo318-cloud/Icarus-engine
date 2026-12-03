@@ -3,69 +3,107 @@ SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 SPDX-License-Identifier: LGPL-3.0-or-later
 -->
 
-# A second machine as a helper (--net-experts)
+# A second PC as a helper
 
-A model whose experts do not fit one machine's VRAM and RAM can keep some of them on another machine on the same wired network. The host runs the model; the helper (the worker) holds the experts the host would otherwise read from its disk, and computes them.
+When a model doesn't fit one PC's VRAM and RAM, a second PC on the same wired network can hold part of it.
 
-**Use a cable.** The host waits for the helper dozens of times a token. Over Wi-Fi the same machines ran Qwen3.8-Flash-Next at about 9 tok/s instead of about 25. A laptop whose cable comes loose can go on over Wi-Fi with the same address: the host measures the link and warns (below).
-
-**The link is encrypted and paired.** It is TLS 1.3, and each machine takes a connection only from a machine it was paired with. Still, keep the port closed where you do not need it: a flood of connections from many addresses can slow the pairing and the connecting of a host.
+- **The main PC** (the host) runs the model.
+- **The helper** holds the experts the main PC would otherwise read from its disk, and computes them.
+- **Use a cable.** The main PC waits for the helper dozens of times per token. Over Wi-Fi the same PCs ran
+  Qwen3.8-Flash-Next at about 9 tokens/s instead of about 25. If a laptop's cable comes loose, it carries on over Wi-Fi,
+  and the main PC warns that the link is slow.
+- **The link is encrypted** (TLS 1.3), and each PC only accepts PCs it was paired with. Still, keep port 5555 closed
+  where you don't need it.
 
 ## Start
 
-### With setup (Linux with systemd)
+`icarus` is the command of the packages and the archive. From the source, use `./setup.sh` instead.
 
-`icarus` is the packages' command; from the source it is `./setup.sh`.
+### 1. Install Icarus on the helper
 
-The easiest way to install it on any current Linux (Ubuntu 26.04, Fedora 44, Arch or newer; glibc 2.43) is the portable archive, which needs no administrator rights: unpack it, and run `./install.sh` in it. On a PC that is to be a helper, `./install.sh --helper` installs it, turns the helper on and shows the pairing code. There is an archive for AMD and Intel GPUs (`icarus-free`) and one for NVIDIA's (`icarus-contrib`). `./install.sh --uninstall` takes it out again. Icarus has published no release yet: until then, make the archive yourself ([BUILD.md](BUILD.md#the-portable-archive)) or set the helper up from the source.
+The helper needs no model, only the engine. Either:
 
-#### A helper from the source
+- **From the source** (works today):
 
-The helper needs no model, only the engine, which setup compiles:
+  ```bash
+  git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
+  cd Icarus-engine
+  ./setup.sh --packages    # prints the command that installs what the build needs: run it
+  ```
 
-```bash
-git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
-cd Icarus-engine
-./setup.sh --helper on
-```
+- **From the portable archive** (once there is a release): unpack `icarus-free` (AMD, Intel) or `icarus-contrib`
+  (NVIDIA) and run `./install.sh --helper`. It does steps 2 and 3 for you. Until a release, you can make the archive
+  yourself ([BUILD](BUILD.md#the-portable-archive)).
 
-Where this PC has no engine yet, `--helper on` first does what a model's setup does before the model: it checks the PC (the GPU, its access, the distribution packages the build needs, with the command that installs any that are missing) and compiles the engine for the GPU (20 to 40 minutes, once). Nothing is downloaded but the Python packages and the compiler's sources. It then turns the helper on as below. After a `git pull`, `./update.sh` compiles what changed and restarts the helper.
-
-On the helper, with Icarus installed (no model is needed):
+### 2. Turn the helper on
 
 ```bash
 icarus --helper on
 ```
 
-This makes a service of your user that starts by itself when you log in, and shows the helper's address. It says the commands for the firewall, and for starting before anyone logs in, but runs neither. `--helper status` shows the state, `--helper off` takes the service out, and `--helper-allow ADDRESS` with `--helper on` lets only those addresses connect. Then show a pairing code:
+- The first time from the source, this checks the PC and compiles the engine (20 to 40 minutes). It downloads no model.
+- It makes a service that starts by itself when you log in, and prints the helper's address.
+- It prints the command that opens the firewall, and the one that starts it before anyone logs in. It runs neither.
+
+| To | Run |
+| --- | --- |
+| See whether it runs | `icarus --helper status` |
+| Accept only some addresses | `icarus --helper on --helper-allow ADDRESS` |
+| Stop it and remove the service | `icarus --helper off` |
+| Update it after a `git pull` | `./update.sh` (rebuilds what changed and restarts it) |
+
+### 3. Show a pairing code
 
 ```bash
 icarus --helper pair
 ```
 
-On the host, when you set the model up or start it:
+The code works for one main PC, for 10 minutes.
+
+### 4. Connect from the main PC
+
+When you set the model up or start it:
 
 ```bash
 icarus --net-helper HELPER_ADDRESS
 ```
 
-Instead of an address, `--net-helper find` looks for the helper on this PC's own network (it tries port 5555 on each address there, and neither PC announces itself); `--pair-helper find` does the same.
+Setup checks the pairing and asks for the code the first time. Instead of an address, `find` looks for the helper on this
+PC's network (it tries port 5555 on each address; neither PC announces itself).
 
-Without `--net-helper`, setup takes the helper you paired before when it answers. It leaves it out when the model fits this PC alone (a model that does not need the network is faster without it), when the model is dense, runs on the CPU or is split over several GPUs, and when the link is too slow to help (a round trip over 5 ms or under 5 MB/s: an estimate). `--net-helper ADDRESS` takes it in spite of the size or the link.
+### What setup decides by itself
 
-The address is remembered for that model. Setup checks the pairing and asks for the code. `--net-helper no` takes the helper out again, and `--pair-helper ADDRESS` only pairs. In the window, "Helper PC ..." has the helper's buttons and the pairing, and the address and the encryption switch are under Advanced.
+Without `--net-helper`, setup uses the helper you paired before, if it answers. It leaves the helper out when:
 
-Setup counts the memory of a paired helper that answers when it says which models fit and picks the RAM mode.
+- the model fits this PC alone (it's faster without the network),
+- the model is dense, runs on the CPU, or is split over several GPUs,
+- the link is too slow to help (a round trip over 5 ms, or under 5 MB/s).
+
+`--net-helper ADDRESS` uses it anyway. Setup also counts a paired helper's memory when it says which models fit.
+
+| To | Run |
+| --- | --- |
+| Use the helper even when setup would not | `--net-helper ADDRESS` |
+| Stop using the helper | `--net-helper no` |
+| Only pair, without setting a model up | `--pair-helper ADDRESS` (or `find`) |
+
+The address is remembered for that model. In the window, "Helper PC ..." has the buttons and the pairing; the address
+and the encryption switch are under Advanced.
 
 ### Which PC should run the model
 
-Both PCs measure how fast their processor reads RAM and their GPU reads VRAM (`icarus-engine --machine-info` shows this PC's). From that and how much each holds, setup estimates two things both ways round: how fast the replies are, and how fast a long prompt is read (the main PC reads it alone, so the one that holds more of the experts in VRAM and RAM reads it faster).
+Setup tells you if the two PCs would work better the other way round. Each PC measures how fast it reads its RAM and
+VRAM (`icarus-engine --machine-info` shows this PC's). From that, setup estimates both ways round how fast replies come,
+and how fast a long prompt is read (the main PC reads long prompts alone).
 
-- Both favour the helper (replies at least 1.2 times as fast, long prompts no slower): setup says the helper looks like the better main PC.
-- They disagree: setup says both. A faster PC with less RAM answers faster and reads long prompts more slowly. It is the better main PC for chat; the one with more RAM is better for coding agents and long documents.
-- Long prompts at least 1.2 times as fast the other way round, replies about the same: setup says so.
+| What it finds | What setup says |
+| --- | --- |
+| The helper is faster at both | the helper looks like the better main PC |
+| One is faster at replies, the other at long prompts | both: the faster PC is better for chat, the one with more RAM for coding agents and long documents |
+| Long prompts at least 1.2 times as fast the other way, replies about the same | that the other PC reads long prompts faster |
 
-These are estimates, and setup changes nothing by itself: the model's files are on this PC. It does not measure the processor's computing. A helper of an older version does not report its speeds, and setup then says nothing.
+These are estimates, and setup changes nothing by itself. It doesn't measure the processors' computing. A helper of an
+older version doesn't report its speeds, and setup then says nothing.
 
 ### By hand
 
@@ -140,9 +178,13 @@ Setup finds the other graphics cards of this PC and puts them to work by itself,
 
 ## Which experts stay in the first GPU
 
-With a saved profile, Qwen3.8-Flash-Next's engine learns from your own use: the counts of the experts your replies used are mixed into the profile, and the next start puts the most used ones into the VRAM. A model with a helper moves nothing while it runs (`--adapt-every 0`), so this takes effect at the next start. In one run of eight questions, Qwen3.8-Flash-Next UD-IQ4_XS went from 43.8 to 46.6 tok/s after ten other questions.
+Qwen3.8-Flash-Next's engine learns from your use, with a saved profile. It counts which experts your replies used, and
+the next start puts the most used ones in VRAM. With a helper nothing moves while the model runs (`--adapt-every 0`), so
+the change shows at the next start. In one test, Qwen3.8-Flash-Next UD-IQ4_XS went from 43.8 to 46.6 tokens/s after ten
+questions.
 
-`XESTRATA_NET_HOT=1` gives the most used of the remaining experts to the GPU of a helper on the network too, `0` turns it off. It is on for this PC's other GPUs and off for another PC, where it was measured no faster (42.8 against 43.8 tok/s over 1 GbE).
+`XESTRATA_NET_HOT=1` also gives the most used of the remaining experts to a network helper's GPU (`0` turns it off). It's
+on for this PC's other GPUs and off for another PC, where it was no faster (42.8 against 43.8 tokens/s over 1 GbE).
 
 ## Encryption and pairing
 
@@ -179,7 +221,7 @@ The host measures the link when it connects, and the round trip every 30 seconds
 - **During a reply**: the host computes the experts it was waiting for, and the reply goes on. From there it runs at the speed the host has alone, which can be several times slower.
 - **A helper that stops answering**: the host waits 50 times the slowest reply it has seen lately, at least 3 seconds and at most 30. The first 100 requests get 10 seconds. `XESTRATA_NET_TIMEOUT_MS` sets a fixed limit.
 - **Coming back**: the host tries again every few seconds in the background, has the helper load and check its experts, and takes it in between replies, never during one.
-- **While nobody asks anything**: the server's engine looks at the link every 2 seconds, so a helper that closed or came back is noticed without a request. A machine that lost its power or its cable takes up to about a minute.
+- **While nobody asks anything**: the engine checks the link every 2 seconds, so a helper that closed or came back is noticed without a request. A PC that lost its power or cable takes up to about a minute to notice.
 - **No helper at the start**: the host starts without it and takes it in when it comes.
 - **A host that vanishes**: the helper notices within about a minute and frees its memory.
 
@@ -195,16 +237,14 @@ A host that loses its helper holds fewer experts in RAM than it would have chose
 
 ## Prompts
 
-A short new message (up to 256 tokens) goes through the same path as the reply, so the helper computes the experts it
-holds. Both engines measure, on each PC, what a short read costs that way and what it costs through the batched prompt
-path, and take the cheaper one; the engine's log says up to how many tokens the first is taken. On the two test PCs a
+**Short messages** (up to 256 tokens) go the same way as the reply, so the helper computes its experts for them too. The
+engine measures which way is cheaper on each PC and takes it; its log says up to how many tokens. On the two test PCs, a
 short question's prompt went from about 1.5 s to 0.6 s.
 
-A long prompt is read on the main PC. Each chunk of it (8,192 tokens or more) uses nearly every expert, and over a
-gigabit link sending each expert's tokens to the helper and back would take longer than reading the expert from an NVMe
-SSD. The experts come from VRAM, then from the RAM copy, then from the file through the page cache. The more RAM the main
-PC has free, the more of them stay in RAM, and the engine takes larger chunks (fewer passes over the experts) where the
-RAM allows them. A 17,000-token prompt took about a minute on a 31 GB main PC, almost all of it reading the SSD.
+**Long prompts** are read on the main PC alone. Each chunk (8,192 tokens or more) uses nearly every expert, and sending
+them all over gigabit would take longer than reading them from an NVMe SSD. The experts come from VRAM, then RAM, then
+the disk. So the more free RAM the main PC has, the faster long prompts go. A 17,000-token prompt took about a minute
+on a 31 GB main PC, almost all of it reading the SSD.
 
 ## Watching the helpers
 

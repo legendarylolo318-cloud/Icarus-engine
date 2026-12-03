@@ -14,8 +14,17 @@ smaller size (Q2_0 or IQ2_XS).
 Run `icarus` again. It continues where it stopped.
 
 **The helper PC is not found.**
-Check on it with `icarus --helper status`, and open its firewall with the command that prints. Use a cable: Wi-Fi is much
-slower. See [NET_EXPERTS](NET_EXPERTS.md).
+
+- On the helper, `icarus --helper status` says whether it runs.
+- Open its firewall with the command that `--helper on` printed (port 5555).
+- On the main PC, give the helper's address instead of `find`: `--net-helper 192.168.1.20`.
+- Use a cable. Wi-Fi is much slower.
+
+More: [NET_EXPERTS](NET_EXPERTS.md).
+
+**The Monitor shows no row for the helper.**
+The helper runs an older version, which does not report its load. Update it (`./update.sh` there). It keeps working
+either way.
 
 **It says it cannot find or use the GPU.**
 Run `icarus --setup`: it says what is missing and the command that installs it.
@@ -33,26 +42,30 @@ Ubuntu 26.04's 7.0.0 kernels from ABI 40 on, with the xe driver, break pages the
 the start log and About show a notice. Use Fedora 44 or 45, or a kernel with the fix. A container runs on the
 host's kernel, so Podman is no escape.
 
-**Setup says the driver or IGC is old; a VRAM allocation was refused.**
-Some versions of Intel's GPU driver and IGC refuse allocations or run slower. Update them the way setup shows
-(Intel's graphics PPA, Fedora 44 or 45, or Podman). When an allocation is refused, the engine allocates again in
-smaller pieces; if the card stays in that state, restart the PC.
+**Setup says the Intel driver or IGC is old, or a VRAM allocation was refused.**
+Some versions of Intel's GPU driver and IGC refuse allocations or run slower. Update them the way setup shows (Intel's
+graphics PPA, Fedora 44 or 45, or Podman). The engine retries a refused allocation in smaller pieces. If the card stays
+stuck, restart the PC.
 
-**It says XMX cannot be used; it is very slow and the disk light stays on.**
-Without XMX it still runs, but prefill takes about 1.6 times as long. A disk light that stays on means the RAM is
-not enough: close other programs or pick a smaller size.
+**It says XMX cannot be used.**
+It still runs, but reading the prompt takes about 1.6 times as long.
+
+**It is very slow and the disk light stays on.**
+The RAM is not enough, so it keeps reading the model from the disk. Close other programs, add a helper PC, or pick a
+smaller size.
 
 **An answer stopped with "the engine stopped unexpectedly".**
 Usually too little RAM. Send your message again: the engine starts again by itself. If it keeps happening, close
 other programs.
 
-**Port 8095 is already in use; the prompt exceeds the context.**
-In the first case Icarus is probably already running: look for its window, or choose another port with
-`icarus --port 8081`. In the second, start a new conversation or choose a longer context with `--setup`.
+**Port 8095 is already in use.**
+Icarus is probably running already: look for its window. Or choose another port: `icarus --port 8081`.
+
+**The prompt exceeds the context.**
+Start a new conversation, or choose a longer context with `icarus --setup`.
 
 **Still stuck?**
-See the [full troubleshooting table](DETAILS.md#troubleshooting) (for image generation,
-[IMAGE](IMAGE.md#when-something-goes-wrong)). Give an LLM agent that can use your terminal the
-[recovery and diagnosis instructions](DIAGNOSE.md) and your symptoms.
-If developer help is needed, open an issue in this repository with the report, after removing secrets and personal
-information.
+
+- The [full troubleshooting table](DETAILS.md#troubleshooting), and for pictures [IMAGE](IMAGE.md#when-something-goes-wrong).
+- An AI agent that can use your terminal can follow [DIAGNOSE](DIAGNOSE.md): give it that page and your symptoms.
+- Open an issue in this repository with the report. Remove passwords, keys and personal details first.
