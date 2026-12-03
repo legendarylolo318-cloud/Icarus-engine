@@ -228,7 +228,7 @@ set(CPACK_PACKAGE_VERSION ${XESTRATA_PACKAGE_UPSTREAM})
 set(CPACK_PACKAGE_VENDOR "MistVVK and the XeStrata contributors")
 set(CPACK_PACKAGE_CONTACT "MistVVK <jffyc82pzv@privaterelay.appleid.com>")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Icarus: big MoE models on a PC and its helpers (a GPU, system RAM, the CPU, other PCs)")
-set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/MistVVK/XeStrata")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/legendarylolo318-cloud/Icarus-engine")
 set(CPACK_PACKAGING_INSTALL_PREFIX ${CMAKE_INSTALL_PREFIX})
 set(CPACK_STRIP_FILES ON)
 

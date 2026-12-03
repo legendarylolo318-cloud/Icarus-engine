@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""serve/release_check.py - whether a newer Icarus release is out: GitHub's latest release of MistVVK/XeStrata
+"""serve/release_check.py - whether a newer Icarus release is out: GitHub's latest release of legendarylolo318-cloud/Icarus-engine
 against this copy's version.  Only says so; updating stays the user's (a new deb or rpm, or ./update.sh).
 
 setup.py (--check-update; the system's python3 in a package) and server.py (at the start, every six hours, the web
@@ -17,7 +17,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-REPO = "MistVVK/XeStrata"
+REPO = "legendarylolo318-cloud/Icarus-engine"
 RELEASES = f"https://github.com/{REPO}/releases"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"   # drafts and pre-releases are not "latest"
 EVERY_S = 6 * 3600

@@ -64,7 +64,7 @@ ENGINE_ROWS = engine_notices.rows_for(WIN_PARTS, linux=False)
 # name, version (a key of `versions`, or the text), license, source, license texts (paths relative to `roots`' keys, or
 # URLs), the files in the folder it covers (globs relative to its top)
 COMPONENTS = [
-    ("XeStrata", "version", "LGPL-3.0-or-later (with MIT parts: NOTICE)", "https://github.com/MistVVK/XeStrata",
+    ("XeStrata", "version", "LGPL-3.0-or-later (with MIT parts: NOTICE)", "https://github.com/legendarylolo318-cloud/Icarus-engine",
      [], [*launcher_notices.own_files("win-x64"), *(f"app/engine/{e}" for e in ENGINE_EXES),
           f"app/engine/{AOTRITON_DLLS[0]}"]),
     *((r["name"], r["version"], r["license"], r["source"], r["texts"],
@@ -290,7 +290,7 @@ def main() -> None:
     lines = ["# Third-party notices", "",
              f"XeStrata {a.version} for Windows carries the components below. XeStrata's own code is under the LGPL "
              "and its parts from other projects keep their licenses "
-             "(`NOTICE`, `COPYING`, `COPYING.LESSER`); its source is at https://github.com/MistVVK/XeStrata. "
+             "(`NOTICE`, `COPYING`, `COPYING.LESSER`); its source is at https://github.com/legendarylolo318-cloud/Icarus-engine. "
              "The license texts are in `licenses/`.", "",
              "The Microsoft Visual C++ runtime, the GPU makers' drivers and NVIDIA's libraries are not part of it: "
              "they come with Windows' Visual C++ Redistributable and the drivers.", "",

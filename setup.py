@@ -7814,8 +7814,8 @@ def folder_size(path: Path) -> int:
 
 
 def script_guard_setup(a) -> None:
-    """The script guard (serve/script_guard.py) for every model, by --script-guard or the question: the answers kept
-    free of other languages' characters (ja, en) or not (off), written to the settings (script_guard); a model's
+    """The script guard (serve/script_guard.py) for every model, by --script-guard or the question: the language the
+    answers are written in (ja, en, ...; the other CJKV languages' characters kept out) or any (off), written to the settings (script_guard); a model's
     config, the web page and a request's own "script_guard" go over it.  Asked as web search is: interactively, the
     first time or with --setup.  The answer offered is option_default's: the mode set, else the system's language's
     (its own mode for Japanese, Korean and Chinese, zh-tw for Taiwan's and Hong Kong's; off for Vietnamese; en for
@@ -7829,7 +7829,7 @@ def script_guard_setup(a) -> None:
     if want is None:
         return
     save_settings({**load_settings(), "script_guard": want})
-    ok(f"other languages in the answers: {'kept out (' + want + ')' if want != 'off' else 'as the model writes'}"
+    ok(f"the answers' language: {want if want != 'off' else 'any, as the model writes'}"
        " (every model; the server reads it when it starts)")
 
 
@@ -10440,23 +10440,21 @@ OPTIONS = [
                      ["dflash2", "DFlash2 only (Qwen3.8-Flash-Next, GLM-5.3-Flash, Qwen3.6-35B-A3B)"],
                      ["off", "Off: no speculative decoding"]],
             default="auto", when=["download"], question="How should the model guess ahead?"),
-    _option("script-guard", "Other languages' characters in the answers, for every model (the thinking is left as "
-            "it is)",
-            "keep other languages' characters out of the answers of every model (serve/script_guard.py): ja keeps "
-            "Simplified Chinese, Hangul and Vietnamese letters out of Japanese answers, en every CJK character and "
-            "Vietnamese letters out of English (and other non-CJKV) ones, ko kana and non-Korean Han characters out "
-            "of Korean ones, zh-cn and zh-tw kana, Hangul, Japanese-only forms and the other Chinese script out of "
-            "Chinese ones; off leaves them as the model writes. The web page and a request's own \"script_guard\" go "
-            "over it. Without it setup asks the first time, and with --setup",
+    _option("script-guard", "The answers' language, for every model (the thinking is left as it is)",
+            "the language every model answers in (serve/script_guard.py): the characters of the other CJKV languages "
+            "are kept out of its answers. ja keeps Simplified Chinese, Hangul and Vietnamese letters out, en (English "
+            "or another language without CJK characters) every CJK character and Vietnamese letters, ko kana and "
+            "non-Korean Han characters, zh-cn and zh-tw kana, Hangul, Japanese-only forms and the other Chinese "
+            "script; off lets the model answer in any language. The web page and a request's own \"script_guard\" "
+            "go over it. Without it setup asks the first time, and with --setup",
             place="start",
-            choices=[[OV.GUARD_LANGS[0], "Japanese: no Simplified Chinese, Hangul or Vietnamese letters "
-                      "in the answers"],
-                     [OV.GUARD_LANGS[1], "English and others: no CJK characters or Vietnamese letters"],
-                     [OV.GUARD_LANGS[2], "Korean: no kana, Han characters Korean does not use, or Vietnamese letters"],
-                     [OV.GUARD_LANGS[3], "Chinese (Simplified): no kana, Hangul or Japanese-only characters"],
-                     [OV.GUARD_LANGS[4], "Chinese (Traditional): no kana, Hangul or Japanese-only characters"],
-                     [OV.GUARD_OFF, "Off: answers as the model writes them"]],
-            default=OV.GUARD_OFF, keep=True, question="Keep other languages' characters out?"),
+            choices=[[OV.GUARD_OFF, "Any language: as the model writes"],
+                     [OV.GUARD_LANGS[0], "Japanese"],
+                     [OV.GUARD_LANGS[1], "English, or another language without CJK characters"],
+                     [OV.GUARD_LANGS[2], "Korean"],
+                     [OV.GUARD_LANGS[3], "Chinese (Simplified)"],
+                     [OV.GUARD_LANGS[4], "Chinese (Traditional)"]],
+            default=OV.GUARD_OFF, keep=True, question="Which language should the answers be in?"),
     _option("ple-io", "Qwen3.8-Flash-Next's n-gram table",
             "how the engine reads Qwen3.8-Flash-Next's n-gram table, kept for the model: ram = the whole table in RAM "
             "(faster new prompts, ~29 GB more RAM), direct = read from the SSD as needed, auto = setup chooses by the "

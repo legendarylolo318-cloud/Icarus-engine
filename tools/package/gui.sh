@@ -72,7 +72,7 @@ Depends: dotnet-runtime-10.0, icarus-engine (= $version), libx11-6, libice6, lib
 Recommends: fonts-noto-cjk
 Section: science
 Priority: optional
-Homepage: https://github.com/MistVVK/XeStrata
+Homepage: https://github.com/legendarylolo318-cloud/Icarus-engine
 Description: $summary
  The launcher's window of Icarus: install a model, start it and set it up,
  drawn from setup's own options. It opens with icarus gui or from the menu.
@@ -87,7 +87,7 @@ Version: $upstream
 Release: $revision$rel_suffix
 Summary: $summary
 License: LGPL-3.0-or-later AND MIT AND BSD-3-Clause AND FTL AND Libpng AND Zlib AND IJG AND Apache-2.0 AND LicenseRef-Adobe-DNG-SDK
-URL: https://github.com/MistVVK/XeStrata
+URL: https://github.com/legendarylolo318-cloud/Icarus-engine
 BuildArch: x86_64
 AutoReqProv: no
 Requires: dotnet-runtime-10.0, icarus-engine = $upstream-$revision, libX11, libICE, libSM, fontconfig

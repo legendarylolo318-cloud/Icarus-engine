@@ -48,7 +48,7 @@ def xestrata(engine_dir: Path | None, version: str) -> dict:
         if got is not None:
             texts.append({"name": name, "text": got})
     return {"name": "XeStrata", "version": version, "license": "LGPL-3.0-or-later, with NOTICE's additional permission",
-            "source": "https://github.com/MistVVK/XeStrata", "free": True, "bundled": True, "texts": texts}
+            "source": "https://github.com/legendarylolo318-cloud/Icarus-engine", "free": True, "bundled": True, "texts": texts}
 
 
 def engine_parts(engine_dir: Path | None) -> list[dict]:

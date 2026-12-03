@@ -94,7 +94,7 @@ Before committing, run `tools/lint/run.sh` and the existing tests the change can
 
 ## Reports
 
-Open an [issue](https://github.com/MistVVK/XeStrata/issues).
+Open an [issue](https://github.com/legendarylolo318-cloud/Icarus-engine/issues).
 Every report names the Icarus version, how it was installed (from the source or the deb/rpm package), the build mode,
 and the GPUs and CPU.
 Remove user names, personal paths, host names, IP addresses and keys before pasting anything.

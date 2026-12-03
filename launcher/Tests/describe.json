@@ -3343,33 +3343,33 @@
   },
   {
    "name": "script-guard",
-   "label": "Other languages' characters in the answers, for every model (the thinking is left as it is)",
+   "label": "The answers' language, for every model (the thinking is left as it is)",
    "kind": "choice",
    "place": "start",
    "choices": [
     [
+     "off",
+     "Any language: as the model writes"
+    ],
+    [
      "ja",
-     "Japanese: no Simplified Chinese, Hangul or Vietnamese letters in the answers"
+     "Japanese"
     ],
     [
      "en",
-     "English and others: no CJK characters or Vietnamese letters"
+     "English, or another language without CJK characters"
     ],
     [
      "ko",
-     "Korean: no kana, Han characters Korean does not use, or Vietnamese letters"
+     "Korean"
     ],
     [
      "zh-cn",
-     "Chinese (Simplified): no kana, Hangul or Japanese-only characters"
+     "Chinese (Simplified)"
     ],
     [
      "zh-tw",
-     "Chinese (Traditional): no kana, Hangul or Japanese-only characters"
-    ],
-    [
-     "off",
-     "Off: answers as the model writes them"
+     "Chinese (Traditional)"
     ]
    ],
    "default": "en",

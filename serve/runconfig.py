@@ -42,8 +42,8 @@ EDITABLE = [
     ("effort_position", ("enum", ["start", "end"]),
      "Where a non-default reasoning effort goes: start (the default) or end (keeps the cache when it changes)"),
     ("script_guard", ("enum", [option_values.GUARD_OFF, *option_values.GUARD_LANGS]),
-     "Keep other languages' characters out of the answers of requests that name none: ja, en "
-     "(English and the like: no CJKV), ko, zh-cn or zh-tw; off: as the model writes"),
+     "The answers' language for requests that name none, the other CJKV languages' characters kept out: ja, "
+     "en (English and the like: no CJKV), ko, zh-cn or zh-tw; off: any language"),
     ("aliases", "names", "Other model names the server lists and answers to (comma-separated)"),
     ("idle_unload_s", "num>=0", "Unload the model after this many seconds without requests (0 or empty: never)"),
     ("lazy_load", "bool", "Start without loading the model; the first request loads it (text only)"),

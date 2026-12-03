@@ -125,7 +125,7 @@ def main() -> None:
     versions = nuget_versions(a.nuget, target, a.launcher)
     files = [p.relative_to(a.launcher).as_posix() for p in a.launcher.rglob("*") if p.is_file()]
     covered = {f for f in files if f in own_files(target)}
-    rows: list = [("XeStrata's launcher", a.version, "LGPL-3.0-or-later", "https://github.com/MistVVK/XeStrata", [])]
+    rows: list = [("XeStrata's launcher", a.version, "LGPL-3.0-or-later", "https://github.com/legendarylolo318-cloud/Icarus-engine", [])]
     for name, ver_key, license_, source, texts, globs in components(target):
         slug = "".join(c if c.isalnum() else "-" for c in name.split(" (")[0].lower()).strip("-")
         kept = []
@@ -151,7 +151,7 @@ def main() -> None:
     lines = ["# Third-party notices", "",
              f"Icarus's launcher window {a.version} (the icarus-gui package) carries the components below. "
              "XeStrata's own code is under the LGPL (/usr/share/doc/icarus-*/: NOTICE, COPYING, COPYING.LESSER); "
-             "its source is at https://github.com/MistVVK/XeStrata. The license texts are in `licenses/`.", "",
+             "its source is at https://github.com/legendarylolo318-cloud/Icarus-engine. The license texts are in `licenses/`.", "",
              "The .NET runtime is not part of it: the distribution's dotnet-runtime-10.0 package brings it.", "",
              "| Component | Version | License | Source | Texts |", "| --- | --- | --- | --- | --- |"]
     for name, version, license_, source, kept in rows:

@@ -865,7 +865,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
           <button class="st-toggle" id="dark-toggle" role="switch" aria-checked="false" aria-label="Dark theme" data-i18n-label="about.dark"></button></div>
         <p class="muted small"><a href="/api-monitor" data-i18n="about.monitorLink">API request monitor (last 100 requests and answers)</a></p>
         <p class="muted small"><span data-i18n="about.kept">Chats, settings and the key are kept in this browser only.</span>
-          <a href="https://github.com/MistVVK/XeStrata" target="_blank" rel="noopener noreferrer" data-i18n="about.github">Icarus on GitHub</a></p>
+          <a href="https://github.com/legendarylolo318-cloud/Icarus-engine" target="_blank" rel="noopener noreferrer" data-i18n="about.github">Icarus on GitHub</a></p>
       </div>
       <div class="st-card cfg-card" id="cfg-card" hidden>
         <div class="req-head"><span class="card-title" data-i18n="about.cfgTitle">Model settings</span><span class="muted small" id="cfg-file"></span></div>
@@ -920,12 +920,12 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
       data-i18n="drawer.mathNote">draw equations in answers as formulas (works offline)</span></span>
       <button class="st-toggle" id="s-math" role="switch" aria-checked="true" aria-label="Render math" data-i18n-label="drawer.math"></button></div>
     <div class="st-field">
-      <label class="st-label" for="s-script"><span data-i18n="drawer.script">Keep other languages' characters out of answers</span></label>
-      <div class="seg seg--3" id="s-script" role="radiogroup" aria-label="Keep other languages' characters out of answers" data-i18n-label="drawer.script">
-        <button type="button" role="radio" data-v="off" data-i18n="drawer.scriptOff">Off</button><button type="button" role="radio" data-v="ja" data-i18n="drawer.scriptJa">Japanese</button><button type="button" role="radio" data-v="en" data-i18n="drawer.scriptEn">English etc. (non-CJKV)</button>
+      <label class="st-label" for="s-script"><span data-i18n="drawer.script">Answer language</span></label>
+      <div class="seg seg--3" id="s-script" role="radiogroup" aria-label="Answer language" data-i18n-label="drawer.script">
+        <button type="button" role="radio" data-v="off" data-i18n="drawer.scriptOff">Any</button><button type="button" role="radio" data-v="ja" data-i18n="drawer.scriptJa">Japanese</button><button type="button" role="radio" data-v="en" data-i18n="drawer.scriptEn">English etc. (non-CJKV)</button>
         <button type="button" role="radio" data-v="ko" data-i18n="drawer.scriptKo">Korean</button><button type="button" role="radio" data-v="zh-cn" data-i18n="drawer.scriptZhCn">Chinese (Simplified)</button><button type="button" role="radio" data-v="zh-tw" data-i18n="drawer.scriptZhTw">Chinese (Traditional)</button>
       </div>
-      <span class="muted small" data-i18n="drawer.scriptNote">The answer's language: the characters of the other CJKV languages are kept out (Japanese: Simplified Chinese, Hangul; English etc.: every CJK character; Korean: kana, Han characters Korean does not use; Chinese: kana, Hangul, Japanese-only forms and the other Chinese script), and Vietnamese letters. Turn it off to have the model write another of these languages. Does not affect the thinking.</span>
+      <span class="muted small" data-i18n="drawer.scriptNote">The language the answers are written in: the characters of the other CJKV languages are kept out (Japanese: Simplified Chinese, Hangul; English etc.: every CJK character; Korean: kana, Han characters Korean does not use; Chinese: kana, Hangul, Japanese-only forms and the other Chinese script), and Vietnamese letters. Any lets the model write in any language. Does not affect the thinking.</span>
     </div>
     <div class="toggle-row" id="script-ctx-row"><span><span data-i18n="drawer.scriptContext">Allow the characters in the conversation</span><br><span class="muted small"
       data-i18n="drawer.scriptContextNote">Text in another language pasted into the question can be quoted or translated in the answer</span></span>

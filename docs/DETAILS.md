@@ -858,7 +858,7 @@ Engine options you added to `"args"` by hand are not carried over: setup names t
 For a git checkout it runs `git pull`, then updates the engine, the Python packages and the model settings (it does not start the model).
 It compiles the engine again when its source changed; if that compile fails, it says so and keeps the engine you had.
 
-**New releases**: the server asks GitHub for MistVVK/XeStrata's latest release at the start and every six hours after; when it is newer than this copy, it prints a line in its window and shows it on the chat page's About tab.
+**New releases**: the server asks GitHub for Icarus's latest release (legendarylolo318-cloud/Icarus-engine) at the start and every six hours after; when it is newer than this copy, it prints a line in its window and shows it on the chat page's About tab.
 About's "Check now" and `./setup.sh --check-update` (`icarus --check-update` with a package) check at once, at any time.
 `XESTRATA_UPDATE_CHECK=0` in the environment turns the automatic checks off ("Check now" and `--check-update` still work).
 
@@ -1225,7 +1225,7 @@ on easy questions all three think briefly, on hard ones `high` thinks longest an
   A loop that touches a tool call is never cut: calls that repeat stay whole, and a loop inside one call only gets the penalty.
   The server says so in its window and counts it in `/metrics` under `loop_guard` (in the Prometheus form, `strata:loop_guard_*_total`).
   `"loop_guard": false` in `xestrata-<model>.json` or `XESTRATA_LOOP_GUARD=0` turns it off; a request's `"loop_guard": true` / `false` changes it for that request.
-- **Other languages' characters kept out of the answer (optional).** A request's `"script_guard"` set to the answer's language (`ja`, `en`, `ko`, `zh-cn` or `zh-tw`) keeps other languages' characters out of it.
+- **The answer's language (optional).** A request's `"script_guard"` set to the language the answer is written in (`ja`, `en`, `ko`, `zh-cn` or `zh-tw`) keeps the other languages' characters out of it; `off` (Any in the web page) lets the model write any language.
   `ja` bans the Han characters of GB2312 (Simplified Chinese's character set) that JIS X 0213 does not have (这, 们, 说, 时 and the like; not the ones Japanese writes too, such as 没 and 来), all of Hangul, and the letters only Vietnamese writes (ả, ệ, ơ, ư, đ and the like; not the á, à and é pinyin and French share).
   `en` (English and the other languages that write no CJKV) bans every Han character, the kana, Hangul, Bopomofo, the CJK punctuation, symbols and full-width forms, and the letters only Vietnamese writes.
   `ko` bans the kana and the Han characters KS X 1001 (Korean's character set) does not have (这, 国 and the like; not 國 or 學).
