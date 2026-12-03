@@ -7,6 +7,10 @@ SPDX-License-Identifier: LGPL-3.0-or-later
 How to install Icarus from the source, the engine's build modes, what setup does and the packages it needs, how the deb and rpm packages are made, and the Podman container.
 How to install the packages and use Icarus is in the [README](../README.md).
 
+> [!TIP]
+> For the short, step-by-step version (the main PC and a helper PC), read [COMPILE.md](COMPILE.md). This page is the
+> full reference.
+
 ## Installing from the source
 
 On a distribution without the packages, or for development, install from the repository with `./setup.sh`.

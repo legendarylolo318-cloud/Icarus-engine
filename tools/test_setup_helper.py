@@ -82,6 +82,67 @@ class Service(unittest.TestCase):
             self.assertIn("sudo firewall-cmd --add-port=5555/tcp --permanent", net_helper.firewall_note())
 
 
+class HelperEngine(unittest.TestCase):
+    """--helper on compiles the engine where the source has none yet (a PC that is only a helper)."""
+
+    def run_it(self, worker: bool, found: list, packaged=None):
+        with tempfile.TemporaryDirectory() as d:
+            eng = Path(d)
+            if worker:
+                (eng / setup.WORKER_EXE).write_bytes(b"")
+            a = types.SimpleNamespace(gpu=None, gpus=None, license=None)
+            gpu = {"index": 0, "name": "Card", "vram_gb": 16.0, "pci": "0000:03:00.0", "vendor": "amd",
+                   "render": "/dev/null"}
+            with mock.patch.object(setup, "PACKAGED", packaged), \
+                    mock.patch.object(setup, "packaged_engine_dir", return_value=eng), \
+                    mock.patch.object(setup, "gpus", return_value=found), \
+                    mock.patch.object(setup, "choose_gpus", return_value=[0]), \
+                    mock.patch.object(setup, "gpu_info", return_value=gpu), \
+                    mock.patch.object(setup.os, "access", return_value=True), \
+                    mock.patch.object(setup, "check_build_packages") as packages, \
+                    mock.patch.object(setup, "prepare_engine") as prepare, \
+                    mock.patch.object(setup, "say"), mock.patch.object(setup, "ok"), mock.patch.object(setup, "step"):
+                setup.helper_engine(a)
+            return prepare, packages
+
+    def test_compiled_where_there_is_none(self):
+        prepare, packages = self.run_it(False, [{"index": 0}])
+        prepare.assert_called_once()
+        self.assertEqual("Card", prepare.call_args.args[1]["name"])
+        packages.assert_called_once_with({"amd"}, mock.ANY)
+
+    def test_on_the_processor_without_a_gpu(self):
+        prepare, packages = self.run_it(False, [])
+        self.assertTrue(prepare.call_args.args[1]["cpu"])
+        packages.assert_not_called()
+
+    def test_kept_where_it_is_built_or_packaged(self):
+        with mock.patch.object(setup, "update_installed_engine") as update:
+            self.run_it(True, [{"index": 0}])[0].assert_not_called()
+        update.assert_called_once()                    # compiled again only where its source changed
+        self.run_it(False, [{"index": 0}], packaged={"engine": "engine"})[0].assert_not_called()
+
+
+class HelperUpdate(unittest.TestCase):
+    def test_update_sh_on_a_pc_that_is_only_a_helper(self):
+        with tempfile.TemporaryDirectory() as d:
+            unit = Path(d) / net_helper.UNIT
+            for there in (True, False):
+                if there:
+                    unit.write_text("")
+                else:
+                    unit.unlink()
+                with mock.patch.object(setup, "PACKAGED", None), \
+                        mock.patch.object(net_helper, "unit_path", return_value=unit), \
+                        mock.patch.object(setup, "pip_install"), \
+                        mock.patch.object(setup, "update_installed_engine") as update, \
+                        mock.patch.object(net_helper, "systemctl", return_value=done(0)) as ctl, \
+                        mock.patch.object(setup, "say"), mock.patch.object(setup, "ok"):
+                    self.assertEqual(0, setup.update_install([]))
+                self.assertEqual(there, update.called)
+                self.assertEqual(there, ctl.called)
+
+
 class Pairing(unittest.TestCase):
     def pair(self, results: list, code: str = "", yes: bool = False):
         runs: list = []

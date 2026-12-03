@@ -17,7 +17,19 @@ A model whose experts do not fit one machine's VRAM and RAM can keep some of the
 
 `icarus` is the packages' command; from the source it is `./setup.sh`.
 
-The easiest way to install it on any current Linux (Ubuntu 26.04, Fedora 44, Arch or newer; glibc 2.43) is the portable archive, which needs no administrator rights: unpack it, and run `./install.sh` in it. On a PC that is to be a helper, `./install.sh --helper` installs it, turns the helper on and shows the pairing code. There is an archive for AMD and Intel GPUs (`icarus-free`) and one for NVIDIA's (`icarus-contrib`). `./install.sh --uninstall` takes it out again. [BUILD.md](BUILD.md#the-portable-archive) says how the archives are made.
+The easiest way to install it on any current Linux (Ubuntu 26.04, Fedora 44, Arch or newer; glibc 2.43) is the portable archive, which needs no administrator rights: unpack it, and run `./install.sh` in it. On a PC that is to be a helper, `./install.sh --helper` installs it, turns the helper on and shows the pairing code. There is an archive for AMD and Intel GPUs (`icarus-free`) and one for NVIDIA's (`icarus-contrib`). `./install.sh --uninstall` takes it out again. Icarus has published no release yet: until then, make the archive yourself ([BUILD.md](BUILD.md#the-portable-archive)) or set the helper up from the source.
+
+#### A helper from the source
+
+The helper needs no model, only the engine, which setup compiles:
+
+```bash
+git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
+cd Icarus-engine
+./setup.sh --helper on
+```
+
+Where this PC has no engine yet, `--helper on` first does what a model's setup does before the model: it checks the PC (the GPU, its access, the distribution packages the build needs, with the command that installs any that are missing) and compiles the engine for the GPU (20 to 40 minutes, once). Nothing is downloaded but the Python packages and the compiler's sources. It then turns the helper on as below. After a `git pull`, `./update.sh` compiles what changed and restarts the helper.
 
 On the helper, with Icarus installed (no model is needed):
 

@@ -2517,16 +2517,50 @@ def net_helper_args(a, eng: Path, lib_dirs: list) -> list:
     return args
 
 
+def helper_engine(a) -> None:
+    """--helper on from the source on a PC with no engine yet (one that is only a helper, with no model set up): the
+    checks and the build a model's setup makes (steps 1, 3 and 4), without choosing or downloading a model.  The
+    package and the portable archive bring their engine, and an engine built before is kept (a model's setup or
+    update.sh compiles it again after a git pull)."""
+    global GPU_PICK
+    if PACKAGED:
+        return
+    if (packaged_engine_dir() / WORKER_EXE).exists():
+        update_installed_engine()                     # its source changed since (a git pull): compiled again
+        return
+    say("  No engine on this PC yet: compiling it for the helper (no model is chosen or downloaded)")
+    step(1, "checking your PC")
+    found = gpus()
+    if found:
+        a.gpu = choose_gpus(a, found)[0]
+        GPU_PICK = a.gpu
+        gpu = gpu_info(a.gpu)
+        ok(f"GPU: {gpu['name']}, {gpu['vram_gb']:.0f} GB VRAM, PCI {gpu['pci']}")
+        if gpu.get("vendor") == "amd" and not os.access("/dev/kfd", os.R_OK | os.W_OK):
+            fail("no access to the GPU's compute device (/dev/kfd)",
+                 "add yourself to the render group (sudo usermod -aG render $USER), log out and in, and run it again")
+        check_build_packages({gpu["vendor"]}, license_mode(a))
+        if gpu["render"] is None or not os.access(gpu["render"], os.R_OK | os.W_OK):
+            fail(f"no access to the GPU ({gpu['render'] or 'no render node'})",
+                 "add yourself to the render group (sudo usermod -aG render $USER), log out and in, and run it again")
+    else:                                              # the helper computes its experts on the processor alone
+        gpu = {"name": "none", "cpu": True, "vram_gb": 0.0, "pci": None, "vendor": None, "count": 0}
+        ok("GPU: none found: the helper computes its experts on the processor")
+    prepare_engine(a, gpu)
+
+
 def helper_action(a) -> int:
     """--helper: this PC as another PC's helper."""
     if WIN or not net_helper.has_systemd():
         fail("--helper sets up a service of this user with systemd, which this PC does not have",
              "start icarus-net-worker by hand (docs/NET_EXPERTS.md)")
+    if a.helper == "on":
+        helper_engine(a)
     eng = packaged_engine_dir()
     stamp = eng / "BUILD.json"
     exe = eng / WORKER_EXE
     if a.helper != "off" and not exe.exists():
-        fail(f"{exe} is not there", "set Icarus up on this PC first" if not PACKAGED else "reinstall the package")
+        fail(f"{exe} is not there", f"{SETUP_CMD} --helper on compiles it" if not PACKAGED else "reinstall the package")
     lib_dirs = list(json.loads(stamp.read_text(encoding="utf-8")).get("lib_dirs", [])) if stamp.exists() else []
     if a.helper == "off":
         why = net_helper.turn_off()
@@ -8699,6 +8733,14 @@ def update_install(have: list) -> int:
     files are not touched."""
     have = [p for p in have if model_config(p)]        # #549: an xestrata-*.json that is no model config is skipped
     if not have:
+        if not PACKAGED and net_helper.unit_path().exists():   # a PC that is only a helper: its engine, restarted
+            pip_install(requirement_lines() if REQUIREMENTS.exists() else PY_PACKAGES,
+                        "numpy, jinja2, regex, pyyaml, tqdm, requests, pillow, psutil, jsonschema")
+            update_installed_engine()
+            r = net_helper.systemctl("restart", net_helper.UNIT)
+            (ok if r.returncode == 0 else warn)("the helper is up to date and was restarted" if r.returncode == 0
+                                                 else f"the helper could not be restarted: {(r.stderr or r.stdout).strip()}")
+            return 0
         say(f"  No model is installed in this Icarus folder yet: run {SETUP_CMD} to set it up - it finds an "
             "earlier")
         say("  install's model files next to it and reuses them.")

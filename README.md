@@ -83,8 +83,8 @@ XeStrata itself was tested on single PCs with Intel, AMD and NVIDIA GPUs.
 ## Install
 
 > [!NOTE]
-> No archive is published yet. Until there is one, [build it yourself](docs/BUILD.md#the-portable-archive) or
-> [install the main PC from the source](docs/BUILD.md#installing-from-the-source).
+> No archive is published yet. Until there is one, [compile Icarus yourself](docs/COMPILE.md): a short guide for
+> the main PC and a helper PC.
 
 You need a current Linux (Ubuntu 26.04, Fedora 44, Arch or newer) and no administrator rights for Icarus itself.
 
@@ -112,7 +112,8 @@ Already have the model as GGUF files? `icarus --setup --gguf FILE --name NAME` u
 
 ## Add a second PC
 
-**On the helper**, unpack the archive for its GPU and run this. It needs no model and shows a one-time code:
+**On the helper**, unpack the archive for its GPU and run this (from the source: `./setup.sh --helper on`, see
+[COMPILE](docs/COMPILE.md#a-helper-pc)). It needs no model and shows a one-time code:
 
 ```bash
 ./install.sh --helper
@@ -166,6 +167,7 @@ them, which makes it faster without changing who decides. The long version: [DET
 
 | | |
 | --- | --- |
+| [COMPILE](docs/COMPILE.md) | compile it yourself, step by step: the main PC and a helper |
 | [INSTALL](docs/INSTALL.md) | requirements, AMD GPUs, packages, Podman, Windows |
 | [NET_EXPERTS](docs/NET_EXPERTS.md) | the helper PC |
 | [MODELS](docs/MODELS.md) | every model and size |
