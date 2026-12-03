@@ -21,7 +21,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 
 **The local AI engine that runs models too big for one PC by adding a second one.** A spare laptop on a network cable holds
 and computes part of the model, and your main PC does the rest. Chat in the browser or the terminal, or point your coding
-agent at it. Everything runs at home: no account, no cloud, no fees.
+agent at it. Mold your own set of wings.
 
 Icarus is a modified [XeStrata](https://github.com/MistVVK/XeStrata), which is a port of
 [Strata](https://github.com/Niko1221/Strata). Most of the engine is their work ([credits](#credits)).
