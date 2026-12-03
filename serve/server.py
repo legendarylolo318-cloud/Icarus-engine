@@ -4019,6 +4019,43 @@ def vision_elastic_on(cfg: dict) -> bool:
     return v if isinstance(v, bool) else vision.get("gpu") is True and vram_elastic_on(cfg)
 
 
+def vram_elastic_key(cfg: dict) -> str:
+    """What an engine's answer about --vram-elastic holds for: the engine's file and the GPU."""
+    exe = Path(cfg.get("cwd") or ".", str(cfg.get("exe") or ""))
+    try:
+        st = exe.stat()
+        return f"{exe} {st.st_mtime_ns} {st.st_size} {cfg.get('gpu_pci') or cfg.get('gpu') or ''}"
+    except OSError:
+        return ""
+
+
+def vram_elastic_answer(cfg: dict) -> bool | None:
+    """What this engine said on this GPU the last time (note_vram_elastic); None: not asked yet."""
+    try:
+        v = json.loads((places.user_dir("state") / "vram-elastic.json").read_text(encoding="utf-8"))
+        return v["can"] if v.get("key") == vram_elastic_key(cfg) and isinstance(v.get("can"), bool) else None
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None
+
+
+def note_vram_elastic(cfg: dict, info: dict) -> None:
+    """Remembers whether the running engine can give VRAM back (its INFO vram_elastic).  Where it cannot (ROCm's HIP), the
+    next start has a picture reader running before the model: with the first picture the model had to be loaded again, and
+    the conversation, 82,809 tokens of it, was read again (RX 9070 XT, 2026-12-02)."""
+    said, key = str((info or {}).get("vram_elastic")), vram_elastic_key(cfg)
+    if said not in ("0", "1", "True", "False") or not key or not vram_elastic_on(cfg):
+        return
+    can = said in ("1", "True")
+    if vram_elastic_answer(cfg) is can:
+        return
+    path = places.user_dir("state") / "vram-elastic.json"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"key": key, "can": can}), encoding="utf-8")
+    except OSError:
+        pass                                            # asked again at the next start
+
+
 def engine_args(cfg: dict) -> list[str]:
     """The engine's arguments: the config's, and with several GPUs the layer split across them ("layer_split" in the
     config: "auto" by default, or the first layer of each later GPU's share, e.g. "18" or "16,32"; see
@@ -12572,7 +12609,8 @@ def _main() -> int:
         vision_error = vision_fallback = None
         lazy = a.lazy or cfg.get("lazy_load") is True
         if cfg.get("vision"):
-            elastic = vision_elastic_on(cfg) and vram_elastic_on(cfg)
+            cannot = cfg["vision"].get("elastic") is not True and vram_elastic_answer(cfg) is False
+            elastic = vision_elastic_on(cfg) and vram_elastic_on(cfg) and not cannot
             print("the vision encoder starts with the first picture (elastic) ..." if elastic else
                   "loading the vision encoder ..." if not lazy else
                   "vision encoder unloaded; it starts with the model ...", flush=True)
@@ -12580,7 +12618,7 @@ def _main() -> int:
             vcfg = {k: (os.path.abspath(os.path.join(cfg.get("cwd") or ".", v))
                         if k in ("exe", "mmproj", "model") and isinstance(v, str) and not os.path.isabs(v) else v)
                     for k, v in cfg["vision"].items()}
-            vcfg["elastic"] = vision_elastic_on(cfg)
+            vcfg["elastic"] = vision_elastic_on(cfg) and not cannot
             if vcfg["elastic"] and not vram_elastic_on(cfg):
                 print('[icarus] the vision section\'s "elastic" needs "vram_elastic": true (the expert cache gives '
                       "the encoder its VRAM): the encoder starts with the model instead", flush=True)
@@ -12678,6 +12716,8 @@ def _main() -> int:
                                                       and cfg.get("fit_max_tokens") is not False))
     svc.vision_error = vision_error
     svc.vision_fallback = vision_fallback
+    if vision is not None:
+        note_vram_elastic(cfg, getattr(engine, "info", None) or {})
     eargs = [str(x) for x in cfg.get("args", [])]
     if "--device" in eargs[:-1] and eargs[eargs.index("--device") + 1] == "cpu":   # setup's model without a GPU
         svc.text_only = "the model runs on the CPU, which reads text only (a GPU reads images)"
