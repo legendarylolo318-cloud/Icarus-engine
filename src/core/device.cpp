@@ -390,6 +390,20 @@ static void hip_hw_queues() {
 #endif
 }
 
+// The size from which the HIP runtime copies straight from the caller's pageable memory (GPU_PINNED_MIN_XFER_SIZE,
+// ROCclr's), above any copy here unless the user set it: every pageable copy goes through the runtime's own buffers.
+// A straight copy registers the caller's pages with the driver (a KFD userptr range), and while the kernel reclaims
+// such pages under RAM pressure the driver suspends all of the process's queues (gpu_pause_time.hpp).  RX 9070 XT,
+// 30 GiB of RAM, ROCm 10.2, Linux 7.3, 2026-12-02, Ornith-1.5-122B UD-IQ3_XXS with 11.5 GiB of it in a pageable RAM
+// copy and the rest read from the files, one run each: a cold prompt of 17K tokens 154.5 -> 63.8 s, the next turn's 26
+// tokens 51.1 -> 5.0 s, the queues suspended about 140 -> 0.3 s in all (/sys/class/kfd/.../evicted_ms).  Only the HIP
+// runtime reads it.  Linux only: the suspension is the Linux driver's.
+static void hip_pageable_copies() {
+#if !defined(_WIN32)
+    setenv("GPU_PINNED_MIN_XFER_SIZE", "1048576", 0);
+#endif
+}
+
 // What the RAM and the kernel's memory compaction did between the engine's start and a stop on a GPU fault, said with
 // the fault: the B70's copy engine faulted (Fault response -EBUSY) while the page cache turned over, and the xe driver
 // mapped the registered host memory again after each move of its pages (#42; 2026-10-22's trace: 83k to 134k
@@ -423,6 +437,7 @@ const std::vector<sycl::device>& engine_devices() {
     static const std::vector<sycl::device> devices = [] {
         sycl_code_cache();
         hip_hw_queues();
+        hip_pageable_copies();
         g_start_counters = host_counters();
         const CompilerWorkaround w = intel_compiler_workaround();
         const std::string svm = svm_notice_release();

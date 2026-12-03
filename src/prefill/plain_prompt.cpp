@@ -13,6 +13,7 @@
 // cells of the chunk's positions.  The decode then continues at the next position.
 #include "strata/core/kv_host_dma.hpp"
 #include "strata/core/plain_model.hpp"
+#include "strata/core/progress.hpp"
 #include "strata/core/stream_watch.hpp"
 #include "strata/core/plain_cpu.hpp"
 #include "strata/core/expert_tier.hpp"
@@ -1298,6 +1299,12 @@ bool PlainModel::prompt_chunks(const int32_t* tokens, int64_t n, int64_t pos, in
             // after it (the prompt's last row with a stand-in, rewritten by spec_start once the token is picked)
             const bool mtp_chunk = has_mtp_ && p0 + T < opt_.max_cells;
             for (int64_t l = lb_; l < le_ + (mtp_chunk ? 1 : 0); ++l) {
+                // the serve watchdog: a chunk is still moving, as prefill.cpp's layers say.  Each layer's routing is waited
+                // for on the GPU (the sync below), so this counts finished work, and a GPU that stops is still told after
+                // the limit.  Without it a chunk was one step: Ornith-1.5-122B read from the files (47 GB, 11.6 GB in RAM)
+                // took up to a minute a chunk of 6,144 tokens, and the watchdog ended a slow engine (2026-12-02)
+                strata::core::progress_beat();
+                strata::core::progress_at("reading the prompt (plain): layer", l, p0);
                 const bool is_mtp = l == s.n_layer;
                 if (is_mtp) {
                     last_logits();
