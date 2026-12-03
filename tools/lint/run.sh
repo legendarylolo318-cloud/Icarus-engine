@@ -127,6 +127,8 @@ fi
 [ ${#js[@]} -gt 0 ] && run eslint eslint --no-eslintrc -c "$C/eslintrc.js" "${js[@]}"
 for f in "${html[@]}"; do run "tidy $f" tidy -config "$C/tidy.conf" -errors -quiet "$f"; done
 [ ${#text[@]} -gt 0 ] && run codespell codespell --config "$C/codespell.cfg" "${text[@]}"
+# without gitleaks every file would read as a secret: say it is skipped, as the other missing tools are
+command -v gitleaks >/dev/null || { echo "== gitleaks: skipped (not installed)"; all=(); }
 for f in "${all[@]}"; do
   [ -f "$f" ] || continue
   gitleaks detect --no-git --redact --no-banner --exit-code 1 --source "$f" >/dev/null 2>&1 \

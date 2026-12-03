@@ -75,6 +75,8 @@ Full requirements and the list of AMD GPUs: [INSTALL](docs/INSTALL.md).
 | Intel GPU | not yet | not yet |
 | AMD CPU | not yet | not yet |
 | Windows | does not work yet | does not work yet |
+| A second GPU in one PC | not yet | not yet |
+| Two or more helper PCs | not yet | |
 
 XeStrata itself was tested on single PCs with Intel, AMD and NVIDIA GPUs.
 

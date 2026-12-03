@@ -224,17 +224,18 @@ def this_machine(exe: Path, env: dict) -> dict:
         return {}
 
 
-# The share of the routing that the most used part `f` of a model's experts takes, f ** USE: Qwen3.8 UD-IQ4_XS with a ninth
-# to a seventh of its experts in VRAM served 27 to 40% of the routed ones there (RX 9070 XT, 2026-12-03)
+# The share of the routing that the most used part `f` of a model's experts takes, f ** USE: Qwen3.8 UD-IQ4_XS with a
+# ninth to a seventh of its experts in VRAM served 27 to 40% of the routed ones there (RX 9070 XT, 2026-12-03)
 USE = 0.5
 
 
 def token_ms(main: dict, helper: dict, experts_gb: float, per_token_gb: float) -> float:
-    """The time the experts of a token take, in ms, with `main` running the model: the main PC's GPU holds the most used ones,
-    then its RAM, then the helper's GPU and RAM, and the rest is read from an SSD (3 GB/s).  A prediction from how fast each
-    reads its memory; what a helper's answers cost on the link is the same either way round and left out."""
+    """The time the experts of a token take, in ms, with `main` running the model: the main PC's GPU holds the most used
+    ones, then its RAM, then the helper's GPU and RAM, and the rest is read from an SSD (3 GB/s).  A prediction from how
+    fast each reads its memory; what a helper's answers cost on the link is the same either way round and left out."""
     ram_bw, gpu_bw = main.get("ram_gbps", 0.0), main.get("gpu_gbps", 0.0)
-    tiers = [(max(0.0, main.get("vram_free", 0) / 1e9 - 5.5), gpu_bw), (max(0.0, main.get("ram_free", 0) / 1e9 - 8), ram_bw),
+    tiers = [(max(0.0, main.get("vram_free", 0) / 1e9 - 5.5), gpu_bw),
+             (max(0.0, main.get("ram_free", 0) / 1e9 - 8), ram_bw),
              (0.9 * helper.get("vram_free", 0) / 1e9, helper.get("gpu_gbps", 0.0)),
              (max(0.0, helper.get("ram_free", 0) / 1e9 - 2), helper.get("ram_gbps", 0.0)), (1e9, 3.0)]
     done = ms = 0.0

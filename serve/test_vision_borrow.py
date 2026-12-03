@@ -48,7 +48,8 @@ class Borrow(unittest.TestCase):
         s.engine.unload.assert_not_called()
         s.last_image_at = time.time()
         self.assertEqual("busy", s._vision_idle_down())
-        s.last_image_at = time.time() - server.BORROW_IDLE_S - 1      # long before the 120 s of one the cache makes room for
+        # long before the 120 s of one the cache makes room for
+        s.last_image_at = time.time() - server.BORROW_IDLE_S - 1
         self.assertEqual("down", s._vision_idle_down())
         self.assertFalse(s.vision.up)
 

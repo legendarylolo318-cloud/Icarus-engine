@@ -190,6 +190,20 @@ class Plan(unittest.TestCase):
         with mock.patch.object(setup.net_helper, "look_for_helpers", return_value=["adb"]):
             self.assertIsNone(self.find({}, net_helper="find").net_helper)
 
+    def test_a_first_setup_without_the_engine_says_the_helper_is_not_counted(self):
+        # a setup from the source builds the engine after the sizes are chosen: they are this PC's alone then
+        empty = Path(tempfile.mkdtemp())
+        for kw in ({"known": ["pc"]}, {"net_helper": "pc"}):
+            with self.subTest(**kw), mock.patch.object(setup, "packaged_engine_dir", return_value=empty), \
+                    mock.patch.object(setup, "warn") as warn:
+                self.find({"pc": ("ok", self.INFO)}, **kw)
+                self.assertEqual(0.0, setup.HELPER_GB)
+                self.assertIn("once more", warn.call_args.args[0])
+        with mock.patch.object(setup, "packaged_engine_dir", return_value=empty), \
+                mock.patch.object(setup, "warn") as warn:
+            self.find({})                                      # no helper paired or named: nothing to say
+            warn.assert_not_called()
+
     def test_dropped_where_it_cannot_help(self):
         plain = next(f for f, d in setup.FAMILIES.items() if d.get("plain") and not d.get("dense"))
         size = next(iter(setup.FAMILIES[plain]["models"]))
@@ -247,12 +261,13 @@ class GpuHelpers(unittest.TestCase):
         with mock.patch.object(setup, "gpus", return_value=found or [self.AMD, self.NV, self.APU]), \
                 mock.patch.object(setup, "gpu_info", return_value=self.AMD), mock.patch.object(setup, "ok"), \
                 mock.patch.object(setup, "gpu_problem", side_effect=lambda g: problem if g is self.NV else None):
-            setup.set_gpu_helpers(types.SimpleNamespace(**{"gpu": 0, "no_gpu_helpers": False, "moe_gb": experts, **a}), cfg)
+            setup.set_gpu_helpers(types.SimpleNamespace(**{"gpu": 0, "no_gpu_helpers": False, "moe_gb": experts, **a}),
+                                  cfg)
         return cfg
 
     def test_the_other_card_is_used(self):
         cfg = self.cards()
-        self.assertEqual([self.NV["pci"]], cfg["gpu_helpers"])           # of another maker too; never the CPU's graphics
+        self.assertEqual([self.NV["pci"]], cfg["gpu_helpers"])   # of another maker too; never the CPU's graphics
         self.assertEqual(self.AMD["pci"], cfg["gpu_pci"])
 
     def test_where_it_is_not(self):
@@ -281,7 +296,8 @@ class MainPc(unittest.TestCase):
         self.assertGreater(net_helper.better_main(slow, fast, 60.4, 1.0), 1.5)
         self.assertLess(net_helper.better_main(fast, slow, 60.4, 1.0), 1.0)
         desktop, laptop = self.pc(28, 16, 89, 550), self.pc(13.5, 7.6, 55, 200)
-        self.assertLess(net_helper.better_main(desktop, laptop, 60.4, 1.0), 1.0)   # as measured: the desktop runs the model
+        # as measured: the desktop runs the model
+        self.assertLess(net_helper.better_main(desktop, laptop, 60.4, 1.0), 1.0)
 
     def test_not_known_says_nothing(self):
         old = {"ram_free": 1, "vram_free": 1}                                      # a worker that did not measure
@@ -292,7 +308,8 @@ class MainPc(unittest.TestCase):
         a = types.SimpleNamespace(net_helper="pc", net_helper_info=self.pc(29, 15.5, 85, 550))
         cfg = {"exe": "/e", "experts_gb": 60.4, "args": ["--x"]}
         for here, said in ((self.pc(61, 16, 36, 500), 1), (self.pc(29, 15.5, 85, 550), 0)):
-            with mock.patch.object(setup.net_helper, "this_machine", return_value=here), mock.patch.object(setup, "ok"), \
+            with mock.patch.object(setup.net_helper, "this_machine", return_value=here), \
+                    mock.patch.object(setup, "ok"), \
                     mock.patch.object(setup, "warn") as w:
                 setup.main_pc_tip(a, cfg)
             self.assertEqual(said, w.call_count)

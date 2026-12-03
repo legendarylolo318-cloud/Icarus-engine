@@ -4062,8 +4062,8 @@ def vram_elastic_answer(cfg: dict) -> bool | None:
 
 def note_vram_elastic(cfg: dict, info: dict) -> None:
     """Remembers whether the running engine can give VRAM back (its INFO vram_elastic).  Where it cannot and
-    keeps too little VRAM free for the reader to borrow, the next start has the reader running before the model: with the
-    first picture the model had to be loaded again, and the
+    keeps too little VRAM free for the reader to borrow, the next start has the reader running before the model: with
+    the first picture the model had to be loaded again, and the
     conversation, 82,809 tokens of it, was read again (Qwen3.8 UD-IQ4_XS in the resident low-RAM mode, RX 9070 XT,
     2026-12-02)."""
     said, key = str((info or {}).get("vram_elastic")), vram_elastic_key(cfg)
@@ -5070,16 +5070,17 @@ class Service:
         self.vision_borrows = False
         if fixed and not own_card:
             # the engine cannot give VRAM back (the resident low-RAM mode, or a runtime that keeps an unmapped segment's
-            # VRAM: ROCm 7.x's HIP): the encoder goes into the VRAM that is free, the reserve for other programs, for the
-            # seconds it reads (BORROW_IDLE_S), else the processor reads this picture.  Without a processor reader the
-            # encoder starts before the model from now on, the model loaded again once (and the conversations read again)
+            # VRAM: ROCm 7.x's HIP): the encoder goes into the VRAM that is free, the reserve for other programs, for
+            # the seconds it reads (BORROW_IDLE_S), else the processor reads this picture.  Without a processor reader
+            # the encoder starts before the model from now on, the model loaded again once (and the conversations read
+            # again)
             free, need = self.free_vram_mib(), min(v.elastic_mib, READER_NEEDS_MIB) + BORROW_SPARE_MIB
             if free is None or free >= need:
                 self.vision_borrows = True
                 print(f"[icarus] images: the image encoder borrows the free VRAM ({free} MiB)", flush=True)
             elif hasattr(v, "use_cpu") and v.use_cpu():
-                print(f"[icarus] images: only {free} MiB of VRAM is free (the image encoder and the desktop need about {need}): this "
-                      "picture is read on the CPU", flush=True)
+                print(f"[icarus] images: only {free} MiB of VRAM is free (the image encoder and the desktop need "
+                      f"about {need}): this picture is read on the CPU", flush=True)
             else:
                 print("[icarus] images: the expert cache cannot give VRAM back here (the engine's log says why) and "
                       f"{free} MiB is free, so the image encoder starts before the model from now on (the model loads "
@@ -12671,8 +12672,8 @@ def _main() -> int:
         vision_error = vision_fallback = None
         lazy = a.lazy or cfg.get("lazy_load") is True
         if cfg.get("vision"):
-            # an engine that cannot give VRAM back: the reader borrows the VRAM kept free (_vision_up), and where that is
-            # less than it needs it starts before the model
+            # an engine that cannot give VRAM back: the reader borrows the VRAM kept free (_vision_up), and where
+            # that is less than it needs it starts before the model
             kept = flag_int([str(x) for x in cfg.get("args") or []], "--vram-reserve-mib", 700)
             cannot = (cfg["vision"].get("elastic") is not True and vram_elastic_answer(cfg) is False
                       and kept < READER_NEEDS_MIB)

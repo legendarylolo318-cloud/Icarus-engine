@@ -2371,6 +2371,12 @@ def find_helper(a, quiet: bool = False) -> None:
             if not quiet:
                 warn(f"--net-helper find: the engine is not here yet.  Run {SETUP_CMD} --setup --net-helper find once this "
                      "setup is done")
+        elif not quiet and a.net_helper != "no" and not getattr(a, "net_helper_insecure", False) and (
+                a.net_helper or load_settings().get("net_helpers")):
+            # a first setup from the source builds the engine in a later step: the sizes below are this PC's alone
+            warn("the helper PC is not counted in this setup's sizes: the engine that asks it is built in a later "
+                 f"step.  Run {SETUP_CMD} --setup once more when this setup is done, so the model's size and RAM plan "
+                 "count it")
         return
     stamp = eng / "BUILD.json"
     dirs = list(json.loads(stamp.read_text(encoding="utf-8")).get("lib_dirs", [])) if stamp.exists() else []
@@ -2440,31 +2446,34 @@ def drop_helper(a, family: str, model: str, room: Room, cards: int = 1) -> None:
     HELPER_GB = had
 
 
-MAIN_GAIN = 1.2   # how many times faster the experts must be predicted before setup speaks of the other PC as the main one
+# how many times faster the experts must be predicted before setup speaks of the other PC as the main one
+MAIN_GAIN = 1.2
 
 
 def main_pc_tip(a, cfg: dict) -> None:
     """Which of the two PCs should run the model and which help, from what both measured of their CPU, RAM and GPU
     (net_helper.better_main).  Said, not done: the model's files are here."""
-    info, experts = getattr(a, "net_helper_info", None), float(cfg.get("experts_gb") or getattr(a, "moe_gb", 0.0))
+    info = getattr(a, "net_helper_info", None)
+    experts = float(cfg.get("experts_gb") or getattr(a, "moe_gb", 0.0) or 0.0)
     if not info or a.net_helper in (None, "no") or experts <= 0:
         return
     eng = Path(str(cfg.get("exe") or ""))
     here = net_helper.this_machine(eng, engine_env(list(cfg.get("lib_dirs") or [])))
     gain = net_helper.better_main(here, info, experts, 1.0)
     if here.get("ram_gbps") and info.get("ram_gbps"):
-        ok(f"this PC: RAM read at {here['ram_gbps']:.0f} GB/s by the CPU, VRAM at {here['gpu_gbps']:.0f} by the GPU; the "
-           f"helper PC: {info['ram_gbps']:.0f} and {info['gpu_gbps']:.0f}")
+        ok(f"this PC: RAM read at {here['ram_gbps']:.0f} GB/s by the CPU, VRAM at {here['gpu_gbps']:.0f} by the GPU; "
+           f"the helper PC: {info['ram_gbps']:.0f} and {info['gpu_gbps']:.0f}")
     if gain >= MAIN_GAIN:
-        warn(f"the helper PC looks like the better main PC for this model: its experts are predicted {gain:.1f} times as "
-             f"fast the other way round (an estimate).  To try it, set the model up there and run {SETUP_CMD} --helper on "
+        warn(f"the helper PC looks like the better main PC for this model: its experts are predicted {gain:.1f} times "
+             f"as fast the other way round (an estimate).  To try it, set the model up there and run {SETUP_CMD} "
+             "--helper on "
              "here; long prompts are read by the main PC alone, and one with less RAM reads them more slowly")
 
 
 def gpu_helper_cards(found: list, main: dict, cfg: dict, experts_gb: float) -> list[dict]:
-    """The other cards of this PC that help the text model (serve/local_helpers.py): those the engine runs on, with VRAM of
-    their own, where the model has experts that the first card does not hold.  None on the CPU, with a layer split, replicas
-    or a split serve, and none where image models are set up: they take the other card."""
+    """The other cards of this PC that help the text model (serve/local_helpers.py): those the engine runs on, with VRAM
+    of their own, where the model has experts that the first card does not hold.  None on the CPU, with a layer split,
+    replicas or a split serve, and none where image models are set up: they take the other card."""
     args = [str(x) for x in cfg.get("args") or []]
     if (experts_gb <= 0 or experts_gb + 5 <= main.get("vram_gb", 0.0) or "cpu" in args[:-1] + args[-1:]
             or any(cfg.get(k) for k in ("split_pci", "images", "split_serve")) or main.get("integrated")):
@@ -2480,7 +2489,7 @@ def set_gpu_helpers(a, cfg: dict) -> None:
     if main is None or getattr(a, "no_gpu_helpers", False):
         return
     # setup_plain's models without a profile have no "experts_gb" (autotune's): their file's size instead (moe_gb)
-    cards = gpu_helper_cards(gpus(), main, cfg, float(cfg.get("experts_gb") or getattr(a, "moe_gb", 0.0)))
+    cards = gpu_helper_cards(gpus(), main, cfg, float(cfg.get("experts_gb") or getattr(a, "moe_gb", 0.0) or 0.0))
     if cards:
         cfg["gpu_pci"], cfg["gpu_helpers"] = main["pci"], [g["pci"] for g in cards]
         ok(f"GPUs: {main['name']} runs the model, " + ", ".join(f"{g['name']} ({g['vram_gb']:.0f} GB)" for g in cards) +
@@ -6053,6 +6062,13 @@ def choose_compiler(a, gpu: dict) -> dict:
         kept = {"intel_llvm": llvm_dir} if llvm_dir else {}
         if mode == "contrib":
             comp["license"], comp["onemkl"] = "contrib", intel_gpu_present()
+    if comp["onemkl"] and mkl_root() is None and not getattr(a, "license", None):
+        # a mode not asked for on this run (the default, or the settings', which every run saves): oneMKL is an option
+        # of it (AGENTS.md: a non-free dependency may make the build slower, never stop it), and most Intel PCs have
+        # only the processor's own graphics
+        say("  oneMKL is not installed: the Intel GPU's dense matrix products use Icarus's own kernels (install oneMKL "
+            "and run setup again for them)")
+        comp["onemkl"] = False
     if comp["onemkl"] and mkl_root() is None:
         fail(f"--license {mode} hands the Intel GPU's dense matrix products to oneMKL, which is not installed",
              ONEAPI_ARCH if distro_family() == "arch" else
@@ -6261,7 +6277,7 @@ def recorded_compiler(meta: dict) -> dict:
         comp = free_compiler(Path(rec["cxx"]).parent.parent, rec.get("license", "free"))
         if comp["license"] == "contrib":
             comp["cuda_archs"] = cuda_archs()
-            comp["onemkl"] = intel_gpu_present()
+            comp["onemkl"] = intel_gpu_present() and mkl_root() is not None   # optional, as in choose_compiler
         comp["hip_archs"] = amd_archs()
     elif rec["kind"] == "os":
         comp = os_compiler()
@@ -10241,9 +10257,9 @@ OPTIONS = [
             about="Keep this off unless the network is yours alone: encryption costs about 1% of the speed.",
             default=False),
     _option("no-gpu-helpers", "Leave this PC's other GPUs out of the text model",
-            "run the text model on one GPU alone. Without it, every other graphics card of this PC that the engine runs "
-            "on holds and computes experts of a model that does not fit the first one, each in a program of its own "
-            "(cards of different makers work side by side); not with image models, which then take the other card",
+            "run the text model on one GPU alone. Without it, every other graphics card of this PC that the engine "
+            "runs on holds and computes experts of a model that does not fit the first one, each in a program of its "
+            "own (cards of different makers work side by side); not with image models, which then take the other card",
             kind="flag", place="advanced", default=False),
     _option("parallel", "Requests decoded together (each takes VRAM from the expert cache)",
             "up to N requests decode together (batch slots; default: the server chooses by itself at every start from "
@@ -11553,7 +11569,8 @@ def main() -> int:
     have_size = installed_size(family, names, have)
     for i, m in enumerate(names, 1):
         d = MODELS[m]
-        fit = "" if ram >= d["ram_gb"] else f"   <- needs {d['ram_gb']} GB RAM, you have {ram:.0f}"
+        fit = "" if ram + HELPER_GB >= d["ram_gb"] else f"   <- needs {d['ram_gb']} GB RAM, you have {ram:.0f}" + (
+            f" and the helper PC about {HELPER_GB:.0f}" if HELPER_GB > 0 else "")
         if m == have_size:
             fit += "   (installed)"
         if d.get("budget"):
@@ -11583,10 +11600,13 @@ def main() -> int:
             warn(f"{model} is EXPERIMENTAL: part of its experts are read from the SSD while it answers, so it is "
                  "slower than the 2-3-bit models")
         if ram + HELPER_GB < MODELS[model]["ram_gb"]:
-            confirm_risk(f"{model} needs {MODELS[model]['ram_gb']} GB of RAM or more; this PC has {ram:.0f} GB: "
-                         f"its RAM budget would be {resident_budget_gib(model, ram, uma=bool(gpu.get('integrated')))} "
-                         "GiB, so nearly every expert is "
-                         "read from the SSD while it answers (very slow), and it may run out of RAM",
+            helper = f" and the helper PC holds about {HELPER_GB:.0f} more" if HELPER_GB > 0 else ""
+            confirm_risk(f"{model} needs {MODELS[model]['ram_gb']} GB of RAM or more; this PC has {ram:.0f} "
+                         f"GB{helper}: its RAM budget would be "
+                         f"{resident_budget_gib(model, ram, uma=bool(gpu.get('integrated')))} GiB, so " +
+                         ("the experts neither PC holds are" if HELPER_GB > 0 else "nearly every expert is") +
+                         " read from the SSD while it answers (" + ("slow" if HELPER_GB > 0 else "very slow") +
+                         "), and it may run out of RAM",
                          bool(a.model), a.yes, f"{model} needs {MODELS[model]['ram_gb']} GB of RAM or more; this PC "
                          f"has {ram:.0f} GB", f"choose one of the 2-3-bit models, or --model {model} --yes to "
                          "install it anyway", "  Install it anyway?")

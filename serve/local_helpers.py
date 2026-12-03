@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""This PC's other GPUs as helpers of the text model: a worker (icarus-net-worker) for each, which holds and computes the
-experts used most after the first GPU's (NetGroup).  A process and one GPU each, so cards of different makers need not share
-a runtime.  It listens on 127.0.0.1 alone, and keeps experts in its VRAM only: the RAM is the engine's own copy's.
+"""This PC's other GPUs as helpers of the text model: a worker (icarus-net-worker) for each, which holds and computes
+the experts used most after the first GPU's (NetGroup).  A process and one GPU each, so cards of different makers need
+not share a runtime.  It listens on 127.0.0.1 alone, and keeps experts in its VRAM only: the RAM is the engine's own
+copy's.
 
 The config's "gpu_helpers": the PCI addresses, as setup found them (false or none: off).
 """
@@ -14,6 +15,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from serve import gpu_select, idle_watch
 
@@ -35,8 +37,8 @@ def answers(port: int) -> bool:
 
 
 def worker_args(exe: Path, port: int) -> list[str]:
-    return [str(exe), "--port", str(port), "--bind", "127.0.0.1", "--insecure", "--allow", "any", "--gpu-experts", "auto",
-            "--ram-gib", "0", "--workers", "1", "--cache", "off", "--no-keep-awake"]
+    return [str(exe), "--port", str(port), "--bind", "127.0.0.1", "--insecure", "--allow", "any",
+            "--gpu-experts", "auto", "--ram-gib", "0", "--workers", "1", "--cache", "off", "--no-keep-awake"]
 
 
 def with_addresses(args: list[str], addresses: list[str]) -> list[str]:
@@ -61,7 +63,8 @@ class LocalHelpers:
         self.running: list[dict] = []
         for pci in dict.fromkeys(str(c).lower() for c in cards):
             try:
-                one = {"pci": pci, "port": free_port(), "env": gpu_select.scope(engine_exe, env, pci), "proc": None}
+                one: dict[str, Any] = {"pci": pci, "port": free_port(), "env": gpu_select.scope(engine_exe, env, pci),
+                                       "proc": None}
                 self._start(one)
             except (OSError, ValueError) as e:
                 say(f"[icarus] the GPU {pci} does not help the text model: {e}", flush=True)
