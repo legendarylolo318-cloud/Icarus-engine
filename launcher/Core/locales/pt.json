@@ -291,7 +291,7 @@
  "update.out": "O Icarus {latest} foi lançado (esta é a {current})",
  "update.releasePage": "Página da versão",
  "setup.net-helper.label": "PC auxiliar: o endereço de outro PC da sua rede com fio que guarda uma parte do modelo",
- "setup.net-helper.hint": "(nenhum) ex.: 192.168.1.20",
+ "setup.net-helper.hint": "(automático) o auxiliar pareado, ou ex.: 192.168.1.20; no: nenhum",
  "setup.net-helper.takes": "um endereço (HOST ou HOST:PORT) ou no",
  "setup.net-helper-insecure.label": "Não criptografar a ligação com o auxiliar (não recomendado)",
  "setup.net-helper-insecure.about": "Deixe desligado, a menos que a rede seja só sua: a criptografia custa cerca de 1% da velocidade.",

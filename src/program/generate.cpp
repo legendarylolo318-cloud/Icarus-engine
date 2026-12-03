@@ -2458,6 +2458,7 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc == 3 && std::strcmp(argv[1], "--net-pair") == 0) return strata::core::net::net_pair_main(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "--net-check") == 0) return strata::core::net::net_check_main(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "--net-info") == 0) return strata::core::net::net_info_main(argv[2]);
 #if defined(__linux__)
     // upstream 87c9821bb1 (#4866): keep the kernel's NUMA scanner off the memory the GPU reads, before any thread is made
     // or anything allocated (include/strata/platform/numa_balancing.hpp: it evicted the GPU queues for minutes per start

@@ -26,6 +26,8 @@
 //   Hashes   count x u8[32] (SHA-256 of the expert's blob)                                  host -> worker
 //   AskBlob  u16 layer | u16 expert                                                         worker -> host
 //   Blob     the expert's blob                                                              host -> worker
+//   Info     (empty), before any Hello               InfoOk  u64 ram_free | u64 vram_free | u32 threads | u32 flags (bit 0:
+//            no model files)                                                                 host -> worker -> host
 //   Ping     u32 reply bytes | anything          Pong   that many bytes                     host -> worker -> host
 //   Error    UTF-8 text                                                                     either way
 //   Bye      (empty)                                                                        host -> worker
@@ -502,6 +504,45 @@ bool Client::finish(float* partial, std::string& err) {
     return true;
 }
 
+bool ask_machine(const std::string& host, uint16_t port, Tls* tls, MachineInfo& out, LinkSpeed* link, bool& refused,
+                 std::string& err) {
+    refused = false;
+    platform::TcpSocket s;
+    if (!platform::tcp_connect(host, port, s, err, 4000)) return false;
+    if (tls != nullptr && !tls->connect(s, 5000, err, refused)) return false;
+    s.set_timeout(5000);
+    std::vector<uint8_t> tx, rx;
+    Header h;
+    const auto ask = [&](Msg m, size_t payload, uint32_t back) {
+        begin_msg(tx);
+        if (m == Msg::Ping) put<uint32_t>(tx, back);
+        tx.resize(tx.size() + payload, 0);
+        return send_msg(s, tx, m, 0, err) && recv_msg(s, h, rx, err);
+    };
+    if (!ask(Msg::Info, 0, 0)) { refused = err.rfind("not paired", 0) == 0; return false; }
+    Reader r{rx.data(), rx.size()};
+    uint32_t flags = 0;
+    if (h.type != (uint16_t) Msg::InfoOk || !r.get(out.ram_free) || !r.get(out.vram_free) || !r.get(out.threads) || !r.get(flags)) {
+        err = h.type == (uint16_t) Msg::Error ? std::string(rx.begin(), rx.end()) : "malformed reply to Info";
+        return false;
+    }
+    out.streams = (flags & 1u) != 0;
+    if (link != nullptr) {
+        std::vector<double> t(15);
+        for (double& ms : t) {
+            const auto t0 = Clock::now();
+            if (!ask(Msg::Ping, 3000, 3000) || h.type != (uint16_t) Msg::Pong) return false;
+            ms = ms_since(t0);
+        }
+        std::nth_element(t.begin(), t.begin() + 7, t.end());
+        link->rtt_ms = t[7];
+        const auto t0 = Clock::now();
+        if (!ask(Msg::Ping, (size_t) 8 << 20, 0) || h.type != (uint16_t) Msg::Pong) return false;
+        link->mb_s = (double) (8 << 20) / 1e3 / std::max(0.001, ms_since(t0));
+    }
+    return true;
+}
+
 // ===================================================== Worker =====================================================
 
 bool Worker::listen(const std::string& bind_addr, uint16_t port, std::string& err) {
@@ -749,7 +790,16 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
             if (!send_msg(s, out, Msg::HelloOk, h.window, err)) return false;
             continue;
         }
-        if (!greeted) { err = "a Hello comes first"; send_error(s, h.window, err); return false; }
+        if (h.type == (uint16_t) Msg::Info) {
+            begin_msg(out);
+            put_memory(out, cfg_);
+            put<uint32_t>(out, (uint32_t) pool_.size());
+            put<uint32_t>(out, cfg_.configure ? 1 : 0);
+            if (!send_msg(s, out, Msg::InfoOk, h.window, err)) return false;
+            continue;
+        }
+        // (a Ping before the Hello too: setup measures the link without naming a model)
+        if (!greeted && h.type != (uint16_t) Msg::Ping) { err = "a Hello comes first"; send_error(s, h.window, err); return false; }
         if (h.type == (uint16_t) Msg::Ping) {
             uint32_t back = 0;
             if (!r.get(back) || back > kMaxPong) { err = "malformed Ping"; send_error(s, h.window, err); return false; }
@@ -984,6 +1034,33 @@ bool Worker::compute(uint32_t layer, int64_t n_tok, const float* x, const uint8_
         accumulate_rows(partial.data() + (int64_t) entries[(size_t) i].tok * H, rows_.data() + (size_t) i * (size_t) H,
                         entries[(size_t) i].weight, H);
     return true;
+}
+
+int net_info_main(const std::string& address) {
+    const size_t colon = address.rfind(':');
+    const long port = colon == std::string::npos ? 0 : std::strtol(address.c_str() + colon + 1, nullptr, 10);
+    if (colon == std::string::npos || colon == 0 || port <= 0 || port > 65535) {
+        std::fprintf(stderr, "usage: icarus-engine --net-info HOST:PORT\n");
+        return 2;
+    }
+    std::string err;
+    const char* plain = strata::env_get("NET_INSECURE");
+    std::shared_ptr<Tls> tls;
+    if (plain == nullptr || std::strcmp(plain, "1") != 0) {
+        tls = Tls::open(Tls::default_dir(), err);
+        if (tls == nullptr) { std::fprintf(stderr, "icarus: %s\n", err.c_str()); return 1; }
+    }
+    MachineInfo m;
+    LinkSpeed l;
+    bool refused = false;
+    if (!ask_machine(address.substr(0, colon), (uint16_t) port, tls.get(), m, &l, refused, err)) {
+        std::printf("%s\n", err.c_str());
+        return refused ? 3 : err == "a Hello comes first" ? 5 : 4;
+    }
+    std::printf("{\"ram_free\": %llu, \"vram_free\": %llu, \"threads\": %u, \"streams\": %s, \"rtt_ms\": %.3f, \"mb_s\": %.0f}\n",
+                (unsigned long long) m.ram_free, (unsigned long long) m.vram_free, m.threads, m.streams ? "true" : "false",
+                l.rtt_ms, l.mb_s);
+    return 0;
 }
 
 }  // namespace strata::core::net

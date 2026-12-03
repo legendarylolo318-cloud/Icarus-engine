@@ -6,6 +6,7 @@ command.  docs/NET_EXPERTS.md is the user's guide.  Linux with systemd; elsewher
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -149,6 +150,28 @@ def split_address(text: str) -> tuple[str, int] | None:
     if not host or ":" in host or not port.isdigit() or not 0 < int(port) < 65536:
         return None
     return host, int(port)
+
+
+def ask_machine(exe: Path, env: dict, address: str, timeout: float = 30.0) -> tuple[str, dict]:
+    """What the helper at `address` has (the engine's --net-info): ("ok", its free RAM and VRAM in bytes, its threads, the
+    link's round trip and speed), or ("unpaired" | "old" | "away", {})."""
+    got = split_address(address)
+    if got is None:
+        return "away", {}
+    try:
+        r = subprocess.run([str(exe), "--net-info", f"{got[0]}:{got[1]}"], env=env, capture_output=True, text=True,
+                           timeout=timeout)
+        if r.returncode == 0:
+            return "ok", json.loads(r.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return "away", {}
+    return {3: "unpaired", 5: "old"}.get(r.returncode, "away"), {}
+
+
+def expert_gb(info: dict) -> float:
+    """The GB of experts a helper with `info` holds, as the engine counts it (NetExperts::copy_headroom): its free RAM less
+    2 GiB, and nine tenths of its free VRAM."""
+    return (max(0, info.get("ram_free", 0) - (2 << 30)) + 0.9 * info.get("vram_free", 0)) / 1e9
 
 
 def set_host_args(args: list, address: str, insecure: bool) -> None:

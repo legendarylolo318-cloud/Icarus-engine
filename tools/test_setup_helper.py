@@ -122,5 +122,59 @@ class Pairing(unittest.TestCase):
             self.assertEqual([], setup.net_helper_args(a, Path("/e"), []))
 
 
+class OwnFiles(unittest.TestCase):
+    def test_a_model_of_the_users_own_files_has_no_repository(self):
+        fam = {"plain": True, "models": {"mine": {"size": 1}}, "mmproj": {"path": "x"}}
+        with mock.patch.dict(setup.FAMILIES, {"own-test": fam}):
+            self.assertEqual([], setup.family_repos("own-test"))
+            self.assertIsNone(setup.family_license("own-test"))
+
+
+class Plan(unittest.TestCase):
+    """Auto mode: a paired helper PC's memory counts in what fits (find_helper, HELPER_GB)."""
+    INFO = {"ram_free": 14 << 30, "vram_free": 8 << 30, "threads": 10, "streams": True, "rtt_ms": 0.17, "mb_s": 115}
+
+    def setUp(self):
+        self.addCleanup(setattr, setup, "HELPER_GB", 0.0)
+        d = Path(tempfile.mkdtemp())
+        (d / setup.EXE).touch()
+        for p in (mock.patch.object(setup, "say"), mock.patch.object(setup, "save_settings"),
+                  mock.patch.object(setup, "packaged_engine_dir", return_value=d)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def find(self, answers: dict, net_helper=None, known=()):
+        a = types.SimpleNamespace(net_helper=net_helper, net_helper_insecure=False, yes=True)
+        with mock.patch.object(setup, "load_settings", return_value={"net_helpers": list(known)}), \
+                mock.patch.object(setup.net_helper, "ask_machine", side_effect=lambda e, v, x: answers.get(x, ("away", {}))):
+            setup.find_helper(a)
+        return a
+
+    def test_the_paired_one_that_answers_is_taken(self):
+        a = self.find({"b": ("ok", self.INFO)}, known=["a", "b"])
+        self.assertEqual("b", a.net_helper)
+        self.assertAlmostEqual((12 * 2**30 + 0.9 * 8 * 2**30) / 1e9, setup.HELPER_GB, places=3)
+
+    def test_none_where_none_answers_or_no_is_said(self):
+        self.assertIsNone(self.find({}, known=["a"]).net_helper)
+        self.assertEqual(0.0, setup.HELPER_GB)
+        self.assertEqual("no", self.find({"b": ("ok", self.INFO)}, "no", ["b"]).net_helper)
+        self.assertEqual(0.0, setup.HELPER_GB)
+
+    def test_old_and_unpaired_ones_are_left_out(self):
+        for state in ("old", "unpaired"):
+            self.find({"a": (state, {})}, known=["a"])
+            self.assertEqual(0.0, setup.HELPER_GB, state)
+
+    def test_what_fits(self):
+        size = next(m for m, d in setup.MODELS.items() if d.get("budget") and 55 < d["arena_gb"] < 80
+                    and "unsloth" in d["families"])
+        room = setup.Room(30.0, 16.0, 11.0, 16.0)
+        self.assertFalse(setup.size_fits("unsloth", size, room))
+        setup.HELPER_GB = 60.0
+        self.assertTrue(setup.size_fits("unsloth", size, room))
+        self.assertTrue(setup.low_ram_resident(size, 30.0, 16.0))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -291,7 +291,7 @@
  "update.out": "Ya está disponible Icarus {latest} (esta es {current})",
  "update.releasePage": "Página de la versión",
  "setup.net-helper.label": "PC ayudante: la dirección de otro PC de su red por cable que guarda una parte del modelo",
- "setup.net-helper.hint": "(ninguno) p. ej. 192.168.1.20",
+ "setup.net-helper.hint": "(automático) el ayudante emparejado, o p. ej. 192.168.1.20; no: ninguno",
  "setup.net-helper.takes": "una dirección (HOST o HOST:PORT) o no",
  "setup.net-helper-insecure.label": "No cifrar la conexión con el ayudante (no recomendado)",
  "setup.net-helper-insecure.about": "Déjelo desactivado salvo que la red sea solo suya: el cifrado cuesta alrededor del 1 % de la velocidad.",

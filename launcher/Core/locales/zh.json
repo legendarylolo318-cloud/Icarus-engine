@@ -291,7 +291,7 @@
  "update.out": "Icarus {latest} 已发布（当前为 {current}）",
  "update.releasePage": "发布页面",
  "setup.net-helper.label": "辅助电脑：有线网络中另一台电脑的地址，由它承担模型的一部分",
- "setup.net-helper.hint": "（无）例如 192.168.1.20",
+ "setup.net-helper.hint": "（自动）已配对的辅助电脑，或例如 192.168.1.20；no：不使用",
  "setup.net-helper.takes": "地址（HOST 或 HOST:PORT）或 no",
  "setup.net-helper-insecure.label": "不加密与辅助电脑的连接（不推荐）",
  "setup.net-helper-insecure.about": "除非网络只归你自己使用，否则请保持关闭：加密大约只损失 1% 的速度。",

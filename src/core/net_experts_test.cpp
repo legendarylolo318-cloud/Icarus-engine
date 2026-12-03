@@ -363,6 +363,13 @@ int main() {
             check(net::layout_fingerprint(got_fmt) == print, "and is the host's");
             net::LinkSpeed sp;
             check(c.measure(sp, 5, 1 << 20, 2000, err) && sp.rtt_ms > 0 && sp.mb_s > 0, "the link is measured");
+            c.close();
+            net::MachineInfo mi;
+            bool refused = true;
+            net::LinkSpeed ls;
+            check(net::ask_machine("127.0.0.1", sw.port(), nullptr, mi, &ls, refused, err) && mi.streams && mi.threads > 0 && ls.mb_s > 0,
+                  "a worker says what it has before any model is named");
+            check(c.connect("127.0.0.1", sw.port(), (uint32_t) cpu::H, kLayers, kExperts, err, &print, 5000, &layers), "and serves on");
             check(!c.hold({{0, 0}}, err) && !c.connected(), "a Hold without the experts behind it fails and ends the link");
         }
         std::vector<std::vector<uint8_t>> mine((size_t) (kLayers * kExperts));   // each expert its own bytes

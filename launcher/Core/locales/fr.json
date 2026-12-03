@@ -291,7 +291,7 @@
  "update.out": "Icarus {latest} est sorti (version actuelle : {current})",
  "update.releasePage": "Page de la version",
  "setup.net-helper.label": "PC assistant : l’adresse d’un autre PC du réseau filaire qui garde une partie du modèle",
- "setup.net-helper.hint": "(aucun) par ex. 192.168.1.20",
+ "setup.net-helper.hint": "(automatique) l’assistant appairé, ou par ex. 192.168.1.20 ; no : aucun",
  "setup.net-helper.takes": "une adresse (HOST ou HOST:PORT) ou no",
  "setup.net-helper-insecure.label": "Ne pas chiffrer la liaison avec l’assistant (déconseillé)",
  "setup.net-helper-insecure.about": "Laissez désactivé sauf si le réseau n’est qu’à vous : le chiffrement coûte environ 1 % de la vitesse.",

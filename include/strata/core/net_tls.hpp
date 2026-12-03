@@ -60,5 +60,8 @@ int net_pair_main(const std::string& address);
 /// `icarus-engine --net-check HOST:PORT`, for setup: 0 a paired worker answers, 3 something answers that is not paired
 /// with this machine (or does not encrypt), 4 nothing answers, 1 this machine's own keys cannot be read.
 int net_check_main(const std::string& address);
+/// `icarus-engine --net-info HOST:PORT`, for setup: one JSON line of the worker's free RAM and VRAM and of the link, with
+/// net_check_main's exit codes (5: a paired worker that is too old to say).  In net_experts.cpp.
+int net_info_main(const std::string& address);
 
 }  // namespace strata::core::net

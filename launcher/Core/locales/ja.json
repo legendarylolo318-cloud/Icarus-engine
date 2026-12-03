@@ -291,7 +291,7 @@
  "update.out": "Icarus {latest} が出ています（これは {current} です）",
  "update.releasePage": "リリースのページ",
  "setup.net-helper.label": "ヘルパー PC: モデルの一部を受け持つ、有線ネットワーク上の別の PC のアドレス",
- "setup.net-helper.hint": "（なし）例: 192.168.1.20",
+ "setup.net-helper.hint": "（自動）ペアリング済みのヘルパー PC、または例: 192.168.1.20。no: 使わない",
  "setup.net-helper.takes": "アドレス（HOST または HOST:PORT）か no",
  "setup.net-helper-insecure.label": "ヘルパーとの通信を暗号化しない（非推奨）",
  "setup.net-helper-insecure.about": "自分だけのネットワークでない限り、オフのままにしてください。暗号化による速度の低下は約 1% です。",

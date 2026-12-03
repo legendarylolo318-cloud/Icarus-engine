@@ -2986,7 +2986,7 @@
    "kind": "text",
    "place": "advanced",
    "pattern": "no|[A-Za-z0-9._-]+(:[0-9]{1,5})?",
-   "hint": "(none) e.g. 192.168.1.20",
+   "hint": "(automatic) the helper PC you paired, or e.g. 192.168.1.20; no: none",
    "takes": "an address (HOST or HOST:PORT) or no",
    "default": ""
   },

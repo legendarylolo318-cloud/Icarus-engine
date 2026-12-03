@@ -39,7 +39,7 @@ inline constexpr uint32_t kMaxTokens = 256;       ///< tokens per request (a dec
 inline constexpr uint32_t kMaxEntriesPerToken = 32;
 
 enum class Msg : uint16_t { Hello = 1, HelloOk = 2, Request = 3, Result = 4, Error = 5, Bye = 6, Hold = 7, HoldOk = 8, Verify = 9, VerifyOk = 10,
-                            AskHashes = 11, Hashes = 12, AskBlob = 13, Blob = 14, Ping = 15, Pong = 16 };
+                            AskHashes = 11, Hashes = 12, AskBlob = 13, Blob = 14, Ping = 15, Pong = 16, Info = 17, InfoOk = 18 };
 /// The element format of the rows on the wire.
 /// Act: each input row in the layer's CPU activation format (native_quant_act's bytes, a ggml vec_dot_type: Q8_K for the
 /// i-quants, Q8_0 / Q8_1 for others), which the worker's CPU kernels take as they are; only on the input side, and only
@@ -99,6 +99,12 @@ struct HoldServer {
 
 /// The host's measure of the link (Client::measure).
 struct LinkSpeed { double rtt_ms = 0, mb_s = 0; };
+
+/// What a worker says of itself before any model is named (setup's question, --net-info).
+struct MachineInfo { uint64_t ram_free = 0, vram_free = 0; uint32_t threads = 0; bool streams = false; };
+/// Asks the worker at `host`:`port` over `tls` (null: plain).  `refused`: something answered that is not a worker this
+/// machine may use.  A worker from before Info answers with an error (false, not refused).
+bool ask_machine(const std::string& host, uint16_t port, Tls* tls, MachineInfo& out, LinkSpeed* link, bool& refused, std::string& err);
 
 /// The host's end: one connection to one worker.
 class Client {

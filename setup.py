@@ -1977,9 +1977,9 @@ def family_repos(family: str, model: str | None = None) -> list[tuple[str, str]]
             ("model", "hiru2005/Sync-shared"), ("mmproj", "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF")]
     if fam.get("plain"):
         for m, d in fam.get("models", {}).items():
-            if model is None or m == model:
+            if (model is None or m == model) and d.get("repo"):   # none: the user's own files (--gguf)
                 out.append(("model", d["repo"]))
-        if fam.get("mmproj"):
+        if (fam.get("mmproj") or {}).get("repo"):
             out.append(("mmproj", fam["mmproj"]["repo"]))
     else:
         if (r := hf_repo(fam.get("hf", "").replace("{q}/", "").replace("{d}", ""))):
@@ -2300,6 +2300,11 @@ def ram_reserve_args(a) -> list:
     return ["--ram-reserve-mib", str(int(a.ram_reserve_gib * 1024))] if a.ram_reserve_gib else []
 
 
+# The GB of experts the helper PC holds that this setup found (find_helper); 0: none.  Only the checks of where a MoE
+# model's experts go count it: what this PC's own RAM must hold (a long context's cache, a dense model) does not.
+HELPER_GB = 0.0
+
+
 def engine_env(lib_dirs: list) -> dict:
     """The environment the engine's programs run in: its libraries first."""
     env = dict(os.environ)
@@ -2319,6 +2324,7 @@ def pair_helper(eng: Path, lib_dirs: list, address: str, yes: bool) -> bool:
     r = subprocess.run([str(eng / EXE), "--net-check", where], env=env, capture_output=True, text=True)
     if r.returncode == 0:
         ok(f"paired with the helper {where}")
+        remember_helper(address)
         return True
     if r.returncode != 3:
         warn(f"the helper {where} does not answer ({(r.stdout + r.stderr).strip()[:200]}): is it on, with {SETUP_CMD} "
@@ -2337,7 +2343,49 @@ def pair_helper(eng: Path, lib_dirs: list, address: str, yes: bool) -> bool:
         warn((r.stderr or r.stdout).strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else "not paired")
         return False
     ok(f"paired with the helper {where}")
+    remember_helper(address)
     return True
+
+
+def remember_helper(address: str) -> None:
+    """The helpers setup has paired this PC with, the last first: --net-helper left out takes the first that answers."""
+    s = load_settings()
+    known = [address, *[x for x in s.get("net_helpers", []) if x != address]][:4]
+    if s.get("net_helpers") != known:
+        s["net_helpers"] = known
+        save_settings(s)
+
+
+def find_helper(a, quiet: bool = False) -> None:
+    """Auto mode: the helper PC this setup plans with, into HELPER_GB and a.net_helper: the one --net-helper names, else the
+    first this PC was paired with that answers.  --net-helper no: none.  Nothing changes where there is no engine yet."""
+    global HELPER_GB
+    HELPER_GB = 0.0
+    eng = packaged_engine_dir()
+    if a.net_helper == "no" or not (eng / EXE).exists() or getattr(a, "net_helper_insecure", False):
+        return
+    stamp = eng / "BUILD.json"
+    dirs = list(json.loads(stamp.read_text(encoding="utf-8")).get("lib_dirs", [])) if stamp.exists() else []
+    for address in [a.net_helper] if a.net_helper else load_settings().get("net_helpers", []):
+        state, info = net_helper.ask_machine(eng / EXE, engine_env(dirs), address)
+        if state == "unpaired" and a.net_helper and not quiet and pair_helper(eng, dirs, address, a.yes):
+            state, info = net_helper.ask_machine(eng / EXE, engine_env(dirs), address)
+        if state != "ok":
+            if not quiet and (a.net_helper or state != "away"):
+                warn(f"the helper PC {address} is left out of the plan: " +
+                     {"unpaired": f"not paired ({SETUP_CMD} --pair-helper {address})",
+                      "old": "its Icarus is older: update it there"}.get(state, "it does not answer"))
+            continue
+        HELPER_GB = net_helper.expert_gb(info)
+        a.net_helper = address
+        if not quiet:
+            remember_helper(address)
+            ok(f"helper PC {address}: holds about {HELPER_GB:.0f} GB of a model's experts ({info['ram_free'] / 1e9:.0f} GB "
+               f"of RAM and {info['vram_free'] / 1e9:.0f} GB of VRAM free there; the link: {info['rtt_ms']:.2f} ms, "
+               f"{info['mb_s']:.0f} MB/s)")
+            if info["rtt_ms"] > 1.5 or info["mb_s"] < 40:
+                warn("the link to the helper PC is slow: use a cable between the two, not Wi-Fi")
+        return
 
 
 def net_helper_args(a, eng: Path, lib_dirs: list) -> list:
@@ -6996,7 +7044,7 @@ def low_ram_resident(model, ram, vram_gb, ctx=32768, kv="int8") -> bool:
     copied into RAM once (--resident-experts) instead of being read through the OS file cache (--mmap-experts, which
     a PC this short of RAM keeps re-reading from the SSD)."""
     rest = MODELS[model]["arena_gb"] - low_ram_gpu_gb(model, vram_gb, ctx, kv)
-    return ram >= rest + LOW_RAM_HEADROOM_GB
+    return HELPER_GB > 0 or ram >= rest + LOW_RAM_HEADROOM_GB   # (with a helper PC: what fits, the others to it)
 
 
 def minimum_setup_ram(family: str | None) -> float:
@@ -7017,7 +7065,7 @@ def setup_ram_stop(family: str | None, ram: float, need: float) -> None:
 
 def low_ram_fits(model, ram, vram_gb) -> bool:
     """In the low-RAM mode: the experts the GPU does not hold fit the RAM left beside the rest (as file cache)."""
-    return ram - 6 + max(0.0, vram_gb - 5 - MTP_VRAM_GB) >= MODELS[model]["arena_gb"]
+    return ram - 6 + max(0.0, vram_gb - 5 - MTP_VRAM_GB) + HELPER_GB >= MODELS[model]["arena_gb"]
 
 
 def model_file(fam: dict, model: str, i: int) -> str:
@@ -7147,12 +7195,13 @@ def size_fits(family: str, size: str, room: Room) -> bool:
             return room.gpu_gb >= dense_vram_gb(fam, d, min(DENSE_MIN_CTX, fam["max_context"]))
         if d.get("card_gb"):    # Inkling-2-Mini: every expert on one card (INKLING_CARD_GB; plain_vram is its less 5)
             return room.plain_vram + 5 >= d["card_gb"] and room.ram >= 8
-        return room.ram + room.plain_vram >= d["size"] / 1e9 + 8
+        return room.ram + room.plain_vram + HELPER_GB >= d["size"] / 1e9 + 8
     d = MODELS[size]
     if family == "sync":
         return room.ram >= d["ram_gb"] and (size != "Sync-S" or room.vram >= 12 or room.ram >= 48)
     if d.get("budget"):
-        return d["arena_gb"] + UNSLOTH_RAM_LEFT_GB <= room.ram
+        return d["arena_gb"] + UNSLOTH_RAM_LEFT_GB <= room.ram or \
+            (HELPER_GB > 0 and low_ram_fits(size, room.ram, room.vram))
     if room.ram >= d["ram_gb"]:
         return True
     gsq = family in TIERS and TIERS[family][2] == "gsq-rco"
@@ -9516,7 +9565,7 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
     model = a.model or names[int(ask("Which size?", [str(i) for i in range(1, len(names) + 1)], rec, a.yes)) - 1]
     d = models[model]
     own = bool(a.gguf_dir or d.get("custom"))          # the person's own files: never downloaded or marked
-    if not dense and ram + vram < d["size"] / 1e9 + 8:
+    if not dense and ram + vram + HELPER_GB < d["size"] / 1e9 + 8:
         warn(f"{model}'s {d['size'] / 1e9:.0f} GB of weights do not fit this PC's RAM and GPU with room to spare: "
              "the engine reads the experts neither holds from the model file through the OS file cache (slower)")
     ok(f"size: {model}")
@@ -10035,9 +10084,10 @@ OPTIONS = [
             takes="a number of GiB, 0 or more", cli={"metavar": "N"}),
     _option("net-helper", "Helper PC: the address of another PC on your wired network that keeps a part of the model",
             "another PC on the wired network that keeps and computes a part of the model this one would read from its "
-            "SSD (HOST or HOST:PORT; set up there with --helper on; no: none). Remembered for this model; "
+            "SSD (HOST or HOST:PORT; set up there with --helper on; no: none). Left out: the helper you "
+            "paired before, when it answers. Remembered for this model; "
             "docs/NET_EXPERTS.md",
-            kind="text", place="advanced", pattern=r"no|[A-Za-z0-9._-]+(:[0-9]{1,5})?", hint="(none) e.g. 192.168.1.20",
+            kind="text", place="advanced", pattern=r"no|[A-Za-z0-9._-]+(:[0-9]{1,5})?", hint="(automatic) the helper PC you paired, or e.g. 192.168.1.20; no: none",
             takes="an address (HOST or HOST:PORT) or no", cli={"metavar": "HOST[:PORT]|no"}),
     _option("net-helper-insecure", "Do not encrypt the link to the helper (not recommended)",
             "leave out the encryption and the pairing of the link to --net-helper (its worker needs --insecure too): "
@@ -10376,6 +10426,8 @@ def describe() -> dict:
     image models through tools/image/install.py).  With --gguf, the family of those files (CUSTOM) and what setup read
     of them ("custom"); the engine's verdict comes at the install."""
     ram = usable_ram_gb()                              # the fits with --ram-reserve-gib given with --describe
+    if ARGS is not None:
+        find_helper(ARGS, quiet=True)                  # a helper PC that answers counts in the fits, as in a setup
     found = gpus()
     # the card choose_gpus takes without --gpu: the supported one with the most VRAM
     usable = sorted([g for g in found if gpu_problem(g) is None], key=lambda x: (-round(x["vram_gb"]), x["index"]))
@@ -11163,6 +11215,7 @@ def main() -> int:
             mem = (f"unified memory: a {gpu['carve_gb']:.1f} GB BIOS carve-out (the GPU's own pool) + "
                    f"{gpu['shared_gb']:.0f} GB of the RAM reached through the GTT, {gpu['uma_gb']:.0f} GB in all")
         ok(f"GPU: {gpu['name']}, {mem}, PCI {gpu['pci']}, PCIe link " + (gpu["link"] or "not readable"))
+        find_helper(a)                                     # a helper PC: its memory counts in what fits
         if gpu.get("gfx") == STRIX_HALO_GFX and "uma_gb" in gpu:
             for line in strix_halo_notes(gpu, ram_gb()):
                 (warn if line.startswith("!") else say)(line.lstrip("!"))
@@ -11372,7 +11425,7 @@ def main() -> int:
         if MODELS[model].get("experimental"):
             warn(f"{model} is EXPERIMENTAL: part of its experts are read from the SSD while it answers, so it is "
                  "slower than the 2-3-bit models")
-        if ram < MODELS[model]["ram_gb"]:
+        if ram + HELPER_GB < MODELS[model]["ram_gb"]:
             confirm_risk(f"{model} needs {MODELS[model]['ram_gb']} GB of RAM or more; this PC has {ram:.0f} GB: "
                          f"its RAM budget would be {resident_budget_gib(model, ram, uma=bool(gpu.get('integrated')))} "
                          "GiB, so nearly every expert is "
@@ -11382,6 +11435,8 @@ def main() -> int:
                          "install it anyway", "  Install it anyway?")
             warn(f"installing {model} with {ram:.0f} GB of RAM, as you chose")
         budget = budget_choice(model, ram, a.resident_budget_gib, uma=bool(gpu.get("integrated")))
+        if HELPER_GB > 0 and a.resident_budget_gib is None:
+            budget = None     # the engine keeps what fits this PC's RAM and gives the helper PC the next most used ones
         # upstream 86ffdbeb1: on a unified-memory GPU whose own pool holds the experts, the expert cache takes them all
         # and nothing is pinned.  The GPU's own pool is the BIOS carve-out (the OS does not see it), not `uma_gb`: the
         # GTT pool is the RAM itself.  The dense weights and the buffers take their part of the carve-out first, so the
@@ -11394,7 +11449,7 @@ def main() -> int:
             ok(f"{model}'s experts fit the GPU's own memory ({own_gb:.0f} GB BIOS carve-out): the expert cache takes "
                "them all, no RAM copy is pinned")
             budget = None
-        else:
+        elif budget is not None:
             ok(f"RAM budget: {budget:g} GiB of {model}'s experts in RAM, the rest read from the model files on the SSD")
         if a.low_ram not in ("auto", "off"):
             warn(f"--low-ram {a.low_ram} does not apply to {model}: it always reads part of its experts from the files")

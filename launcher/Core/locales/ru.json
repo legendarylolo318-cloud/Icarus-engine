@@ -291,7 +291,7 @@
  "update.out": "Вышел Icarus {latest} (у вас {current})",
  "update.releasePage": "Страница выпуска",
  "setup.net-helper.label": "ПК-помощник: адрес другого ПК в вашей проводной сети, который хранит часть модели",
- "setup.net-helper.hint": "(нет) напр. 192.168.1.20",
+ "setup.net-helper.hint": "(авто) сопряжённый помощник или напр. 192.168.1.20; no: нет",
  "setup.net-helper.takes": "адрес (HOST или HOST:PORT) или no",
  "setup.net-helper-insecure.label": "Не шифровать связь с помощником (не рекомендуется)",
  "setup.net-helper-insecure.about": "Оставьте выключенным, если сеть не только ваша: шифрование стоит около 1 % скорости.",
