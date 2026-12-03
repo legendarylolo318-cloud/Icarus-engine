@@ -7,7 +7,7 @@
 #
 #   tools/package/portable.sh build/pkg/ubuntu26.04-free/xestrata-free_VERSION_amd64.deb
 #
-# Out: xestrata-VARIANT-VERSION-linux-x86_64.tar.zst beside the deb.  Ubuntu's libssl, libcrypto, libblosc2 and libhwloc go
+# Out: icarus-VARIANT-VERSION-linux-x86_64.tar.zst beside the deb.  Ubuntu's libssl, libcrypto, libblosc2 and libhwloc go
 # in (free software, their texts in licenses/), GPU makers' libraries and drivers do not.
 set -eu
 [ $# -eq 1 ] && [ -f "$1" ] || { echo "usage: $0 DEB" >&2; exit 2; }
@@ -22,7 +22,7 @@ bsdtar -xf "$deb" -C "$work/deb"
 bsdtar -xf "$work"/deb/data.tar.* -C "$work/deb"
 name=$(bsdtar -xOf "$work"/deb/control.tar.* ./control | sed -n 's/^Package: *//p')
 version=$(bsdtar -xOf "$work"/deb/control.tar.* ./control | sed -n 's/^Version: *//p')
-out=$work/$name-$version-linux-x86_64
+out=$work/icarus-${name#xestrata-}-$version-linux-x86_64
 engine=$(find "$work/deb/usr/lib" -type d -path '*/xestrata/engine')
 mkdir -p "$out/licenses"
 cp -R "$work/deb/usr/share/xestrata" "$out/app"
@@ -38,7 +38,7 @@ mv "$work"/libs/*.so* "$out/app/engine/lib/"
 mv "$work"/libs/LICENSE-* "$out/licenses/"
 # the engine's folder is the program's own here (the Windows 7z's PACKAGED record has it relative too)
 printf '{"engine": "engine", "version": "%s", "portable": true}\n' "$version" > "$out/app/PACKAGED"
-find "$out/app/engine" -type f \( -name 'xestrata-*' -o -name '*.so*' \) -exec objdump -T {} + 2> /dev/null |
+find "$out/app/engine" -type f \( -name 'icarus-*' -o -name '*.so*' \) -exec objdump -T {} + 2> /dev/null |
   grep -oE 'GLIBC_2\.[0-9]+' | sort -uV | tail -n 1 | sed 's/GLIBC_//' > "$out/GLIBC"
 cp "$root/NOTICE" "$out/NOTICE"
 cp "$root/requirements.txt" "$out/requirements.txt"

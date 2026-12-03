@@ -175,6 +175,62 @@ class Plan(unittest.TestCase):
         self.assertTrue(setup.size_fits("unsloth", size, room))
         self.assertTrue(setup.low_ram_resident(size, 30.0, 16.0))
 
+    def test_a_link_too_slow_to_help_is_left_out_unless_named(self):
+        slow = {**self.INFO, "rtt_ms": 9.0}
+        self.assertIsNone(self.find({"a": ("ok", slow)}, known=["a"]).net_helper)
+        self.assertEqual("b", self.find({"a": ("ok", slow), "b": ("ok", self.INFO)}, known=["a", "b"]).net_helper)
+        self.assertEqual("a", self.find({"a": ("ok", slow)}, net_helper="a").net_helper)
+
+    def test_find_takes_the_paired_one_and_its_faster_address(self):
+        answers = {"new": ("unpaired", {}), "wifi": ("ok", {**self.INFO, "mb_s": 30}), "wire": ("ok", self.INFO)}
+        with mock.patch.object(setup.net_helper, "look_for_helpers", return_value=["adb", *answers]):
+            a = self.find(answers, net_helper="find")
+            self.assertEqual("wire", a.net_helper)
+            self.assertFalse(a.net_helper_auto)
+        with mock.patch.object(setup.net_helper, "look_for_helpers", return_value=["adb"]):
+            self.assertIsNone(self.find({}, net_helper="find").net_helper)
+
+    def test_dropped_where_it_cannot_help(self):
+        plain = next(f for f, d in setup.FAMILIES.items() if d.get("plain") and not d.get("dense"))
+        size = next(iter(setup.FAMILIES[plain]["models"]))
+
+        def drop(room, auto=True, cards=1):
+            setup.HELPER_GB = 20.0
+            a = types.SimpleNamespace(net_helper="pc", net_helper_auto=auto)
+            setup.drop_helper(a, plain, size, room, cards)
+            return a.net_helper, setup.HELPER_GB
+        big, small = setup.Room(4096.0, 4096.0, 4096.0, 4096.0), setup.Room(1.0)
+        self.assertEqual((None, 0.0), drop(big))                          # fits this PC: faster alone
+        self.assertEqual(("pc", 20.0), drop(big, auto=False))             # the user named it
+        self.assertEqual(("pc", 20.0), drop(small))
+        self.assertEqual((None, 0.0), drop(small, cards=2))
+        self.assertEqual((None, 0.0), drop(small._replace(on_cpu=True), auto=False))
+
+    def test_every_setup_writes_the_helper_into_the_settings(self):
+        # the Flash-Next setup once planned with the helper's memory and left --net-experts out
+        text = Path(setup.__file__).read_text(encoding="utf-8")
+        self.assertEqual(text.count("    args += ram_reserve_args(a)\n"),
+                         text.count("    args += ram_reserve_args(a)\n    args += net_helper_args(a, eng, lib_dirs)\n"))
+
+
+class Reserve(unittest.TestCase):
+    def test_a_card_with_a_screen_keeps_room_for_the_desktop(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(setup, "ok"), \
+                mock.patch.object(setup, "gpu_drives_display", return_value=False):
+            out = Path(d, "0000:04:00.0", "drm", "card2", "card2-HDMI-A-1")
+            out.mkdir(parents=True)
+            (out / "enabled").write_text("enabled\n")
+            (out / "status").write_text("connected\n")
+            g = {"pci": "0000:04:00.0"}
+            self.assertTrue(setup.screen_on(g, d))
+            self.assertFalse(setup.screen_on({"pci": "0000:05:00.0"}, d))
+            for screen, gb, want in ((True, 16, ["--vram-reserve-mib", "2236"]), (True, 8, []), (False, 16, [])):
+                args: list = []
+                with mock.patch.object(setup, "screen_on", return_value=screen), \
+                        mock.patch.object(setup, "gpu_expert_vram", return_value=gb):
+                    setup.auto_reserve(args, g)
+                self.assertEqual(want, args)
+
 
 if __name__ == "__main__":
     unittest.main()

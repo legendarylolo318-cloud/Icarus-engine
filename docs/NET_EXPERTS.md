@@ -15,9 +15,9 @@ A model whose experts do not fit one machine's VRAM and RAM can keep some of the
 
 ### With setup (Linux with systemd)
 
-`xestrata` is the packages' command; from the source it is `./setup.sh`.
+`icarus` is the packages' command; from the source it is `./setup.sh`.
 
-The easiest way to install it on any current Linux (Ubuntu 26.04, Fedora 44, Arch or newer; glibc 2.43) is the portable archive, which needs no administrator rights: unpack it, and run `./install.sh` in it. On a PC that is to be a helper, `./install.sh --helper` installs it, turns the helper on and shows the pairing code. There is an archive for AMD and Intel GPUs (`xestrata-free`) and one for NVIDIA's (`xestrata-contrib`). `./install.sh --uninstall` takes it out again. [BUILD.md](BUILD.md#the-portable-archive) says how the archives are made.
+The easiest way to install it on any current Linux (Ubuntu 26.04, Fedora 44, Arch or newer; glibc 2.43) is the portable archive, which needs no administrator rights: unpack it, and run `./install.sh` in it. On a PC that is to be a helper, `./install.sh --helper` installs it, turns the helper on and shows the pairing code. There is an archive for AMD and Intel GPUs (`icarus-free`) and one for NVIDIA's (`icarus-contrib`). `./install.sh --uninstall` takes it out again. [BUILD.md](BUILD.md#the-portable-archive) says how the archives are made.
 
 On the helper, with Icarus installed (no model is needed):
 
@@ -37,9 +37,13 @@ On the host, when you set the model up or start it:
 icarus --net-helper HELPER_ADDRESS
 ```
 
+Instead of an address, `--net-helper find` looks for the helper on this PC's own network (it tries port 5555 on each address there, and neither PC announces itself); `--pair-helper find` does the same.
+
+Without `--net-helper`, setup takes the helper you paired before when it answers. It leaves it out when the model fits this PC alone (a model that does not need the network is faster without it), when the model is dense, runs on the CPU or is split over several GPUs, and when the link is too slow to help (a round trip over 5 ms or under 5 MB/s: an estimate). `--net-helper ADDRESS` takes it in spite of the size or the link.
+
 The address is remembered for that model. Setup checks the pairing and asks for the code. `--net-helper no` takes the helper out again, and `--pair-helper ADDRESS` only pairs. In the window, "Helper PC ..." has the helper's buttons and the pairing, and the address and the encryption switch are under Advanced.
 
-Setup still recommends a model by this machine's memory alone: choose the larger model yourself.
+Setup counts the memory of a paired helper that answers when it says which models fit and picks the RAM mode.
 
 ### By hand
 

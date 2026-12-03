@@ -1471,17 +1471,17 @@ void attach_prompt_helper(strata::prefill::Prefill& sp, strata::core::RemoteExpe
     }
     if (rows <= 0) {
         if (l0 <= 0.0 || lh <= 0.0)
-            std::fprintf(stderr, "xestrata %s: the helper GPU takes no share of the prompt's experts%s\n", who,
+            std::fprintf(stderr, "icarus %s: the helper GPU takes no share of the prompt's experts%s\n", who,
                          strata::env_get("PREFILL_HELPER_ROWS") ? " (XESTRATA_PREFILL_HELPER_ROWS)" : ": a link was not read");
         return;
     }
     std::string err;
     if (!sp.set_helper(&helper, rows, err)) {
-        std::fprintf(stderr, "xestrata %s: the helper GPU's prompt share: %s; this GPU streams those experts\n", who,
+        std::fprintf(stderr, "icarus %s: the helper GPU's prompt share: %s; this GPU streams those experts\n", who,
                      err.c_str());
         return;
     }
-    std::fprintf(stderr, "xestrata %s: the helper GPU computes the prompt's experts it holds that at most %lld of a chunk's "
+    std::fprintf(stderr, "icarus %s: the helper GPU computes the prompt's experts it holds that at most %lld of a chunk's "
                          "tokens route to (links %.1f and %.1f GB/s)\n", who, (long long) rows, l0, lh);
 }
 
@@ -2320,7 +2320,7 @@ static void arm_share_rule(double link_gbps, const strata::core::ModelGeometry& 
         if (e_max != nullptr) r.limit = std::max<int64_t>(sr::kShareLimitDefault, std::strtoll(e_max, nullptr, 10));
         if (e_nt != nullptr) r.nt = (int) std::max(0l, std::strtol(e_nt, nullptr, 10));
         strata::prefill::set_cpu_share_rule(r.limit, r.nt);
-        std::fprintf(stderr, "xestrata %s: CPU share rule, set by hand: chunks up to %lld tokens take the share, experts "
+        std::fprintf(stderr, "icarus %s: CPU share rule, set by hand: chunks up to %lld tokens take the share, experts "
                              "of up to %d tokens go to the CPU\n",
                      who, (long long) std::max<int64_t>(r.limit, sr::kShareLimitDefault),
                      std::max(r.nt, (int) strata::kernels::cpu::MAXT));
@@ -2328,7 +2328,7 @@ static void arm_share_rule(double link_gbps, const strata::core::ModelGeometry& 
     }
     if (!r.arm) return;
     strata::prefill::set_cpu_share_rule(r.limit, r.nt);
-    std::fprintf(stderr, "xestrata %s: CPU share rule: the link reads %.1f GB/s and %lld of %lld experts are not on the "
+    std::fprintf(stderr, "icarus %s: CPU share rule: the link reads %.1f GB/s and %lld of %lld experts are not on the "
                          "card (%.1f GB, a stream floor of %.0f ms), %d pool workers: chunks up to %lld tokens take the "
                          "share, experts of up to %d tokens go to the CPU (XESTRATA_PREFILL_CPU_SHARE_AUTO=0 keeps 3,072 "
                          "and %d)\n",
@@ -2482,7 +2482,7 @@ int main(int argc, char** argv) {
     // touched (upstream b7dd070d)
     for (int i = 1; i < argc && i < 3; ++i) {
         if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-V") == 0) {
-            std::printf("xestrata %s\n", STRATA_VERSION);
+            std::printf("icarus %s\n", STRATA_VERSION);
             return 0;
         }
     }

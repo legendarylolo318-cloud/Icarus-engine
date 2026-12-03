@@ -6,11 +6,13 @@ command.  docs/NET_EXPERTS.md is the user's guide.  Linux with systemd; elsewher
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import shutil
 import socket
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 UNIT = "icarus-helper.service"
@@ -150,6 +152,45 @@ def split_address(text: str) -> tuple[str, int] | None:
     if not host or ":" in host or not port.isdigit() or not 0 < int(port) < 65536:
         return None
     return host, int(port)
+
+
+def networks() -> list[ipaddress.IPv4Interface]:
+    """This PC's private networks on its own adapters (no VPN, no container), those larger than 1,022 addresses cut to the
+    256 around this PC's.  Where the adapters cannot be read (not Linux): the network that reaches others, as a /24."""
+    found: list[ipaddress.IPv4Interface] = []
+    try:
+        r = subprocess.run(["ip", "-j", "-4", "addr"], capture_output=True, text=True, timeout=10)
+        for link in json.loads(r.stdout):
+            if Path("/sys/class/net", link["ifname"], "device").exists():
+                found += [ipaddress.IPv4Interface(f"{x['local']}/{x['prefixlen']}") for x in link["addr_info"]]
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError):
+        found = []
+    found = found or [ipaddress.IPv4Interface(f"{x}/24") for x in addresses()]
+    return [x if x.network.prefixlen >= 22 else ipaddress.IPv4Interface(f"{x.ip}/24")
+            for x in found if x.ip.is_private and not x.ip.is_loopback]
+
+
+def look_for_helpers(port: int = PORT, wait: float = 0.5) -> list[str]:
+    """The addresses on this PC's networks where the helper's port is open (--net-helper find).  Only a connection that is
+    closed again: what answers there is asked afterwards (ask_machine).  Nothing is announced by either PC."""
+    def opens(host: str) -> str:
+        try:
+            with socket.create_connection((host, port), timeout=wait):
+                return host
+        except OSError:
+            return ""
+    own = networks()
+    here = {str(x.ip) for x in own}
+    hosts = sorted({str(h) for x in own for h in x.network.hosts()} - here)
+    with ThreadPoolExecutor(128) as pool:
+        return [h for h in pool.map(opens, hosts) if h]
+
+
+def too_slow(info: dict) -> bool:
+    """A link on which the helper is no help: a round trip a layer at 5 ms is 4 tokens/s for a model of 50 layers without
+    drafts.  An estimate, not measured; a slower cable or Wi-Fi under it still helped a model read from the SSD
+    (Qwen3.8 UD-IQ4_XS: 7.4 tok/s alone, about 9 over Wi-Fi, 2026-12-02)."""
+    return info.get("rtt_ms", 0) > 5 or info.get("mb_s", 1e9) < 5
 
 
 def ask_machine(exe: Path, env: dict, address: str, timeout: float = 30.0) -> tuple[str, dict]:

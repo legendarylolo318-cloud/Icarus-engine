@@ -2357,35 +2357,87 @@ def remember_helper(address: str) -> None:
 
 
 def find_helper(a, quiet: bool = False) -> None:
-    """Auto mode: the helper PC this setup plans with, into HELPER_GB and a.net_helper: the one --net-helper names, else the
-    first this PC was paired with that answers.  --net-helper no: none.  Nothing changes where there is no engine yet."""
+    """Auto mode: the helper PC this setup plans with, into HELPER_GB and a.net_helper: the one --net-helper names, the one
+    --net-helper find finds on the network, else the first this PC was paired with that answers over a usable link (then
+    a.net_helper_auto: drop_helper may take it out again).  --net-helper no: none.  Nothing changes where there is no
+    engine yet."""
     global HELPER_GB
     HELPER_GB = 0.0
+    a.net_helper_auto = False
     eng = packaged_engine_dir()
     if a.net_helper == "no" or not (eng / EXE).exists() or getattr(a, "net_helper_insecure", False):
+        if a.net_helper == "find":                         # no engine to ask them with yet
+            a.net_helper = None
+            if not quiet:
+                warn(f"--net-helper find: the engine is not here yet.  Run {SETUP_CMD} --setup --net-helper find once this "
+                     "setup is done")
         return
     stamp = eng / "BUILD.json"
     dirs = list(json.loads(stamp.read_text(encoding="utf-8")).get("lib_dirs", [])) if stamp.exists() else []
-    for address in [a.net_helper] if a.net_helper else load_settings().get("net_helpers", []):
+    if a.net_helper == "find":
+        a.net_helper = None if quiet else found_helper(eng, dirs, a.yes)
+    named = a.net_helper
+    for address in [named] if named else load_settings().get("net_helpers", []):
         state, info = net_helper.ask_machine(eng / EXE, engine_env(dirs), address)
-        if state == "unpaired" and a.net_helper and not quiet and pair_helper(eng, dirs, address, a.yes):
+        if state == "unpaired" and named and not quiet and pair_helper(eng, dirs, address, a.yes):
             state, info = net_helper.ask_machine(eng / EXE, engine_env(dirs), address)
         if state != "ok":
-            if not quiet and (a.net_helper or state != "away"):
+            if not quiet and (named or state != "away"):
                 warn(f"the helper PC {address} is left out of the plan: " +
                      {"unpaired": f"not paired ({SETUP_CMD} --pair-helper {address})",
                       "old": "its Icarus is older: update it there"}.get(state, "it does not answer"))
             continue
+        link = f"{info['rtt_ms']:.2f} ms, {info['mb_s']:.0f} MB/s"
+        if not named and net_helper.too_slow(info):
+            if not quiet:
+                warn(f"the helper PC {address} is left out: the link to it is too slow to help ({link}).  Use a cable; "
+                     f"--net-helper {address} takes it all the same")
+            continue
         HELPER_GB = net_helper.expert_gb(info)
-        a.net_helper = address
+        a.net_helper, a.net_helper_auto = address, not named
         if not quiet:
             remember_helper(address)
             ok(f"helper PC {address}: holds about {HELPER_GB:.0f} GB of a model's experts ({info['ram_free'] / 1e9:.0f} GB "
-               f"of RAM and {info['vram_free'] / 1e9:.0f} GB of VRAM free there; the link: {info['rtt_ms']:.2f} ms, "
-               f"{info['mb_s']:.0f} MB/s)")
+               f"of RAM and {info['vram_free'] / 1e9:.0f} GB of VRAM free there; the link: {link})")
             if info["rtt_ms"] > 1.5 or info["mb_s"] < 40:
                 warn("the link to the helper PC is slow: use a cable between the two, not Wi-Fi")
         return
+
+
+def found_helper(eng: Path, dirs: list, yes: bool) -> str | None:
+    """--net-helper find: the helper on this PC's network, one this PC is paired with before one it is not."""
+    say("  looking for a helper PC on your network ...")
+    got = {h: net_helper.ask_machine(eng / EXE, engine_env(dirs), h) for h in net_helper.look_for_helpers()}
+    states = {h: g[0] for h, g in got.items() if g[0] != "away"}
+    # a PC on a cable and on Wi-Fi answers at both its addresses: the faster link first
+    there = sorted(states, key=lambda h: (("ok", "unpaired", "old").index(states[h]), -got[h][1].get("mb_s", 0)))
+    if not there:
+        warn(f"no helper PC answered.  On the other PC: {SETUP_CMD} --helper on, and open its firewall as it says; or name "
+             "it with --net-helper ADDRESS")
+        return None
+    if states[there[0]] == "ok" or len(there) == 1 or yes:
+        ok(f"found a helper PC: {there[0]}")
+        return there[0]
+    for i, h in enumerate(there, 1):
+        say(f"  {i}) {h}")
+    return there[int(ask("Which helper PC?", [str(i) for i in range(1, len(there) + 1)], "1", yes)) - 1]
+
+
+def drop_helper(a, family: str, model: str, room: Room, cards: int = 1) -> None:
+    """The helper PC is left out where it cannot help: a dense model, a model on the CPU and a layer split have no experts
+    for it, and (where setup chose it by itself) one whose weights fit this PC answers faster without a network."""
+    global HELPER_GB
+    if not a.net_helper or a.net_helper == "no":
+        return
+    none = room.on_cpu or cards > 1 or bool(FAMILIES[family].get("dense"))
+    had, HELPER_GB = HELPER_GB, 0.0
+    if none or (getattr(a, "net_helper_auto", False) and size_fits(family, model, room)):
+        ok(f"the helper PC {a.net_helper} is not used: " +
+           (f"{model} gives it nothing to compute" if none else f"{model} fits this PC, which is faster alone "
+            f"(--net-helper {a.net_helper} uses it all the same)"))
+        a.net_helper = None
+        return
+    HELPER_GB = had
 
 
 def net_helper_args(a, eng: Path, lib_dirs: list) -> list:
@@ -2889,9 +2941,9 @@ def distro_family() -> str:
 
 def amd_elsewhere() -> str:
     """Where an AMD GPU that this distribution's rocBLAS lacks runs: Fedora's rocBLAS (44's as 45's) has code for
-    more of them (README.md, "AMD GPUs")."""
-    return ("see README.md (AMD GPUs)" if distro_id() == "fedora" else
-            "Fedora 44's or 45's has code for more AMD GPUs (README.md, AMD GPUs)")
+    more of them (docs/INSTALL.md, "AMD GPUs")."""
+    return ("see docs/INSTALL.md (AMD GPUs)" if distro_id() == "fedora" else
+            "Fedora 44's or 45's has code for more AMD GPUs (docs/INSTALL.md, AMD GPUs)")
 
 
 # The distribution packages that building and running XeStrata from the source needs (docs/BUILD.md, "Packages"), by
@@ -3283,7 +3335,7 @@ def check_igc(makers: set) -> None:
         return
     warn(f"Intel's compiler (IGC {v}) has a bug Icarus works around at the engine's start: the decode of short "
          "prompts is up to 10% slower. For full speed, use Fedora 44 or 45 (their IGC is 2.32 or later), or "
-         "install with Podman (Fedora 45 inside: README, Install)")
+         "install with Podman (Fedora 45 inside: docs/INSTALL.md, Podman)")
     lts = ubuntu_lts()
     if lts:
         if hwe_kernel(lts):
@@ -3413,7 +3465,7 @@ def check_level_zero(makers: set, yes: bool = False, explicit: bool = False) -> 
         warn(f"the Level Zero driver (build {build}) predates the fix for refusing device memory while the VRAM is "
              "free (the engine can fail to start; only a host reboot clears the card), and the GA kernel's xe "
              "driver is the older one: move to the HWE kernel and the graphics PPA, or use Fedora 44 or 45 / Podman "
-             f"(README, Install){again}")
+             f"(docs/INSTALL.md){again}")
         say_driver_update(lts)
     else:
         warn(f"the Level Zero driver (build {build}) predates the fix for refusing device memory while the VRAM is "
@@ -6956,6 +7008,34 @@ def desktop_reserve_note() -> list[str]:
             "  (remembered for this model; the expert cache gets ~2.3 GB less, a few % of speed)"]
 
 
+# Icarus: --vram-reserve-mib by itself on a card of 12 GB or more with a screen on it.  The engine counts it at the load;
+# what it prepares while it answers takes 350 to 700 MiB of it (RX 9070 XT, 2026-12-02: with 1536, 1185 MiB were left with
+# Ornith-1.5-122B and 831 with Qwen3.8 UD-IQ4_XS), so this leaves about 1.5 GB.
+AUTO_RESERVE_MIB = 2236
+
+
+def auto_reserve(args: list, g: dict) -> bool:
+    """Where the user gave no --vram-reserve-mib: a card that also draws a screen keeps 1.5 GB for the desktop instead of
+    the engine's 700 MiB, so that a browser or a video beside the model does not
+    push the expert cache out of VRAM.  A smaller card needs the room for the experts: the tips below speak of it."""
+    if not (gpu_drives_display(g) or screen_on(g)) or gpu_expert_vram(g) < 12 - 0.5:
+        return False
+    mib = str(AUTO_RESERVE_MIB)
+    if "--vram-reserve-mib" in args[:-1]:
+        args[args.index("--vram-reserve-mib") + 1] = mib
+    else:
+        args += ["--vram-reserve-mib", mib]
+    ok("VRAM: about 1.5 GB kept free for the desktop (this card has a screen on it; "
+       f"--vram-reserve-mib {mib}, N sets it)")
+    return True
+
+
+def screen_on(g: dict, root: str = "/sys/bus/pci/devices") -> bool:
+    """Linux: one of the card's outputs has a screen that is in use (every maker's driver lists them the same way)."""
+    return any((p / "enabled").read_text().strip() == "enabled" and (p / "status").read_text().strip() == "connected"
+               for p in Path(root, str(g.get("pci") or "none"), "drm").glob("card*/card*-*") if (p / "enabled").exists())
+
+
 def gpu_drives_display(g) -> bool:
     """upstream #779: True when nvidia-smi says this NVIDIA card has a display attached (display_active Enabled): its
     desktop needs VRAM too, and a full expert cache beside it has crashed laptops."""
@@ -7063,9 +7143,16 @@ def setup_ram_stop(family: str | None, ram: float, need: float) -> None:
     fail(f"RAM: {ram:.0f} GB - the smallest model needs about {need} GB", hint)
 
 
-def low_ram_fits(model, ram, vram_gb) -> bool:
-    """In the low-RAM mode: the experts the GPU does not hold fit the RAM left beside the rest (as file cache)."""
-    return ram - 6 + max(0.0, vram_gb - 5 - MTP_VRAM_GB) + HELPER_GB >= MODELS[model]["arena_gb"]
+# With a helper PC: the share of a size's experts, the least used ones, that may be left to the SSD and the size still be
+# recommended.  Qwen3.8 UD-IQ4_XS on an RX 9070 XT with 31 GB of RAM and a helper of 20 GB is short of about 9% by this
+# estimate and answers at 43 to 45 tokens/s (2026-12-02, an NVMe SSD); not measured on another PC.
+HELPER_SSD_SHARE = 0.1
+
+
+def low_ram_fits(model, ram, vram_gb, ssd_share=0.0) -> bool:
+    """In the low-RAM mode: the experts the GPU does not hold fit the RAM left beside the rest (as file cache), but for
+    `ssd_share` of them."""
+    return ram - 6 + max(0.0, vram_gb - 5 - MTP_VRAM_GB) + HELPER_GB >= (1 - ssd_share) * MODELS[model]["arena_gb"]
 
 
 def model_file(fam: dict, model: str, i: int) -> str:
@@ -7201,7 +7288,7 @@ def size_fits(family: str, size: str, room: Room) -> bool:
         return room.ram >= d["ram_gb"] and (size != "Sync-S" or room.vram >= 12 or room.ram >= 48)
     if d.get("budget"):
         return d["arena_gb"] + UNSLOTH_RAM_LEFT_GB <= room.ram or \
-            (HELPER_GB > 0 and low_ram_fits(size, room.ram, room.vram))
+            (HELPER_GB > 0 and low_ram_fits(size, room.ram, room.vram, HELPER_SSD_SHARE))
     if room.ram >= d["ram_gb"]:
         return True
     gsq = family in TIERS and TIERS[family][2] == "gsq-rco"
@@ -7856,7 +7943,7 @@ def choices_from_config(cfg_path: Path) -> dict:
             "split_pci": [cfg.get("gpu_pci"), *cfg["split_pci"]] if cfg.get("split_pci") else None,
             # #493: --vram-reserve-mib given at setup (images write the default 700 themselves)
             "vram_reserve_mib": reserve if reserve is not None and (
-                vis is None or reserve != VISION["gpu"]["reserve_mib"]) else None,
+                vis is None or reserve != VISION["gpu"]["reserve_mib"]) and reserve != AUTO_RESERVE_MIB else None,
             "ram_reserve_gib": int(rr) / 1024 if rr.isdigit() and int(rr) > 0 else None,
             "net_helper": val("--net-experts"), "net_helper_insecure": "--net-experts-insecure" in a}
 
@@ -8727,6 +8814,8 @@ def start(cfg_path: Path, port: int | None, gpu: int | list | None = None, open_
         ok(f"saved for this model: {reserve} MiB of VRAM kept free for other programs (--vram-reserve-mib)")
     helper = keep.pop("net_helper", None)              # another PC's share, engine arguments too
     insecure = bool(keep.pop("net_helper_insecure", None))
+    if helper == "find":
+        helper = found_helper(Path(cfg["exe"]).parent, list(cfg.get("lib_dirs") or []), yes)
     if helper is not None:
         if helper != "no" and not insecure:
             pair_helper(Path(cfg["exe"]).parent, list(cfg.get("lib_dirs") or []), helper, yes)
@@ -9564,6 +9653,7 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
     rec = str(names.index(recommend_size(family, room_of(ram, cards), names)) + 1)
     model = a.model or names[int(ask("Which size?", [str(i) for i in range(1, len(names) + 1)], rec, a.yes)) - 1]
     d = models[model]
+    drop_helper(a, family, model, room_of(ram, cards), len(sel))
     own = bool(a.gguf_dir or d.get("custom"))          # the person's own files: never downloaded or marked
     if not dense and ram + vram + HELPER_GB < d["size"] / 1e9 + 8:
         warn(f"{model}'s {d['size'] / 1e9:.0f} GB of weights do not fit this PC's RAM and GPU with room to spare: "
@@ -9783,6 +9873,8 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
         args += ["--vram-reserve-mib", str(a.vram_reserve_mib)]
     elif vision != "none":
         args += ["--vram-reserve-mib", str(VISION[vision]["reserve_mib"])]
+    if a.vram_reserve_mib is None and not on_cpu:
+        auto_reserve(args, gpu)
     args += ram_reserve_args(a)
     args += net_helper_args(a, eng, lib_dirs)
     # --kv: the KV cache's precision, as far as the model's engine path takes it
@@ -10084,11 +10176,12 @@ OPTIONS = [
             takes="a number of GiB, 0 or more", cli={"metavar": "N"}),
     _option("net-helper", "Helper PC: the address of another PC on your wired network that keeps a part of the model",
             "another PC on the wired network that keeps and computes a part of the model this one would read from its "
-            "SSD (HOST or HOST:PORT; set up there with --helper on; no: none). Left out: the helper you "
-            "paired before, when it answers. Remembered for this model; "
+            "SSD (HOST or HOST:PORT; set up there with --helper on; find: look for one on the network; no: none). Left "
+            "out: the helper you paired before, when it answers and the model does not fit this PC alone. Remembered for "
+            "this model; "
             "docs/NET_EXPERTS.md",
             kind="text", place="advanced", pattern=r"no|[A-Za-z0-9._-]+(:[0-9]{1,5})?", hint="(automatic) the helper PC you paired, or e.g. 192.168.1.20; no: none",
-            takes="an address (HOST or HOST:PORT) or no", cli={"metavar": "HOST[:PORT]|no"}),
+            takes="an address (HOST or HOST:PORT), find or no", cli={"metavar": "HOST[:PORT]|find|no"}),
     _option("net-helper-insecure", "Do not encrypt the link to the helper (not recommended)",
             "leave out the encryption and the pairing of the link to --net-helper (its worker needs --insecure too): "
             "anyone on the network can then read what is sent; encryption costs about 1%% of the speed",
@@ -10641,6 +10734,8 @@ def setup_sync(a, family: str, model: str, gpu: dict, sel: list, found: list, gp
             args[args.index("--vram-reserve-mib") + 1] = str(a.vram_reserve_mib)
         else:
             args += ["--vram-reserve-mib", str(a.vram_reserve_mib)]
+    else:
+        auto_reserve(args, gpu)
     args += ram_reserve_args(a)
     args += net_helper_args(a, eng, lib_dirs)
     cfg: dict[str, Any] = {"exe": str(eng / EXE), "args": args, "cwd": str(STATE),
@@ -11000,6 +11095,10 @@ def main() -> int:
         dirs = list(json.loads(stamp.read_text(encoding="utf-8")).get("lib_dirs", [])) if stamp.exists() else []
         if not (eng / EXE).exists():
             fail(f"{eng / EXE} is not there", "set Icarus up on this PC first")
+        if a.pair_helper == "find":
+            a.pair_helper = found_helper(eng, dirs, a.yes)
+            if a.pair_helper is None:
+                return 1
         return 0 if pair_helper(eng, dirs, a.pair_helper, a.yes) else 1
     if a.remove_data:
         return remove_data()
@@ -11418,6 +11517,7 @@ def main() -> int:
     if have_size is not None:   # setup run again: the installed size, whatever is recommended for a first install
         rec = str(names.index(have_size) + 1)
     model = a.model or names[int(ask("Which size?", [str(i) for i in range(1, len(names) + 1)], rec, a.yes)) - 1]
+    drop_helper(a, family, model, room_of(ram, [gpu] + [gpu_info(i) for i in sel[1:]]), len(sel))
     budget = None
     if MODELS[model].get("budget"):
         # Unsloth's UD-Q4_K_XL and UD-IQ4_XS: a RAM budget of their experts, the rest read from the GGUF files in place
@@ -11893,6 +11993,7 @@ def main() -> int:
         ok(f"VRAM kept free for other programs: {a.vram_reserve_mib} MiB (--vram-reserve-mib; the expert cache takes "
            "that much less)")
     args += ram_reserve_args(a)
+    args += net_helper_args(a, eng, lib_dirs)
     if 0 < gpu_expert_vram(gpu) < SMALL_CARD_GB:
         # #496, #41: on a 6 GB card the expert cache can get no room at all; the engine lowers its own reserve when
         # that is what it takes, and says what is short when even that is not enough.  Setup names the models instead.
@@ -11903,7 +12004,7 @@ def main() -> int:
     elif gpu.get("vendor") == "amd" and a.vram_reserve_mib is None and linux_desktop():
         for line in desktop_reserve_note():              # upstream #560 #516: a recommendation: nothing changes
             say("  " + line)
-    if a.vram_reserve_mib is None and gpu_drives_display(gpu):
+    if a.vram_reserve_mib is None and not auto_reserve(args, gpu) and gpu_drives_display(gpu):
         say("  tip: this card drives a display. If the PC freezes or the screen goes black once the model is loaded "
             f"(upstream #779), keep more VRAM free: run setup again with --vram-reserve-mib {DISPLAY_RESERVE_MIB}")
     if esp is not None:
