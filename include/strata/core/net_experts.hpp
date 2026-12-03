@@ -40,7 +40,8 @@ inline constexpr uint32_t kMaxTokens = 256;       ///< tokens per request (a dec
 inline constexpr uint32_t kMaxEntriesPerToken = 32;
 
 enum class Msg : uint16_t { Hello = 1, HelloOk = 2, Request = 3, Result = 4, Error = 5, Bye = 6, Hold = 7, HoldOk = 8, Verify = 9, VerifyOk = 10,
-                            AskHashes = 11, Hashes = 12, AskBlob = 13, Blob = 14, Ping = 15, Pong = 16, Info = 17, InfoOk = 18 };
+                            AskHashes = 11, Hashes = 12, AskBlob = 13, Blob = 14, Ping = 15, Pong = 16, Info = 17, InfoOk = 18,
+                            Stats = 19, StatsOk = 20 };
 /// The element format of the rows on the wire.
 /// Act: each input row in the layer's CPU activation format (native_quant_act's bytes, a ggml vec_dot_type: Q8_K for the
 /// i-quants, Q8_0 / Q8_1 for others), which the worker's CPU kernels take as they are; only on the input side, and only
@@ -80,6 +81,7 @@ struct WorkerInfo {
     uint32_t n_embd = 0, n_layers = 0, n_expert = 0, threads = 0;
     uint64_t ram_free = 0, vram_free = 0;   ///< the worker's free RAM and VRAM when it answered (0: unknown / no GPU)
     bool streams = false;        ///< it has no model files: during a Hold it asks the host for the experts
+    bool stats = false;          ///< it answers Stats (HelloOk's flag bit 1; an older worker does not)
     std::vector<uint8_t> held;   ///< n_layers x ceil(n_expert / 8) bits: the (layer, expert) pairs the worker holds
     bool holds(int64_t layer, int64_t expert) const {
         const size_t row = (n_expert + 7) / 8;
@@ -159,6 +161,8 @@ public:
     /// With no request in flight: the median round trip of `pings` messages of a request's size (3 KB each way) and, with
     /// `bytes` > 0, the speed at which that many go to the worker.  False when it does not answer within `timeout_ms`.
     bool measure(LinkSpeed& out, int pings, size_t bytes, int timeout_ms, std::string& err);
+    /// With no request in flight, from a worker that offers it (info().stats): its load now, a JSON object.
+    bool stats(std::string& out, std::string& err);
     /// After hold(): what the worker's slice takes (RAM, VRAM) and what it has left free.
     struct HeldMemory { uint64_t ram_used = 0, vram_used = 0, ram_free = 0, vram_free = 0; };
     const HeldMemory& held_memory() const { return held_mem_; }
@@ -268,6 +272,9 @@ struct WorkerConfig {
     /// next host's Hello then reports the memory as free, and the machine has it back while no host is connected).
     std::function<void()> on_disconnect;
     float ram_gbps = 0, gpu_gbps = 0;        ///< this machine's speeds (measure_machine), for a host's Info
+    /// Optional: this machine's load now, a JSON object (machine_stats_json), for a host's Stats.  Unset: HelloOk does
+    /// not offer it.
+    std::function<std::string()> stats;
 };
 
 class Worker {
@@ -419,6 +426,9 @@ private:
     void start_retry();
     void retry_loop();
     int reply_timeout_ms() const;
+    /// Every 2 s, while serving (say_ set) and with no request in flight: the worker's load (Stats), written to stdout as
+    /// `INFO net_stats=HOST:PORT {json}` for the server's monitor.  A few hundred bytes each way.  Under turn_.
+    void poll_stats();
 
     bool configured_ = false;
     std::string host_;
@@ -447,6 +457,7 @@ private:
     std::mutex turn_;
     bool idle_ = false;
     std::function<void(const std::string&)> say_;
+    std::chrono::steady_clock::time_point stats_at_{};
     std::shared_ptr<net::Tls> tls_;
     net::Client next_;
     net::Client client_;

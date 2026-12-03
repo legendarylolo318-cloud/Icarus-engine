@@ -30,7 +30,7 @@ setup checks the GPU, RAM and CPU, chooses a SYCL compiler and builds the engine
   (`xestrata-<model>.json`) in `~/.config/xestrata` and the logs in `~/.local/state/xestrata` (as with the packages).
 
 **Afterwards**, `./setup.sh` starts the model right away.
-The README's `xestrata` options work the same with `./setup.sh`. The terminal chat is `.venv/bin/python chat.py`.
+The README's `xestrata` options work the same with `./setup.sh`. The terminal chat is `.venv/bin/python chat.py`, the terminal monitor `.venv/bin/python monitor.py`.
 
 **The window**: `./setup.sh gui` opens the window.
 It builds `launcher/` into `build/launcher` with the .NET 10 SDK (Ubuntu: `sudo apt install dotnet-sdk-10.0`, Fedora:

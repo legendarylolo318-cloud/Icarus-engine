@@ -1415,6 +1415,17 @@ class StrataEngine:
         elif state == "online" and old == "slow":
             print("[icarus] the link to the network helper is fast again", flush=True)
 
+    def _net_stats(self, text: str) -> None:
+        """A helper's load as the engine passes it on (`HOST:PORT {json}`, net_experts.cpp's poll_stats): kept, with when
+        it came, for GET /v1/status's machine.helpers."""
+        address, _, body = text.partition(" ")
+        try:
+            stats = json.loads(body)
+        except ValueError:
+            return
+        if isinstance(stats, dict):
+            self.info.setdefault("net_stats", {})[address] = (time.time(), stats)
+
     def _pump(self):
         proc, lines = self.proc, self.lines             # this process's: a restart replaces both (#344)
         self.__dict__.setdefault("lp_lines", LPLines())   # (token id, LP line): logprobs
@@ -1427,6 +1438,9 @@ class StrataEngine:
         for line in proc.stdout:
             if line.startswith("INFO net_helper="):       # --net-experts: no request's answer, whoever reads the queue
                 self._net_helper(line.split("=", 1)[1].strip())
+                continue
+            if line.startswith("INFO net_stats="):        # a helper's load, every 2 s (net_helper_stats)
+                self._net_stats(line.split("=", 1)[1].strip())
                 continue
             if held is not None and not line.startswith("LP "):   # no LP line for it after all
                 lines.put(held)
@@ -5695,6 +5709,8 @@ class Service:
         rows = sorted(hist + (self.images.recent() if self.images is not None else []), key=lambda r: r["time"])
         vision = self.vision
         engine = {"model": self.model, "max_context": self.reported_ctx(), "images": vision is not None,
+                  # where the model's file is (the monitors say it)
+                  "model_path": getattr(self.engine, "model_path", None),
                   # the About's other models: the picture reader that serves (the configured one or its fallback) and
                   # the image models
                   "vision": None if vision is None else {
@@ -5728,6 +5744,7 @@ class Service:
         return {"engine": engine, "live": live, "requests": rows[::-1][:None if all_requests else 12],
                 "conversation_cache": conversation_cache_view(engine, hist, totals, parked),
                 "requests_kept": len(rows), "totals": totals, "hardware": tel["now"],
+                "helpers": net_helper_stats((getattr(self.engine, "info", {}) or {}).get("net_stats") or {}),
                 "loop_guard": dict(self.loop_guard_counts, on=bool(self.loop_guard)),
                 "script_guard": dict(self.script_guard_counts, default=script_guard_name(self.script_guard)),
                 # the image tools' weights downloading (or failed): the page waits on them and asks again once done
@@ -5844,7 +5861,9 @@ class Service:
                          "temp_c": hw.get("gpu_temp"), "power_w": hw.get("gpu_power")}
                         if static.get("gpu_name") else None),
                 "ram": {"used_gib": scaled(hw.get("ram_used"), 2 ** 30, 1),
-                        "total_gib": scaled(hw.get("ram_total"), 2 ** 30, 1)} if hw.get("ram_total") else None}}
+                        "total_gib": scaled(hw.get("ram_total"), 2 ** 30, 1)} if hw.get("ram_total") else None,
+                # --net-experts: each helper's load (another PC, or this PC's other GPU at 127.0.0.1)
+                "helpers": net_helper_stats((getattr(self.engine, "info", {}) or {}).get("net_stats") or {})}}
 
     def render_prompt(self, messages, tools, kwargs) -> str:
         """The template rendered.  #458: with `effort_end`, a request with a non-default effort (low, medium or no
@@ -12000,6 +12019,22 @@ def read_config(path) -> dict:
                          'the commas between the entries of "args" (each option and each value is its own quoted '
                          'entry, e.g. "--ple-io", "mmap",) and that no entry is followed by a comma at the end of a '
                          'list.') from None
+
+
+def net_helper_stats(kept: dict, now: float | None = None) -> list[dict]:
+    """The helpers' load for GET /v1/status (machine.helpers): one entry each, its address, whether it is this PC's own
+    GPU (a worker on 127.0.0.1), how old the reading is, and the fields its worker sent (machine_stats.hpp: cpu_pct,
+    ram_used, ram_total, gpu_name, gpu_util, vram_used, vram_total, gpu_temp, gpu_power).  A reading older than 30 s
+    (the helper gone, or an older one that does not send them) is left out."""
+    now = time.time() if now is None else now
+    out = []
+    for address, (at, stats) in sorted(kept.items()):
+        if now - at > 30:
+            continue
+        host = address.rsplit(":", 1)[0]
+        out.append({"address": address, "local": host in ("localhost", "::1") or host.startswith("127."),
+                    "age_s": round(now - at, 1), **stats})
+    return out
 
 
 def api_monitor_of(cfg: dict, flag: bool) -> bool:

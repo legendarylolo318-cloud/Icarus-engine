@@ -254,6 +254,52 @@ $("metrics").innerHTML = METRICS.map((m) => `
         stroke-linecap="round" vector-effect="non-scaling-stroke"/></g>` : ""}</svg>
   </div></div>`).join("");
 
+// --net-experts: each helper's load, from its worker every 2 s (/metrics' helpers: serve/server.py net_helper_stats):
+// another PC, or this PC's other GPU (a worker on 127.0.0.1).  The page keeps a minute of each for the sparklines.
+const HELPER_METRICS = [
+  {key: "cpu", label: () => "CPU", icon: "cpu", unit: "%", max: 100, get: (s) => s.cpu_pct},
+  {key: "ram", label: () => "RAM", icon: "layers", unit: "GB", get: (s) => s.ram_used / 1e9, total: (s) => s.ram_total / 1e9},
+  {key: "gpu", label: () => tr("mon.gpuLoad", "GPU load"), icon: "gpu", unit: "%", max: 100, get: (s) => s.gpu_util},
+  {key: "vram", label: () => "VRAM", icon: "layers", unit: "GB", get: (s) => s.vram_used / 1e9, total: (s) => s.vram_total / 1e9},
+  {key: "temp", label: () => tr("mon.gpuTemp", "GPU temp"), icon: "thermometer", unit: "°C", tone: "warn", get: (s) => s.gpu_temp},
+  {key: "power", label: () => tr("mon.power", "Power"), icon: "bolt", unit: "W", get: (s) => s.gpu_power},
+];
+const helperHist = new Map();   // address -> {key: the last 60 values}
+function renderHelpers(list) {
+  const box = $("helpers");
+  if (!box) return;
+  list = Array.isArray(list) ? list : [];
+  box.hidden = !list.length;
+  if (!list.length) { box.innerHTML = ""; return; }
+  const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
+  box.innerHTML = list.map((s, i) => {
+    const hist = helperHist.get(s.address) || {};
+    helperHist.set(s.address, hist);
+    const title = s.local ? tr("mon.helperGpu", "This PC's other GPU") : tr("mon.helperPc", "Helper PC");
+    const cards = HELPER_METRICS.map((m) => {
+      const v = num(m.get(s));
+      (hist[m.key] = hist[m.key] || []).push(v);
+      if (hist[m.key].length > 60) hist[m.key].shift();
+      const total = m.total ? num(m.total(s)) : null;
+      const shown = v == null ? "–" : (m.unit === "GB" ? v.toFixed(1) : Math.round(v));
+      return `<div class="st-card metric-card"><div class="st-metric">
+        <span class="st-metric__label">${icon(m.icon, "st-icon st-icon--sm")}<span>${esc(m.label())}</span></span>
+        <span class="st-metric__value">${shown}<small>${total != null ? `/ ${total.toFixed(0)} ` : ""}${esc(m.unit)}</small></span>
+        <svg class="st-metric__spark" id="hs-${i}-${m.key}" viewBox="0 0 100 32" preserveAspectRatio="none"${m.tone ? ` data-tone="${m.tone}"` : ""}>
+          <path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor"
+          stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
+      </div></div>`;
+    }).join("");
+    return `<div class="helper-row"><div class="helper-row__head"><span class="card-title">${esc(title)}</span>
+      <span class="st-metric__sub">${esc([s.gpu_name, s.local ? "" : s.address].filter(Boolean).join(" · "))}</span></div>
+      <div class="metrics helper-metrics">${cards}</div></div>`;
+  }).join("");
+  list.forEach((s, i) => {
+    const hist = helperHist.get(s.address);
+    for (const m of HELPER_METRICS) spark(`hs-${i}-${m.key}`, hist[m.key], m.max, true);
+  });
+}
+
 // gaps: a missing sample breaks the line (the decode speed while an image job has the GPU), else it counts as 0
 function spark(id, values, max, gaps = false) {
   const svg = $(id);
@@ -582,6 +628,7 @@ function render(m) {
   const live = m.live || {}, hw = m.hardware || {}, st = m.hardware_static || {}, eng = m.engine || {}, h = m.history || {};
   renderDisk(m.disk);
   const last = (m.requests || []).find((r) => r.kind !== "image");   // the chat's last request (image jobs aside)
+  renderHelpers(m.helpers);
   // the header pill. modelOp and a local load win over "N queued": with parallel requests, queued stays up through
   // ensure_loaded(), and metrics stay "unloaded" until the engine is READY. An image job runs beside an unloaded text
   // model (it has its own engine), so only a chat turn here counts as a load.

@@ -194,6 +194,12 @@ SSD. The experts come from VRAM, then from the RAM copy, then from the file thro
 PC has free, the more of them stay in RAM, and the engine takes larger chunks (fewer passes over the experts) where the
 RAM allows them. A 17,000-token prompt took about a minute on a 31 GB main PC, almost all of it reading the SSD.
 
+## Watching the helpers
+
+The web app's Monitor tab and `icarus monitor` in a terminal show each helper beside this PC: its processor, RAM, and
+the GPU that holds experts (load, VRAM, temperature, power). The main PC asks for a reading at most every two seconds,
+a few hundred bytes. A helper older than this version gives none and keeps working.
+
 ## Limits
 
 - A long prompt is read on the main PC, which needs the whole model file.

@@ -185,7 +185,7 @@ endif()
 install(FILES NOTICE COPYING COPYING.LESSER DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/${STRATA_PACKAGE_NAME})
 
 # ---- the program
-install(FILES setup.py chat.py DESTINATION ${_pkg_share})
+install(FILES setup.py chat.py monitor.py DESTINATION ${_pkg_share})
 # ref/: load.py, which tools/canonical_xcheck.py (strata_pack.py, the Q2_0 conversion for AVX-512) imports (#22)
 install(DIRECTORY serve tools ref DESTINATION ${_pkg_share}
         FILES_MATCHING PATTERN "*.py" PATTERN "test_*" EXCLUDE PATTERN "mcp_fake_server.py" EXCLUDE

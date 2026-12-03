@@ -34,6 +34,8 @@
 #include "strata/core/conversation_memory.hpp"
 #include "strata/core/expert_source.hpp"
 #include "strata/core/expert_cache.hpp"
+#include "strata/core/device.hpp"
+#include "strata/core/machine_stats.hpp"
 #include "strata/core/net_experts.hpp"
 #include "strata/core/remote_experts.hpp"
 #include "strata/kernels/window_limits.hpp"
@@ -583,6 +585,12 @@ int main(int argc, char** argv) {
     };
     if (bind != "127.0.0.1")   // another PC's setup asks (measured now: a host's answers must not wait for it)
         strata::core::net::measure_machine(gpu_experts != 0 ? gpu_device : -1, cfg.ram_gbps, cfg.gpu_gbps);
+    {   // the load a host's monitor shows (Stats): the GPU that holds experts, else none
+        const strata::core::DeviceInfo d = gpu_experts != 0 ? strata::core::device_info(gpu_device) : strata::core::DeviceInfo{};
+        const std::string pci = d.pci, name = d.name;
+        strata::core::machine_stats_json(pci, name);   // the first call samples the processor for 100 ms: not in a reply's way
+        cfg.stats = [pci, name] { return strata::core::machine_stats_json(pci, name); };
+    }
     strata::core::net::Worker worker(std::move(cfg), pool);
     if (!worker.listen(bind, (uint16_t) port, err)) { std::fprintf(stderr, "listen: %s\n", err.c_str()); return 1; }
     if (tls == nullptr)

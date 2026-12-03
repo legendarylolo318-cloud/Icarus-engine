@@ -14,6 +14,9 @@ let setupPy = Path.Combine(app, "setup.py")
 /// The chat in the console (`icarus chat`).
 let chatPy = Path.Combine(app, "chat.py")
 
+/// The load of this PC and its helpers in the console (`icarus monitor`).
+let monitorPy = Path.Combine(app, "monitor.py")
+
 /// An installed model's image generation changed (setup.py's setup_images, the config's "images" rewritten).
 let imageInstallPy = Path.Combine(app, "tools", "image", "install.py")
 

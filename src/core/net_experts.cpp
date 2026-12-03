@@ -8,7 +8,8 @@
 //   Hello    u32 n_embd | u32 n_layers | u32 n_expert | u32 flags (bit 0: the layers follow) | u8[32] layout (zeros: not
 //            compared) | n_layers x { i32 gate | i32 up | i32 down (ggml types) | u32 n_ff }      host -> worker
 //   HelloOk  u32 n_embd | u32 n_layers | u32 n_expert | u32 threads | held bitmap | u64 ram_free | u64 vram_free |
-//            u32 flags (bit 0: no model files, AskHashes and AskBlob come during a Hold)      worker -> host
+//            u32 flags (bit 0: no model files, AskHashes and AskBlob come during a Hold; bit 1: it answers Stats)
+//                                                                                            worker -> host
 //   Request  u32 layer | u32 n_tok | u32 n_entries | u8 x_elem | u8 out_elem | u16 flags (bit 0: reply per entry;
 //            bits 8-15: the activation type, with x_elem Act)
 //            n_entries x { u16 tok | u16 expert | f32 weight } | n_tok rows of x_elem             host -> worker
@@ -29,6 +30,8 @@
 //   Info     (empty), before any Hello               InfoOk  u64 ram_free | u64 vram_free | u32 threads | u32 flags (bit 0:
 //            no model files)                                                                 host -> worker -> host
 //   Ping     u32 reply bytes | anything          Pong   that many bytes                     host -> worker -> host
+//   Stats    (empty), to a worker whose HelloOk set flag bit 1    StatsOk  UTF-8 JSON (the machine's load now:
+//            machine_stats.hpp)                                                              host -> worker -> host
 //   Error    UTF-8 text                                                                     either way
 //   Bye      (empty)                                                                        host -> worker
 //
@@ -48,6 +51,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <numeric>
 #include <system_error>
 
@@ -273,6 +277,7 @@ bool Client::connect(const std::string& host, uint16_t port, uint32_t n_embd, ui
     uint32_t wflags = 0;
     if (!r.get(w.ram_free) || !r.get(w.vram_free) || !r.get(wflags)) { err = "malformed reply to Hello"; close(); return false; }
     w.streams = (wflags & 1u) != 0;
+    w.stats = (wflags & 2u) != 0;
     info_ = std::move(w);
     window_ = 0;
     pending_ = false;
@@ -300,6 +305,21 @@ bool Client::verify(const std::vector<std::pair<int32_t, int32_t>>& pairs, std::
     if (h.type != (uint16_t) Msg::VerifyOk || rx_.size() != pairs.size() * 32) { err = "malformed reply to Verify"; return false; }
     out.resize(pairs.size());
     if (!pairs.empty()) std::memcpy(out.data(), rx_.data(), rx_.size());
+    return true;
+}
+
+bool Client::stats(std::string& out, std::string& err) {
+    if (!sock_.valid()) { err = "not connected"; return false; }
+    if (pending_) { err = "a request is in flight"; return false; }
+    if (!info_.stats) { err = "the worker does not report its load"; return false; }
+    sock_.set_timeout(3000);
+    begin_msg(tx_);
+    Header h;
+    const bool ok = send_msg(sock_, tx_, Msg::Stats, 0, err) && recv_msg(sock_, h, rx_, err);
+    sock_.set_timeout(30000);
+    if (!ok) return false;
+    if (h.type != (uint16_t) Msg::StatsOk || rx_.size() > 4096) { err = "malformed reply to Stats"; return false; }
+    out.assign(rx_.begin(), rx_.end());
     return true;
 }
 
@@ -787,7 +807,7 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
                     if (held) out[o + (size_t) l * row + (size_t) (e >> 3)] |= (uint8_t) (1u << (e & 7));
                 }
             put_memory(out, cfg_);
-            put<uint32_t>(out, cfg_.configure ? 1 : 0);
+            put<uint32_t>(out, (cfg_.configure ? 1u : 0u) | (cfg_.stats ? 2u : 0u));
             if (!send_msg(s, out, Msg::HelloOk, h.window, err)) return false;
             continue;
         }
@@ -809,6 +829,13 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
             begin_msg(out);
             out.resize(out.size() + back, 0);
             if (!send_msg(s, out, Msg::Pong, h.window, err)) return false;
+            continue;
+        }
+        if (h.type == (uint16_t) Msg::Stats && cfg_.stats) {
+            const std::string text = cfg_.stats();
+            begin_msg(out);
+            out.insert(out.end(), text.begin(), text.end());
+            if (!send_msg(s, out, Msg::StatsOk, h.window, err)) return false;
             continue;
         }
         if (h.type == (uint16_t) Msg::Verify) {
@@ -1333,6 +1360,7 @@ void NetExperts::watch_loop() {
         const std::lock_guard<std::mutex> turn(turn_);
         if (!idle_) continue;
         tend();
+        poll_stats();
         if (const std::string news = state_news(); !news.empty() && say_) say_(news);
     }
 }
@@ -1368,6 +1396,20 @@ void NetExperts::tend() {
     std::fprintf(stderr, "icarus: the network worker %s:%u is back and holds %lld experts again\n", host_.c_str(),
                  (unsigned) port_, (long long) held);
     if (change_) change_(true);
+}
+
+void NetExperts::poll_stats() {
+    if (!say_ || pending_ || !client_.connected() || !client_.info().stats) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - stats_at_ < std::chrono::seconds(2)) return;
+    stats_at_ = now;
+    std::string json, err;
+    if (!client_.stats(json, err)) { lose(err); return; }
+    for (char& c : json) if (c == '\n' || c == '\r') c = ' ';   // one line on the engine's stdout
+    static std::mutex out_mu;   // the workers' watchers and the engine's thread: whole lines
+    const std::lock_guard<std::mutex> lock(out_mu);
+    std::printf("INFO net_stats=%s:%u %s\n", host_.c_str(), (unsigned) port_, json.c_str());
+    std::fflush(stdout);
 }
 
 std::string NetExperts::state_news() {
@@ -1538,6 +1580,7 @@ bool NetExperts::finish(float* out, std::string& err) {
         if (!client_.finish(rows, err)) { lose(err); return false; }
         slowest_ms_ = std::max(client_.ms_wait() - wait0, slowest_ms_ * 0.9999);
         ++replies_;
+        poll_stats();   // during a reply too, every 2 s: one more round trip, under a millisecond
         return true;
     };
     if (sum_) {

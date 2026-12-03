@@ -170,6 +170,8 @@
   "ltw.training": "Training läuft",
   "ltw.trigger": "Triggerwort",
   "ltw.triggerHint": "Nimm ein kurzes Kunstwort statt eines bekannten Namens: Bekannte Wörter können das Motiv ändern. Vergleiche vor dem Training ein oder zwei Bilder mit und ohne Wort, ohne LoRA und mit demselben Seed.",
+  "mon.helperGpu": "Die andere GPU dieses PCs",
+  "mon.helperPc": "Helfer-PC",
   "terms.agreed": "Zugestimmt am",
   "terms.by": "Von",
   "terms.card": "Die Modellkarte",

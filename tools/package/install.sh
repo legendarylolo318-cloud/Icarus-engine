@@ -79,6 +79,7 @@ app="$lib/app"
 python="$lib/venv/bin/python"
 case "\${1:-}" in
   chat) shift; exec "\$python" "\$app/chat.py" "\$@" ;;
+  monitor) shift; exec "\$python" "\$app/monitor.py" "\$@" ;;
   images) shift; exec "\$python" "\$app/tools/image/install.py" "\$@" ;;
   gui) shift; exec "\$python" "\$app/setup.py" --gui "\$@" ;;
 esac

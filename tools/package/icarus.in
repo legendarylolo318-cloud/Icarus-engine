@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # icarus - Icarus's command in the deb and rpm packages: setup and start (setup.py, the same options as
-# ./setup.sh), `icarus chat` for the terminal chat (chat.py), or `icarus images` for image generation added to an
+# ./setup.sh), `icarus chat` for the terminal chat (chat.py), `icarus monitor` for the
+# terminal monitor (monitor.py), or `icarus images` for image generation added to an
 # installed model (tools/image/install.py), or `icarus gui` for the launcher's window (the icarus-gui package;
 # setup.py says what to install where it or .NET is missing).  The Python files were compiled when the package was built; nothing is
 # written next to them.
@@ -11,6 +12,10 @@ export PYTHONDONTWRITEBYTECODE
 if [ "$1" = chat ]; then
   shift
   exec python3 "@CMAKE_INSTALL_FULL_DATADIR@/xestrata/chat.py" "$@"
+fi
+if [ "$1" = monitor ]; then
+  shift
+  exec python3 "@CMAKE_INSTALL_FULL_DATADIR@/xestrata/monitor.py" "$@"
 fi
 if [ "$1" = gui ]; then
   shift

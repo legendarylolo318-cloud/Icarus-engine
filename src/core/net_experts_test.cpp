@@ -195,6 +195,9 @@ int main() {
         for (int64_t h = 0; h < cpu::H; ++h) { d2 += (back[h] - x[h]) * (back[h] - x[h]); r2 += x[h] * x[h]; }
         check(std::sqrt(d2 / r2) < 0.02, "act_to_float within 8-bit rounding");
         check(client.info().ram_free == 0 && client.info().vram_free == 0, "a worker without a memory hook reports 0");
+        std::string load;
+        check(!client.info().stats && !client.stats(load, err) && client.connected(),
+              "a worker without a stats hook offers none, and the link stays");
     }
     // an expert the worker does not hold: an error, and the link ends
     {
@@ -213,6 +216,27 @@ int main() {
         check(!c.hold({{0, 0}}, err) && err.find("fixed set") != std::string::npos, "Hold refused by a fixed worker");
         check(c.holds(0, 0), "the fixed set stays");
         c.close();
+    }
+    // a worker with a stats hook offers it in HelloOk and answers Stats, between requests as often as asked
+    {
+        net::WorkerConfig sc = cfg;
+        sc.stats = [] { return std::string("{\"cpu_pct\":12,\"gpu_name\":\"Test GPU\"}"); };
+        net::Worker sw(sc, pool);
+        check(sw.listen("127.0.0.1", 0, err), "listen (stats)");
+        std::atomic<bool> sstop{false};
+        std::thread st([&] { sw.serve(sstop); });
+        net::Client c;
+        check(c.connect("127.0.0.1", sw.port(), (uint32_t) cpu::H, kLayers, kExperts, err), "connect (stats)");
+        std::string load;
+        check(c.info().stats, "HelloOk offers Stats");
+        check(c.stats(load, err) && load == "{\"cpu_pct\":12,\"gpu_name\":\"Test GPU\"}", "Stats answers the hook's text");
+        std::vector<float> x((size_t) cpu::H, 0.25f), got((size_t) cpu::H);
+        net::Entry e{0, 0, 1.0f};
+        check(c.begin(0, x.data(), 1, &e, 1, net::Elem::F32, net::Elem::F32, err) && c.finish(got.data(), err) &&
+                  c.stats(load, err), "a request and Stats again on the same link");
+        c.close();
+        sstop = true;
+        st.join();
     }
     stop = true;
     server.join();

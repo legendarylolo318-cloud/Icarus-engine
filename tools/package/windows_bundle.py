@@ -80,7 +80,7 @@ COMPONENTS = [
 ]
 
 # the program's files from the source tree (as cmake/packaging.cmake installs them on Linux)
-APP_FILES = ("setup.py", "chat.py", "requirements.txt")
+APP_FILES = ("setup.py", "chat.py", "monitor.py", "requirements.txt")
 APP_DIRS = ("serve", "tools", "ref", "data", "third_party/main/outfit", "third_party/main/katex",
             "third_party/main/mermaid", "third_party/main/quantscope", "third_party/main/py3langid")
 APP_SKIP = ("__pycache__", "test_*", "mcp_fake_server.py", "lint", "vision", "package")

@@ -746,6 +746,9 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
         <!-- filled by app.js: Speed, GPU load, VRAM, GPU temp, Power, PCIe, CPU, Disk read -->
       </div>
 
+      <!-- --net-experts: each helper's load (another PC, or this PC's other GPU), filled by app.js (renderHelpers) -->
+      <div class="helpers" id="helpers" hidden></div>
+
       <div class="monitor-row">
         <div class="st-card ctx-card">
           <span class="card-title" data-i18n="mon.ctx">Context fill</span>
@@ -862,7 +865,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
           <button class="st-toggle" id="dark-toggle" role="switch" aria-checked="false" aria-label="Dark theme" data-i18n-label="about.dark"></button></div>
         <p class="muted small"><a href="/api-monitor" data-i18n="about.monitorLink">API request monitor (last 100 requests and answers)</a></p>
         <p class="muted small"><span data-i18n="about.kept">Chats, settings and the key are kept in this browser only.</span>
-          <a href="https://github.com/MistVVK/XeStrata" target="_blank" rel="noopener noreferrer" data-i18n="about.github">XeStrata on GitHub</a></p>
+          <a href="https://github.com/MistVVK/XeStrata" target="_blank" rel="noopener noreferrer" data-i18n="about.github">Icarus on GitHub</a></p>
       </div>
       <div class="st-card cfg-card" id="cfg-card" hidden>
         <div class="req-head"><span class="card-title" data-i18n="about.cfgTitle">Model settings</span><span class="muted small" id="cfg-file"></span></div>

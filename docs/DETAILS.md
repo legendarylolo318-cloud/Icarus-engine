@@ -816,6 +816,7 @@ The app has three tabs:
   With the model split across several GPUs, or the images on a GPU of their own, tabs above the GPU cards switch
   between all the GPUs together and each one, and their marks say what each GPU does (text, images, helper, its share
   of the layers, prefill / decode).
+  With helpers (docs/NET_EXPERTS.md), a row for each shows its processor, RAM, GPU load, VRAM, temperature and power.
   With the images on a GPU of their own, the text's state and the image job's are on lines of their own.
   Its conversation cache card shows how many prefill tokens the cache gave back (in the last request and since the
   start) and, while the conversation cache is on (`--conversation-cache-mib`, or the engine's own sizing without it),
@@ -1027,6 +1028,12 @@ wait before a 32K follow-up, but the 32K prefill read 3.2% slower, so the defaul
 ```sh
 .venv/bin/python chat.py
 ```
+
+### The monitor in the terminal
+
+`icarus monitor` (`./setup.sh monitor`, `icarus-cli monitor`) shows the model, the file it runs from, and what the
+Monitor tab's hardware cards show for this PC and each helper, redrawn every two seconds from `GET /metrics`; `--once` prints one reading, `--port` and
+`--host` name another server.
 
 ### The window (the launcher)
 
