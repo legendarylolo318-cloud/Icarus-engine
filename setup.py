@@ -7018,7 +7018,7 @@ def auto_reserve(args: list, g: dict) -> bool:
     """Where the user gave no --vram-reserve-mib: a card that also draws a screen keeps 1.5 GB for the desktop instead of
     the engine's 700 MiB, so that a browser or a video beside the model does not
     push the expert cache out of VRAM.  A smaller card needs the room for the experts: the tips below speak of it."""
-    if not (gpu_drives_display(g) or screen_on(g)) or gpu_expert_vram(g) < 12 - 0.5:
+    if g.get("integrated") or not (gpu_drives_display(g) or screen_on(g)) or gpu_expert_vram(g) < 12 - 0.5:
         return False
     mib = str(AUTO_RESERVE_MIB)
     if "--vram-reserve-mib" in args[:-1]:
@@ -7032,6 +7032,8 @@ def auto_reserve(args: list, g: dict) -> bool:
 
 def screen_on(g: dict, root: str = "/sys/bus/pci/devices") -> bool:
     """Linux: one of the card's outputs has a screen that is in use (every maker's driver lists them the same way)."""
+    if WIN:
+        return False
     return any((p / "enabled").read_text().strip() == "enabled" and (p / "status").read_text().strip() == "connected"
                for p in Path(root, str(g.get("pci") or "none"), "drm").glob("card*/card*-*") if (p / "enabled").exists())
 

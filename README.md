@@ -170,8 +170,6 @@ them, which makes it faster without changing who decides. The long version: [DET
 | [MULTIGPU](docs/MULTIGPU.md), [BATCHING](docs/BATCHING.md) | several GPUs, several requests at once |
 | [BUILD](docs/BUILD.md), [CONTRIBUTING](CONTRIBUTING.md) | for developers |
 
-[README.ja.md](README.ja.md) is XeStrata's Japanese page and does not describe Icarus.
-
 ## Credits
 
 Icarus stands on other people's work:

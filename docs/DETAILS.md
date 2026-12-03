@@ -5,13 +5,10 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 -->
 # Icarus - the details
 
-English | [日本語](DETAILS.ja.md)
-
 The technical side of Icarus: the measured speeds, which model to choose, setup's settings, the API, images and how the engine works.
 New here? Start with the [README](../README.md): it has everything you need to install and use it.
 How the engine runs on Intel GPUs, and how that was checked, is in [XE.md](XE.md).
 The environment variables here are `XESTRATA_*`; upstream's names, `STRATA_*`, are read too (`XESTRATA_*` wins when both are set).
-The Japanese version ([DETAILS.ja.md](DETAILS.ja.md)) is the original; this is its translation.
 
 > **On this page:** [Speed](#speed-measured) · [Which model](#which-model) · [What you need](#what-you-need) ·
 > [Install and start](#install-and-start) · [Sharing the GPU](#sharing-the-gpu-with-other-programs) ·

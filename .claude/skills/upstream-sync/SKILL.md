@@ -52,7 +52,7 @@ Write `.upstream-<version>.md` (add it to `.git/info/exclude`, as `.upstream-014
 | --- | --- | --- |
 | A | AMD, HIP | as ideas (below) |
 | B | bench records | not taken (AGENTS.md, Measurement records); read them for findings (below) |
-| D | documents | what is true of XeStrata, into its documents (Japanese first); read upstream's investigation records for findings |
+| D | documents | what is true of XeStrata, into its documents; read upstream's investigation records for findings |
 | E | engine features and fixes | all |
 | M | several GPUs | all |
 | N | NVIDIA, every generation (Pascal, Volta, Turing included) | as ideas (below) |
@@ -109,7 +109,7 @@ XeStrata's kernels are written from scratch (SYCL) and its prompt path and runti
 - Group W is ported as the group it would otherwise be, in `#if defined(_WIN32)` branches or `src/platform/` as AGENTS.md says; running it on Windows waits for a milestone (`unverified` until then).
 - Each ledger line gets the commit that took it, or `N/A` and why (the code is not in XeStrata, or XeStrata does it another way).
   A line taken names the commit for each engine (`generate: <hash>, plain: <hash>`; one hash when one commit gives both the shared part), or `plain: N/A` and the architecture that keeps it from the plain engine.
-- The documents XeStrata has (Japanese first) get what is true of XeStrata; upstream's new documents are not copied as files.
+- The documents XeStrata has get what is true of XeStrata; upstream's new documents are not copied as files.
 - <!-- upstream-name: off -->Upstream's name is read as XeStrata's while porting, as nothing a user sees says strata alone:
   a message or log head `"strata generate: ..."`, `"strata serve: ..."`, `"strata: ..."` becomes `"xestrata ...: ..."`;
   an environment variable `std::getenv("STRATA_X")` becomes `strata::env_get("X")` (include/strata/platform/env.hpp,
@@ -263,7 +263,7 @@ The answers are judged against the previous XeStrata the same way: its record is
 XeStrata's own measurements are not shared (the user's decision of 2026-10-11): the record stays in the data folder, `$o` = `<data>/records/bench-results/<date>-upstream-<version>` (`LOCAL.md`), and never goes into git; upstream's records are not brought in, and `bench/XeStrataBenchResults` holds only the measurements of XeStrata others sent.
 
 - `$o/README.md`: the machines, both engines' commits and builds, the method, the tables (`sync_collect.py`), the check's output (against the tag and the previous XeStrata), what the numbers say, and the GPUs skipped; `matrix.json` and the logs in `runs/` with this PC's paths written as `<repo>` and `<data>`. The ideas with step 4's and 5's numbers (kept, opt-in and removed) go into the same record.
-- docs/XE.ja.md, then docs/XE.md: the upstream version and range brought in, what was not taken and why, the approximations on by default and their switches, without a link to the record (it is not in the repository).
+- docs/XE.md: the upstream version and range brought in, what was not taken and why, the approximations on by default and their switches, without a link to the record (it is not in the repository).
 
 Lint, and commit the documents as the run's last commit, with the tag as its second parent and the tree unchanged (as c3aa33ae records v0.1.40.2), so `dev`'s history shows where the run ended:
 

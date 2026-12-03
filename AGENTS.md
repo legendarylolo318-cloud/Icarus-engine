@@ -121,7 +121,7 @@ Every file starts with its SPDX header (the [REUSE](https://reuse.software) spec
 
 ### Icarus's name where a user reads it (2026-12-02, the owner's decision; it goes before the next section)
 
-The project is Icarus (Icarus-engine), a modified XeStrata. What a user runs and reads says `icarus` (`Icarus` in prose): programs (`icarus-engine`, `icarus-net-worker`), the command, the service, messages and log heads, the window, the web app and the English documents. These keep XeStrata's name: the environment variables (`XESTRATA_*`), the folders `~/.config/xestrata` and the like (they hold pairings and settings), the API fields, the copyright lines, licenses, `NOTICE` and credits, comments, and the `.ja.md` files. The next section's rules still hold against upstream's `strata`.
+The project is Icarus (Icarus-engine), a modified XeStrata. What a user runs and reads says `icarus` (`Icarus` in prose): programs (`icarus-engine`, `icarus-net-worker`), the command, the service, messages and log heads, the window, the web app and the English documents. These keep XeStrata's name: the environment variables (`XESTRATA_*`), the folders `~/.config/xestrata` and the like (they hold pairings and settings), the API fields, the copyright lines, licenses, `NOTICE` and credits, and comments. The next section's rules still hold against upstream's `strata`.
 
 ### XeStrata's name, not upstream's, where a user reads it
 
@@ -141,9 +141,9 @@ A model's name is written in full in code and text: `HunyuanImage 3.0` in prose,
 
 ## The README and the documents
 
-- `README.ja.md` and `docs/<NAME>.ja.md` are the originals; `README.md` and `docs/<NAME>.md` their English translations. A change goes into the Japanese file first and into the English one in the same commit, keeping the same sections. The English files keep the headings that code, records and links point to.
+- The documents are in English only (2026-12-02, the owner's decision; XeStrata's Japanese originals were removed). They keep the headings that code, records and links point to.
 - Documents do not mark what was not checked (`unverified`, 未検証): that mark is for reports and commit messages.
-- The two stages of generation are prefill and decode, in Japanese as in English (not プロンプト・出力・デコード, not prompt and output speed).
+- The two stages of generation are prefill and decode (not prompt and output speed).
 
 ## Measurement records
 

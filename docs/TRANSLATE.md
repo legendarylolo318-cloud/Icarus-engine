@@ -4,8 +4,6 @@ SPDX-License-Identifier: LGPL-3.0-or-later
 -->
 # Translation
 
-English | [日本語](TRANSLATE.ja.md)
-
 Icarus also translates, from the same server as the text model, with a translation model of its own.
 The translation model is optional: `icarus --setup` asks for it, or `--translate` names it, and it is set up with the text model.
 The text model's engine (`icarus-engine`) runs it on the translation model's file, on any Intel, AMD or NVIDIA GPU, and on the CPU on a PC without one.

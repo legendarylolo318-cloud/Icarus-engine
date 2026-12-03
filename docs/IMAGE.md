@@ -4,8 +4,6 @@ SPDX-License-Identifier: LGPL-3.0-or-later
 -->
 # Image generation
 
-English | [日本語](IMAGE.ja.md)
-
 Icarus makes images as well, in the same PC and on the same GPU as the text model (All in One).
 The models that make images are optional, installed with the text model by `icarus --setup`'s questions or `--images`.
 The images are made by Icarus's own image engine, `icarus-image`. It runs on the same SYCL kernels as the text engine, on Intel, AMD and NVIDIA GPUs alike.

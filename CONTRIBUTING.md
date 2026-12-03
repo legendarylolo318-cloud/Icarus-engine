@@ -4,8 +4,6 @@ SPDX-License-Identifier: LGPL-3.0-or-later
 -->
 # Contributing
 
-English | [日本語](CONTRIBUTING.ja.md)
-
 Reports and pull requests are welcome. Before sending one, read the sections below.
 
 ## The first rule: no dependence on the model number

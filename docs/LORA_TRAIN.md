@@ -4,8 +4,6 @@ SPDX-License-Identifier: LGPL-3.0-or-later
 -->
 # LoRA training for images (the v1 specification)
 
-[日本語](LORA_TRAIN.ja.md) | English
-
 This document fixes what v1 trains. The implementation cards (2, 4, 5, 7, 8, 9, 10, 13, 15) follow it; what is not here is not in v1.
 To change the scope, change this document first, get it approved, then write the code. Code lines and numbers are from dev on 2026-11-02
 (`11824103d`) and from the [reference versions](#reference-versions) below.
@@ -136,7 +134,7 @@ converts the same way).
 
 **v1 saves the dot form**, so this problem does not arise. The reading side for sd-scripts' form (matching `lora_unet_` and `lycoris_` names) is
 **card 13**, as external compatibility. Until card 13 lands, a file sd-scripts wrote itself cannot be read here. The documents (card 10) carry the key table
-and this fact in the Japanese original and the English translation alike.
+and this fact in the document.
 
 ## diffusers (checked on Qwen-Image-2.1 only)
 

@@ -1251,6 +1251,8 @@ class StrataEngine:
         work_window = min(x for x in (ENGINE_STALL_S, ENGINE_READY_S) if x is not None) if ENGINE_STALL_S else None
         start_err = None                                # an ERR line before READY: the engine said it cannot start
         while True:
+            # a stop (Ctrl+C, SIGTERM) while the engine loads ends the engine: it went on loading with no server, tens of GB
+            # of RAM and the VRAM with it
             left = None if ready_deadline is None else ready_deadline - time.monotonic()
             if left is not None and left <= 0:
                 now = self._activity() if work_window else None
@@ -1267,6 +1269,10 @@ class StrataEngine:
                 line = ready_q.get(timeout=left)
             except queue.Empty:
                 continue
+            except KeyboardInterrupt:
+                loading.set()
+                end_gpu_process(proc)
+                raise
             if line is None:
                 break
             if downgrades.from_info_line(line, "text engine"):
@@ -4020,38 +4026,47 @@ def vision_elastic_on(cfg: dict) -> bool:
 
 
 def vram_elastic_key(cfg: dict) -> str:
-    """What an engine's answer about --vram-elastic holds for: the engine's file and the GPU."""
+    """What an engine's answer about --vram-elastic holds for: the engine's file, the GPU and the model's arguments (the
+    resident low-RAM mode and a layer split turn it off, as a GPU's runtime without virtual memory does)."""
     exe = Path(cfg.get("cwd") or ".", str(cfg.get("exe") or ""))
     try:
         st = exe.stat()
-        return f"{exe} {st.st_mtime_ns} {st.st_size} {cfg.get('gpu_pci') or cfg.get('gpu') or ''}"
     except OSError:
         return ""
+    args = hashlib.sha256(json.dumps([str(x) for x in cfg.get("args") or []]).encode()).hexdigest()[:16]
+    return f"{exe} {st.st_mtime_ns} {st.st_size} {cfg.get('gpu_pci') or cfg.get('gpu') or ''} {args}"
+
+
+def _vram_elastic_answers() -> dict:
+    try:
+        v = json.loads((places.user_dir("state") / "vram-elastic.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: x for k, x in v.items() if isinstance(x, bool)} if isinstance(v, dict) else {}
 
 
 def vram_elastic_answer(cfg: dict) -> bool | None:
-    """What this engine said on this GPU the last time (note_vram_elastic); None: not asked yet."""
-    try:
-        v = json.loads((places.user_dir("state") / "vram-elastic.json").read_text(encoding="utf-8"))
-        return v["can"] if v.get("key") == vram_elastic_key(cfg) and isinstance(v.get("can"), bool) else None
-    except (OSError, ValueError, KeyError, AttributeError):
-        return None
+    """What this engine said with this GPU and these arguments the last time (note_vram_elastic); None: not asked yet."""
+    return _vram_elastic_answers().get(vram_elastic_key(cfg))
 
 
 def note_vram_elastic(cfg: dict, info: dict) -> None:
-    """Remembers whether the running engine can give VRAM back (its INFO vram_elastic).  Where it cannot (ROCm's HIP), the
-    next start has a picture reader running before the model: with the first picture the model had to be loaded again, and
-    the conversation, 82,809 tokens of it, was read again (RX 9070 XT, 2026-12-02)."""
+    """Remembers whether the running engine can give VRAM back (its INFO vram_elastic).  Where it cannot, the next start
+    has a picture reader running before the model: with the first picture the model had to be loaded again, and the
+    conversation, 82,809 tokens of it, was read again (Qwen3.8 UD-IQ4_XS in the resident low-RAM mode, RX 9070 XT,
+    2026-12-02)."""
     said, key = str((info or {}).get("vram_elastic")), vram_elastic_key(cfg)
     if said not in ("0", "1", "True", "False") or not key or not vram_elastic_on(cfg):
         return
-    can = said in ("1", "True")
-    if vram_elastic_answer(cfg) is can:
+    can, known = said in ("1", "True"), _vram_elastic_answers()
+    if known.get(key) is can:
         return
+    known.pop(key, None)
+    known[key] = can
     path = places.user_dir("state") / "vram-elastic.json"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"key": key, "can": can}), encoding="utf-8")
+        path.write_text(json.dumps(dict(list(known.items())[-20:])), encoding="utf-8")
     except OSError:
         pass                                            # asked again at the next start
 
@@ -5037,9 +5052,9 @@ class Service:
         if not getattr(v, "elastic", False) or v.alive():
             return
         if str((getattr(self.engine, "info", None) or {}).get("vram_elastic")) in ("0", "False") and self.loaded():
-            # the engine cannot give VRAM back (a runtime that keeps an unmapped segment's VRAM: ROCm 7.x's HIP): the
-            # encoder starts before the model from now on, as a non-elastic one does, the model loaded again once
-            print("[icarus] images: the expert cache cannot give VRAM back on this GPU's runtime, so the image "
+            # the engine cannot give VRAM back (the resident low-RAM mode, or a runtime that keeps an unmapped segment's
+            # VRAM: ROCm 7.x's HIP): the encoder starts before the model from now on, as a non-elastic one does, the model loaded again once
+            print("[icarus] images: the expert cache cannot give VRAM back here (the engine's log says why), so the image "
                   "encoder starts before the model from now on (the model loads again once)", flush=True)
             v.elastic = False
             if getattr(self.engine, "kept_arena", None) is not None:
@@ -12473,7 +12488,11 @@ def main() -> int:
         return _main()
     from serve.nonblocking_out import decoupled_console
     with decoupled_console():
-        return _main()
+        try:
+            return _main()
+        except KeyboardInterrupt:                       # stopped while the model loaded
+            print("[icarus] stopped", flush=True)
+            return 130
 
 
 def _main() -> int:
@@ -12543,6 +12562,20 @@ def _main() -> int:
                          "\"0000:03:00.0\", \"decode_gpu\": \"0000:09:00.0\"}; \"auto\", the default, runs none "
                          "and the start log says when two cards could; docs/MULTIGPU.md)")
     a = ap.parse_args()
+    # #96: docker stop sends SIGTERM, which Python ignores by default, so the container's PID 1 would be killed after
+    # the grace period with the engine still running. SIGTERM takes Ctrl+C's path below (QUIT to the engine);
+    # set before the load, so that a stop while the model loads ends the engine too (StrataEngine's start).
+    # SIGHUP (the terminal closed) ended Python without that path, so it is taken as well (not on Windows).
+    # SIGINT keeps Python's own handler, so Ctrl+C and a second Ctrl+C work as before.
+
+    def on_sigterm(signum, frame):
+        raise KeyboardInterrupt
+    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+        try:
+            if sig is not None:
+                signal.signal(sig, on_sigterm)
+        except (ValueError, OSError, AttributeError):     # not the main thread
+            pass
     if a.engine == "strata":                            # the name upstream's scripts and older launchers pass
         a.engine = "xestrata"
     if a.engine == "xestrata" and (_rt := rttime_limit_note()):   # upstream #3238: said before the first unexplained -9
@@ -12633,6 +12666,8 @@ def _main() -> int:
             try:                                        # the GPU reader, or the processor's when it does not start
                 vision = Vision(vcfg, log=open(cfg["log"], "a", encoding="utf-8") if cfg.get("log") else None,
                                 env=env, lazy=lazy)
+                import atexit
+                atexit.register(vision.shutdown)        # a stop while the model loads: the reader ends with the server
             except (OSError, RuntimeError) as e:        # the model still serves text
                 vision_error = f"{vision_label(vcfg)}: {e}"
                 print(f"[icarus] images are off: {vision_error}", flush=True)
@@ -13025,19 +13060,6 @@ def _main() -> int:
     if a.open and cfg.get("open_browser") is not False:   # #609: the config's "open_browser": false wins (an older
         import webbrowser                                  # run-<model>.sh still passes --open)
         webbrowser.open(f"http://{here}:{a.port}/")
-    # #96: docker stop sends SIGTERM, which Python ignores by default, so the container's PID 1 would be killed after
-    # the grace period with the engine still running. SIGTERM takes Ctrl+C's path below (QUIT to the engine).
-    # SIGHUP (the terminal closed) ended Python without that path, so it is taken as well (not on Windows).
-    # SIGINT keeps Python's own handler, so Ctrl+C and a second Ctrl+C work as before.
-
-    def on_sigterm(signum, frame):
-        raise KeyboardInterrupt
-    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
-        try:
-            if sig is not None:
-                signal.signal(sig, on_sigterm)
-        except (ValueError, OSError, AttributeError):     # not the main thread
-            pass
     try:
         while True:
             time.sleep(1)

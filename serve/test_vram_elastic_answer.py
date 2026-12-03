@@ -26,6 +26,9 @@ class Answer(unittest.TestCase):
         server.note_vram_elastic(self.cfg, {"vram_elastic": "0"})
         self.assertIs(server.vram_elastic_answer(self.cfg), False)
         self.assertIsNone(server.vram_elastic_answer({**self.cfg, "gpu_pci": "0000:05:00.0"}))
+        self.assertIsNone(server.vram_elastic_answer({**self.cfg, "args": ["--resident-experts"]}))   # another mode
+        server.note_vram_elastic({**self.cfg, "args": ["--x"]}, {"vram_elastic": 1})
+        self.assertIs(server.vram_elastic_answer(self.cfg), False)                                    # each its own
         server.note_vram_elastic(self.cfg, {"vram_elastic": 1})
         self.assertIs(server.vram_elastic_answer(self.cfg), True)
         os.utime(self.exe, ns=(1, 1))                                    # another build: asked again

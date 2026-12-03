@@ -4,8 +4,6 @@ SPDX-License-Identifier: LGPL-3.0-or-later
 -->
 # Developer tools
 
-English | [日本語](DEVTOOLS.ja.md)
-
 The tools a developer installs to lint, check and measure Icarus.
 What building and running it needs is in [BUILD.md](BUILD.md#setup).
 Nothing here is needed to build, run or test the engine, and nothing here is bundled.
