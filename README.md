@@ -71,23 +71,26 @@ Full requirements and the list of AMD GPUs: [INSTALL](docs/INSTALL.md).
 
 | | Main PC | Helper PC |
 | --- | --- | --- |
-| AMD GPU | RX 9070 XT | not yet |
-| NVIDIA GPU | not yet | RTX 4060 Laptop |
+| AMD GPU | RX 9070 XT | RX 7800 XT |
+| NVIDIA GPU | RTX 3060 Ti | RTX 4060 Laptop |
 | Intel GPU | not yet | not yet |
-| AMD CPU | not yet | not yet |
+| AMD CPU | R7 5700G | not yet |
 | Windows | does not work yet | does not work yet |
-| A second GPU in one PC | not yet | not yet |
+| A second GPU in one PC | not yet | RX 7800 XT/RTX 3060 Ti |
 | Two or more helper PCs | not yet | |
 
 XeStrata itself was tested on single PCs with Intel, AMD and NVIDIA GPUs.
 
-## Install
+## Install 
 
 You need a current Linux: Ubuntu 26.04, Fedora 44, Arch, or newer.
 
-### Today: from the source
+Currrently no release packages so refer to Building from Source below:
 
-There is no ready-made download yet, so you compile Icarus. Setup does it for you:
+### Building from Source
+
+The setup script will automatically build the engine. For step by step compilation instrcutions refer to:
+[COMPILE](docs/COMPILE.md).
 
 ```bash
 git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
@@ -96,8 +99,7 @@ cd Icarus-engine
 ```
 
 Setup offers to install the packages the build needs (it asks for your password). After the first run, `icarus` works
-from any folder. The first run takes a while: 20 to 40 minutes to compile, plus the model's download. Step by step, with a helper PC too:
-[COMPILE](docs/COMPILE.md).
+from any folder. The first run takes a while: 20 to 40 minutes to compile, plus the model's download. 
 
 ### Later: from the archive
 
@@ -133,18 +135,17 @@ The helper needs no model. It only lends its memory and GPU.
 **1. On the helper**, start the helper and show a pairing code:
 
 ```bash
-./setup.sh helper    # from the source: compiles the engine the first time; later just: icarus helper
+./setup.sh --helper on    # Compiles the engine and starts the helper
+./setup.sh --helper pair # Shows the pairing code for the main
 ```
-
-With the archive, `./install.sh --helper` does the same. If a firewall is running, it prints the command that opens it.
 
 **2. On the main PC**, connect and type the code:
 
 ```bash
-icarus connect
+./setup --pair-helper HOST[:PORT] # IP and port optional as it will automatically detect instances on the network
 ```
 
-It looks for the helper on your network (or give its address: `icarus connect 192.168.1.20`). Setup counts both PCs' memory and recommends a model that fits. From then on
+Setup counts both PCs' memory and recommends a model that fits. From then on
 it uses the helper by itself, and leaves it out for a model that runs faster without it.
 
 More: [NET_EXPERTS](docs/NET_EXPERTS.md).
@@ -152,10 +153,22 @@ More: [NET_EXPERTS](docs/NET_EXPERTS.md).
 **A second graphics card in the same PC** needs nothing: setup finds it and uses it too, even if it's from another maker
 (an NVIDIA card needs the contrib build).
 
+**A third graphics card in the same pc** is experimental, codebase should support it but needs testing (maximum of two gpus in one pc during testing).
+
 ## Choosing a model
 
-**Not sure? Press Enter at setup's questions.** It picks a model that fits your RAM, your VRAM and the helper. Some of the
-choices:
+### Custom
+If using a custom model, first check if Icarus engine can run the model
+``` Bash 
+./setup.sh --inspect /path/to/model/ # Can be a directory or gguf file
+```
+Once verified that Icarus engine can run the model, the following command will run the engine with the model
+``` Bash
+./setup.sh --family custom --gguf-dir /path/to/model/directory/ # Other flags
+```
+
+### Auto detect 
+The setup.sh will pick a model that fits your RAM, your VRAM and the helper if you are unsure about what model to use. Some of the choices available are:
 
 | Model | Good for |
 | --- | --- |
@@ -164,15 +177,15 @@ choices:
 | Inkling-2-Mini, SenseNova-Loop-9B | a single 12-24 GB card |
 | Qwen3.5 2B | a small GPU, or none |
 
-Every model and size: [MODELS](docs/MODELS.md).
+Full list of models and respective sizes: [MODELS](docs/MODELS.md).
 
 ## Use it
-
+**If you chaged the host and port in the flags, replace the respective ip (127.0.0.1) and port (8095) to whatever value was passed in the flags**
 - **Browser:** <http://127.0.0.1:8095>
 - **Apps and coding agents:** an "OpenAI-compatible" provider at `http://127.0.0.1:8095/v1`, with any key and model name.
 - **From a phone:** start it with `icarus share`, then open the address it prints. It shows the key to give your
   apps.
-- **Watch the load** of both PCs: the Monitor tab in the browser, or `icarus monitor` in a terminal.
+- **Watch the load** of both PCs: the Monitor tab in the browser, on a helper: `./setup.sh --helper status` in a terminal.
 
 Every option: [DETAILS](docs/DETAILS.md#using-it). Something wrong? [TROUBLESHOOTING](docs/TROUBLESHOOTING.md).
 
