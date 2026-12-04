@@ -2611,6 +2611,10 @@ static void plain_usage(const std::string& arch) {
                  "                       --resident-cpu-experts: the copy in ordinary RAM, not page-locked\n"
                  "  --no-pcie-split      the CPU computes every expert the VRAM tier misses\n"
                  "  --pcie-frac F        that share of the missed experts over PCIe, not the measured split (0 .. 1)\n"
+                 "  --deterministic      (or XESTRATA_DETERMINISTIC=1; off by default) the same prompt and settings give\n"
+                 "                       the same answer on every run: every missed expert on the GPU (--pcie-frac 1\n"
+                 "                       unless given), the prompt without CPU experts (XESTRATA_PREFILL_CPU_SHARE=0)\n"
+                 "                       and fixed draft windows (XESTRATA_SPEC_FIXED=1); decode a little slower\n"
                  "  --kv fp16|int8       the attention layers' K/V cache: FP16 (the default) or int8 codes with a scale\n"
                  "                       per 64 values (half the VRAM; the answers differ slightly; not GLM-5.3-Flash)\n"
                  "  --kv q4_0|k8v4|tcq4|tcq5  heads of 256: K and V rotated, Q4_0 (144 B a head's row), INT8 K with\n"
@@ -3258,6 +3262,7 @@ int plain_main(int argc, char** argv) {
     // --net-experts: the adaptive tier reads the experts it swaps in from the files, which the worker now holds (as
     // generate.cpp's): off unless asked for
     if (!opt.net_experts.empty() && !opt.adapt_every_given) opt.adapt_every = 0;
+    strata::program::deterministic_pcie(opt.pcie_frac, who.c_str());   // --deterministic: --pcie-frac 1 unless given
     if (!model.load(opt, err) || !model.prompt_warm(err)) return start_failed(err);
     if (const auto& rs = model.rope_full(); rs.type != strata::kernels::RopeScalingType::None) {
         std::fprintf(stderr, "icarus (%s): rope scaling %s, factor %.6g (freq_scale %.6g, base %.6g, mscale %.6f), "

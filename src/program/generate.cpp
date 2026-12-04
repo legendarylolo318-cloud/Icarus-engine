@@ -802,6 +802,10 @@ void usage() {
                  "  --window-hashes PATH per verify window, a line with its index, position, size, a 64-bit hash of\n"
                  "                       its final residual rows and its argmaxes: two builds that do the same\n"
                  "                       arithmetic write the same file (use with --spec-follow, --adapt-every 0)\n"
+                 "  --deterministic      (or XESTRATA_DETERMINISTIC=1; off by default) the same prompt and settings give\n"
+                 "                       the same answer on every run: every missed expert on the GPU (--pcie-frac 1\n"
+                 "                       unless given), the prompt without CPU experts (XESTRATA_PREFILL_CPU_SHARE=0)\n"
+                 "                       and fixed draft windows (XESTRATA_SPEC_FIXED=1); decode a little slower\n"
                  "  --gpu-stages         R0.9: capture the layer as three graphs (mixer / ffn+router / post)\n"
                  "                       and time them from OUTSIDE the capture.  The per-stage table on the\n"
                  "                       real graph that --stage-timing cannot give.  Prints and exits.\n"
@@ -2447,6 +2451,9 @@ int main(int argc, char** argv) {
     }
     for (int i = 1; i + 1 < argc; ++i)   // setup's --gguf: whether the model runs here, no GPU opened
         if (std::strcmp(argv[i], "--check-model") == 0) return check_model(argv[i + 1]);
+    // --deterministic / XESTRATA_DETERMINISTIC=1 (shared_options.hpp): the environment it needs, before either engine
+    // reads its options
+    strata::program::apply_deterministic(argc, argv, "icarus");
     // Inkling-2-Mini's .strata v1.1 file: its own engine (src/inkling2) on the engine's runtime
     if (const int r = strata::inkling2::inkling_main(argc, argv); r >= 0) return r;
     // a model with one residual stream (Ornith-1.5): plain_generate.cpp runs it
@@ -2786,6 +2793,7 @@ int main(int argc, char** argv) {
                                  "(--conversation-cache-mib); not saving conversations\n");
         o.conversation_save.clear();
     }
+    strata::program::deterministic_pcie(o.pcie_frac, "icarus generate");   // before pcie_given: as an explicit 1
     const bool pcie_given = o.pcie_frac >= 0.0;
     std::vector<int64_t> split_at;
     std::vector<int> split_devs;

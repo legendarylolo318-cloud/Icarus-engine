@@ -10,6 +10,7 @@
 #include "strata/core/window_rows.hpp"
 #include "strata/prefill/prefill.hpp"
 #include "strata/platform/aux_cpus.hpp"
+#include "strata/platform/env.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -175,12 +176,79 @@ struct SharedOptionFields {
     int64_t* ram_reserve_mib = nullptr;
 };
 
+// --deterministic / XESTRATA_DETERMINISTIC=1 (opt-in, off by default; upstream afb43ae35): the same prompt and settings
+// give the same answer on every run, in both engines.  Which experts of a token run on the CPU and which on the GPU
+// depends on timing (the adaptive tier's copies landing, the prompt's CPU share), the CPU and GPU kernels do not give
+// the same last bits, and the draft policy picks each verify window's size from live round times (another window is
+// another batch for the verifier), so two runs of one prompt can part after a few hundred tokens.  The mode computes
+// every missed expert on the GPU (--pcie-frac 1 when none is given), keeps the prompt off the CPU experts
+// (XESTRATA_PREFILL_CPU_SHARE=0 unless it or --prefill-cpu-share is given) and fixes the window sizes
+// (XESTRATA_SPEC_FIXED=1 unless it is set).  A value the person sets wins and is said.  Upstream measured decode about
+// 3% slower on an RTX A6000 (IQ3_S pack, MTP 4, 49.3 against 50.9 tok/s).
+inline bool& deterministic_flag() {
+    static bool on = false;
+    return on;
+}
+inline bool deterministic() { return deterministic_flag(); }
+
+inline void deterministic_setenv(const char* name, const char* value) {
+#if defined(_WIN32)
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 0);
+#endif
+}
+
+/// Reads --deterministic and XESTRATA_DETERMINISTIC, and when on sets the environment the mode needs; call it in main()
+/// before any engine reads its options (the prompt's CPU share and the draft policy read theirs once, lazily).
+inline bool apply_deterministic(int argc, char** argv, const char* who) {
+    bool det = false, share_given = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--deterministic") det = true;
+        else if (a == "--prefill-cpu-share") share_given = true;
+    }
+    if (const char* dv = strata::env_get("DETERMINISTIC")) det = det || (dv[0] != '\0' && dv[0] != '0');
+    if (!det) return false;
+    deterministic_flag() = true;
+    std::string note;
+    bool exact = true;
+    if (const char* sh = strata::env_get("PREFILL_CPU_SHARE")) {
+        note = std::string("XESTRATA_PREFILL_CPU_SHARE=") + sh + " is kept, so the prompt may not repeat exactly";
+        exact = false;
+    } else if (share_given) {
+        note = "--prefill-cpu-share is kept, so the prompt may not repeat exactly";
+        exact = false;
+    } else {
+        deterministic_setenv("XESTRATA_PREFILL_CPU_SHARE", "0");
+        note = "the prompt does not use CPU experts (XESTRATA_PREFILL_CPU_SHARE=0)";
+    }
+    if (strata::env_get("SPEC_FIXED") == nullptr) {
+        deterministic_setenv("XESTRATA_SPEC_FIXED", "1");
+        note += " and the window sizes follow a fixed cost table, not the round times (XESTRATA_SPEC_FIXED=1)";
+    }
+    std::fprintf(stderr, "%s: deterministic mode on (--deterministic / XESTRATA_DETERMINISTIC=1): every missed expert "
+                         "is computed on the GPU (--pcie-frac 1 unless you give one) and %s%s\n", who, note.c_str(),
+                 exact ? ", so the same prompt and settings give the same answer on every run" : "");
+    return true;
+}
+
+/// The mode's --pcie-frac: 1 when none was given (< 0); one below 1 that was given is kept and said.
+inline void deterministic_pcie(double& pcie_frac, const char* who) {
+    if (!deterministic()) return;
+    if (pcie_frac < 0.0) pcie_frac = 1.0;
+    else if (pcie_frac < 1.0)
+        std::fprintf(stderr, "%s: deterministic mode: --pcie-frac %.2f is kept, so a missed expert may still run on "
+                             "the CPU and the answers may not repeat exactly\n", who, pcie_frac);
+}
+
 /// 1: `a` was one of them (its value taken through `next(name)`), 0: it is not (or this engine does not take it),
 /// -1: a value it refuses (said on stderr; the engine stops with 2).
 template <class Next>
 int parse_shared_option(const std::string& a, Next&& next, const SharedOptionFields& f) {
     auto i64 = [&](int64_t* p) { *p = std::strtoll(next(a.c_str()), nullptr, 10); return 1; };
     auto f64 = [&](double* p) { *p = std::strtod(next(a.c_str()), nullptr); return 1; };
+    if (a == "--deterministic") return 1;   // read in main() by apply_deterministic
     if (a == "--wide-window" && f.wide_window) {
         const char* v = next(a.c_str());
         strata::core::WideWindow w;
