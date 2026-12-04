@@ -921,6 +921,7 @@
   "toast.httpAnswer": "Le serveur a répondu HTTP {code}.",
   "toast.keyAbout": "Ce serveur a besoin d’une clé : ajoutez-la dans À propos > Paramètres.",
   "toast.keyAbout2": "Clé API requise : ajoutez-la dans À propos > Paramètres.",
+  "toast.keyFrom": "C’est la clé avec laquelle le serveur a été démarré : --api-key, XESTRATA_API_KEY ou api_key de la configuration d’exécution.",
   "toast.keyNeeded": "Ce serveur a besoin d’une clé API : ajoutez-la dans À propos > Paramètres.",
   "toast.requestFailed": "La requête a échoué",
   "tool.arguments": "Arguments",
