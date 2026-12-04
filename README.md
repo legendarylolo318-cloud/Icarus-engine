@@ -164,7 +164,7 @@ choices:
 | Inkling-2-Mini, SenseNova-Loop-9B | a single 12-24 GB card |
 | Qwen3.5 2B | a small GPU, or none |
 
-Every model and size: [MODELS](docs/MODELS.md).
+Qwen4-35B-A3B, Ornith-1.5 and Qwen3.8-Flash-Next with every size: [MODELS](docs/MODELS.md).
 
 ## Use it
 
@@ -194,7 +194,7 @@ The long version: [DETAILS](docs/DETAILS.md#how-it-works).
 | [COMPILE](docs/COMPILE.md) | compile it yourself, step by step: the main PC and a helper |
 | [INSTALL](docs/INSTALL.md) | requirements, AMD GPUs, packages, Podman, Windows |
 | [NET_EXPERTS](docs/NET_EXPERTS.md) | the helper PC |
-| [MODELS](docs/MODELS.md) | every model and size |
+| [MODELS](docs/MODELS.md) | Qwen4-35B-A3B, Ornith-1.5 and Qwen3.8-Flash-Next, every size |
 | [TROUBLESHOOTING](docs/TROUBLESHOOTING.md) | when something goes wrong |
 | [DETAILS](docs/DETAILS.md) | every option, speeds, internals |
 | [IMAGE](docs/IMAGE.md), [TRANSLATE](docs/TRANSLATE.md), [LORA_TRAIN](docs/LORA_TRAIN.md) | pictures, translation, training |
