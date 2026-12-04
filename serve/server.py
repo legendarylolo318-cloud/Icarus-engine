@@ -4187,8 +4187,8 @@ _CACHE_BUDGET_SAID: set = set()
 
 
 def conversation_cache_budget_args(cfg: dict, args: list[str]) -> list[str]:
-    """Upstream #7044 (6c3f3fbb4): on a PC with a lot of RAM the automatic conversation cache is sized from it instead of
-    stopping at the engines' own 8 GiB (serve/conversation_cache_size.py), through the engine's own
+    """Upstream #7044 (6c3f3fbb4): on a PC with a lot of RAM the automatic conversation cache is sized from it
+    instead of stopping at the engines' own 8 GiB (serve/conversation_cache_size.py), through the engine's own
     --conversation-cache-mib; only for an engine program that has the option, and only when the budget is above 8 GiB.
     XESTRATA_NO_AUTO_CONVERSATION_CACHE=1 leaves it to the engine."""
     exe = cfg.get("exe")
