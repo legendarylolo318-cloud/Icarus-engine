@@ -3402,10 +3402,12 @@ int main(int argc, char** argv) {
                      strata::env_get("NO_IQ256") == nullptr ? "AVX-2" : "ggml-cpu vec_dot (XESTRATA_NO_IQ256 set)");
     strata::core::NativeEmbed native_embed;
     if (native_pack) {
-        if (o.native_preset.empty() || o.spec < 2 || o.keep_canonical ||
+        // the verify window reads the device's residency table, which only the profile-filled VRAM tier builds
+        if (o.native_preset.empty() || o.spec < 2 || o.keep_canonical || o.expert_profile.empty() ||
             (o.prefill_chunk <= 0 && o.tokens.size() > 1)) {
-            std::fprintf(stderr, "icarus generate: %s is a native (IQ) pack: it needs --native SHARD1, --spec T (T >= 2) "
-                                 "and --prefill CHUNK\n", o.pack.c_str());
+            std::fprintf(stderr, "icarus generate: %s is a native (IQ) pack: it needs --native SHARD1, --spec T (T >= 2), "
+                                 "--prefill CHUNK and --expert-profile FILE (the repository's data/expert-profile.bin "
+                                 "for Qwen3.8-Flash-Next)\n", o.pack.c_str());
             return 2;
         }
         const strata::core::ModelGeometry& g0 = strata::core::kCompiledGeometry;
@@ -7654,11 +7656,19 @@ int main(int argc, char** argv) {
                                  "every %d group windows (the pipeline empties for it)%s\n", every, every,
                          o.adapt_every <= 0 || o.adapt_swaps <= 0 ? " - but the adaptive tier is off" : "");
     }
+    // whether the VRAM cache holds expert (l, e): the residency table where the token graph's hits built it (it needs
+    // an expert profile), else the caches themselves; without a profile the table stays empty, and reading it here was
+    // the start's segfault
+    const auto in_vram = [&](int64_t l, int64_t e) {
+        if (!host_res.empty()) return host_res[(size_t) (l * g.n_expert + e)] >= 0;
+        const int st = multi_gpu ? stage_of(l) : 0;
+        return (st > 0 ? stages[(size_t) st - 1]->cache.slot_of(l, e) : xcache.slot_of(l, e)) >= 0;
+    };
     const auto name_hot = [&] {
         const auto& lay_h = strata::kernels::cpu::expert_layout();
         net_hot_map.assign((size_t) (g.n_layers * g.n_expert), 0);
         net_hot = net_experts.hot_pairs(strata::core::remote_ranking(profile, g.n_layers, g.n_expert),
-                                        [&](int64_t l, int64_t e) { return host_res[(size_t) (l * g.n_expert + e)] >= 0; },
+                                        in_vram,
                                         [&](int64_t l, int64_t e) { return lay_h.blob_bytes(l, e); });
         for (const auto& [l, e] : net_hot) net_hot_map[(size_t) (l * g.n_expert + e)] = 1;
         if (!net_hot.empty())
@@ -7727,7 +7737,7 @@ int main(int argc, char** argv) {
             const auto& lay_n = strata::kernels::cpu::expert_layout();
             for (int64_t l = 0; l < g.n_layers; ++l)
                 for (int64_t e = 0; e < g.n_expert; ++e)
-                    if (host_res[(size_t) (l * g.n_expert + e)] < 0) outside += lay_n.blob_bytes(l, e);
+                    if (!in_vram(l, e)) outside += lay_n.blob_bytes(l, e);
             const auto mem = strata::core::sample_host_memory();
             std::string why;
             copy_headroom = net_experts.copy_headroom(outside, mem ? mem->available : 0,
@@ -7784,7 +7794,7 @@ int main(int argc, char** argv) {
         if (!net_experts.assign(strata::core::remote_ranking(profile, g.n_layers, g.n_expert),
                                 [&](int64_t l, int64_t e) {
                                     if (net_hot_map[(size_t) (l * g.n_expert + e)] != 0) return false;
-                                    return all_in_ram || host_res[(size_t) (l * g.n_expert + e)] >= 0 ||
+                                    return all_in_ram || in_vram(l, e) ||
                                            (src.complement_ready() && src.has_resident(l, e));
                                 },
                                 held, err,
@@ -7836,7 +7846,7 @@ int main(int argc, char** argv) {
     if (srcp == &src)
         for (int64_t l = 0; l < g.n_layers; ++l)
             for (int64_t e = 0; e < g.n_expert; ++e)
-                from_files += host_res[(size_t) (l * g.n_expert + e)] < 0 && !(src.complement_ready() && src.has_resident(l, e)) &&
+                from_files += !in_vram(l, e) && !(src.complement_ready() && src.has_resident(l, e)) &&
                               !net_experts.holds(l, (int32_t) e);
     if (!o.spec_window_given && o.spec_window == "auto" && from_files > 0) {
         o.spec_window = "min-p";
