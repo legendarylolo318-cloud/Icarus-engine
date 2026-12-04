@@ -2030,6 +2030,7 @@ def esp_download(data: Path) -> Path | None:
 VISION = {"gpu": {"max_tokens": 1024, "reserve_mib": 700},
           "cpu": {"max_tokens": 300, "reserve_mib": 700}}
 EXE = "icarus-engine.exe" if WIN else "icarus-engine"
+DEVICE_EXE = "icarus-device.exe" if WIN else "icarus-device"
 WORKER_EXE = "icarus-net-worker.exe" if WIN else "icarus-net-worker"   # this PC as a helper (--helper)
 IMAGE_EXE = "icarus-image.exe" if WIN else "icarus-image"   # the image engine (serve/images.py), built with it
 # the picture reader: the engine's own vision encoder (strata-vision, built with the engine), on the GPU with "gpu"
@@ -2975,7 +2976,7 @@ def elf_needed(path) -> list:
 def engine_files(eng: Path) -> list:
     """The engine's executables and the libraries bundled beside it (the engine folder's lib/), whose linked names
     say what the GPU makers' runtimes must provide."""
-    out = [p for p in (eng / EXE, eng / IMAGE_EXE, eng / VISION_EXE, eng / WORKER_EXE) if p.is_file()]
+    out = [p for p in (eng / EXE, eng / DEVICE_EXE, eng / IMAGE_EXE, eng / VISION_EXE, eng / WORKER_EXE) if p.is_file()]
     out += sorted(p for p in (eng / "lib").glob("*.so*") if p.is_file()) if (eng / "lib").is_dir() else []
     return out
 
@@ -6274,8 +6275,9 @@ def build_engine(llama, comp: dict, data: Path) -> Path:
     cudnn = nvidia_libs_dir(data) / "nvidia" / "cudnn"
     if comp["license"] == "contrib" and comp["cuda_archs"] and (cudnn / "include" / "cudnn.h").exists():
         used["cudnn_root"] = str(cudnn)
-    engine_ok = (xe and (eng / EXE).exists() and (eng / IMAGE_EXE).exists() and (eng / VISION_EXE).exists()
-                 and (eng / WORKER_EXE).exists() and meta.get("src") == src and meta.get("compiler") == used)
+    engine_ok = (xe and (eng / EXE).exists() and (eng / DEVICE_EXE).exists() and (eng / IMAGE_EXE).exists()
+                 and (eng / VISION_EXE).exists() and (eng / WORKER_EXE).exists()
+                 and meta.get("src") == src and meta.get("compiler") == used)
     if engine_ok:
         ok("engine already built for this PC")
         return eng
@@ -6291,7 +6293,7 @@ def build_engine(llama, comp: dict, data: Path) -> Path:
     say("  The engine's source changed: compiling it again (only what changed) ..." if xe and (eng / EXE).exists()
         and bdir.exists() else "  Compiling the Icarus engine for the GPU (20-40 minutes, once) ...")
     # the targets keep upstream's names (CMakeLists.txt); strata-vision is the picture reader
-    cmake_build(ROOT, bdir, ["strata", "strata-image", "strata-vision", "icarus-net-worker"],   # upstream's CMake target names
+    cmake_build(ROOT, bdir, ["strata", "strata-device", "strata-image", "strata-vision", "icarus-net-worker"],   # upstream's CMake target names
                 [f"-DCMAKE_CXX_COMPILER={comp['cxx']}", f"-DCMAKE_C_COMPILER={comp['cc']}",
                  f"-DSTRATA_LICENSE={comp['license']}",
                  f"-DSTRATA_CUDA_ARCHS={'auto' if comp['cuda_archs'] else ''}",
@@ -6302,6 +6304,7 @@ def build_engine(llama, comp: dict, data: Path) -> Path:
                  f"-DSTRATA_GGML_DIR={llama}", *(f"-D{x}" for x in used.get("cmake_args", [])),
                  *([f"-DSTRATA_CUDNN_ROOT={used['cudnn_root']}"] if "cudnn_root" in used else [])], comp["env"])
     install_binary(bdir / EXE, eng / EXE)
+    install_binary(bdir / DEVICE_EXE, eng / DEVICE_EXE)
     install_binary(bdir / IMAGE_EXE, eng / IMAGE_EXE)
     install_binary(bdir / VISION_EXE, eng / VISION_EXE)
     install_binary(bdir / WORKER_EXE, eng / WORKER_EXE)
