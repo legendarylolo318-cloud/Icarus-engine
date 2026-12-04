@@ -35,7 +35,17 @@ need=$(cat "$here/GLIBC")
 have=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed 's/.* //')
 [ -n "$have" ] || die "this Linux does not use glibc"
 [ "$(printf '%s\n%s\n' "$need" "$have" | sort -V | head -n 1)" = "$need" ] ||
-  die "this Linux is too old (glibc $have, $need is needed: Ubuntu 26.04, Fedora 44, or a current Arch)"
+  die "this Linux is too old (glibc $have, $need is needed: Fedora 44, Ubuntu 26.04, or a current Arch)"
+# the C++ runtime: the newest GLIBCXX version the programs use must be in this Linux's libstdc++
+cxx=$(cat "$here/GLIBCXX" 2> /dev/null || true)
+if [ -n "$cxx" ]; then
+  stdcxx=$(/sbin/ldconfig -p 2> /dev/null | sed -n 's/.*libstdc++\.so\.6 (libc6,x86-64) => //p' | head -n 1)
+  for f in /usr/lib64/libstdc++.so.6 /usr/lib/x86_64-linux-gnu/libstdc++.so.6 /usr/lib/libstdc++.so.6; do
+    [ -n "$stdcxx" ] || [ ! -e "$f" ] || stdcxx=$f
+  done
+  [ -z "$stdcxx" ] || grep -q "$cxx" "$stdcxx" ||
+    die "this Linux's C++ runtime is too old ($cxx is needed: Fedora 44, or a current Arch)"
+fi
 command -v python3 > /dev/null || die "Python 3.10 or later is missing: install your distribution's python3"
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die "Python 3.10 or later is needed"
 if [ -e /proc/driver/nvidia/version ] && ! grep -q '"license": *"contrib"' "$here/app/engine/BUILD.json"; then

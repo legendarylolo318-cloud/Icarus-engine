@@ -429,10 +429,11 @@ Every variant has AMD code for the GPUs the distribution's rocBLAS (ROCm 7.1; Fe
 
 ### The portable archive
 
-`tools/package/portable.sh DEB` makes `icarus-<variant>-<version>-linux-x86_64.tar.zst` from the Ubuntu package: the same programs, with Ubuntu's libssl, libcrypto, libblosc2 and libhwloc beside them, which other distributions have in other versions, and their licenses. GPU makers' libraries and drivers stay the system's. `tools/package/install.sh` in it installs for one user without administrator rights: the program into `~/.local/lib/xestrata`, the Python packages into a venv there, the command into `~/.local/bin/xestrata`. It stops where the glibc is older than the programs need, or the processor has no AVX2.
+`tools/package/portable.sh DEB|RPM` makes `icarus-<variant>-<version>-linux-x86_64.tar.zst` from the Ubuntu deb or a Fedora rpm: the same programs, with the package distribution's libssl, libcrypto, libblosc2 and libhwloc beside them (from an rpm also what those link that not every distribution installs, such as zlib-ng), which other distributions have in other versions, and their licenses. It runs where the glibc and libstdc++ are at least the versions the programs use (a Fedora 44 build needs glibc 2.43: Arch and Debian unstable, not Debian 13); `install.sh` checks both. GPU makers' libraries and drivers stay the system's. `tools/package/install.sh` in it installs for one user without administrator rights: the program into `~/.local/lib/xestrata`, the Python packages into a venv there, the command into `~/.local/bin/xestrata`. It stops where the glibc is older than the programs need, or the processor has no AVX2.
 
 ```bash
 tools/package/portable.sh build/pkg/ubuntu26.04-free/icarus-free_VERSION_amd64.deb
+tools/package/portable.sh build/pkg/fedora44-cuda13.4/icarus-contrib-cuda13.4-VERSION-1.fc44.x86_64.rpm
 ```
 
 ### The Windows 7z
