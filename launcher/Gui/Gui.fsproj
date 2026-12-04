@@ -10,7 +10,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <AssemblyName>xestrata</AssemblyName>
+    <AssemblyName>icarus</AssemblyName>
     <AssemblyName Condition="$(RuntimeIdentifier.StartsWith('linux'))">icarus-gui</AssemblyName>
     <InvariantGlobalization Condition="$(RuntimeIdentifier.StartsWith('linux'))">true</InvariantGlobalization>
     <RollForward>Major</RollForward>
