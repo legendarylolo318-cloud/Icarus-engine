@@ -5,7 +5,7 @@
 //   icarus-net-worker --pair      shows a code that pairs one host within 10 minutes, and ends
 //   icarus-net-worker [--allow ADDR[,ADDR...]] [--cache DIR|off] [--cache-gib G] [options]
 //   icarus-net-worker --model MODEL.gguf [--allow ADDR...] [--from-layer N] [--hold-all] [--mtp] [options]
-//   options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D] [--ram-gib G]
+//   options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D[,D...]|auto] [--ram-gib G]
 //
 // Without --model the worker needs no model files and serves any model: the host sends its experts' layout, and during a
 // Hold the worker asks for the experts' SHA-256, takes those it has from its disk (--cache, default the user's cache
@@ -38,6 +38,7 @@
 #include "strata/core/machine_stats.hpp"
 #include "strata/core/net_experts.hpp"
 #include "strata/core/remote_experts.hpp"
+#include "strata/core/runtime.hpp"
 #include "strata/kernels/window_limits.hpp"
 #include "strata/platform/env.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
@@ -67,16 +68,50 @@ namespace {
 
 namespace net = strata::core::net;
 
-/// The worker's GPU: a RemoteExperts (the engine's helper-GPU tier: a static expert cache in VRAM and the grouped expert
-/// kernels) fed with a request's entries as a window's routing (n_tok rows of the largest entry count, padded with -1).
+/// The worker's GPUs: one or more RemoteExperts (the engine's helper-GPU tier: a static expert cache in VRAM and the
+/// grouped expert kernels) fed with a request's entries as a window's routing (n_tok rows of the largest entry count,
+/// padded with -1).
 class GpuExperts final : public net::Accelerator {
 public:
-    strata::core::RemoteExperts remote;
+    struct Slot {
+        int device = -1;
+        strata::core::RemoteExperts remote;
+        bool pending = false;
+        std::vector<float> tmp;
+    };
+    std::deque<Slot> slots;
+
+    void close_all() {
+        for (auto& s : slots) { s.remote.close(); s.pending = false; }
+    }
+    bool any_open() const {
+        for (const auto& s : slots) if (s.remote.device() >= 0) return true;
+        return false;
+    }
+    int64_t total_resident() const {
+        int64_t n = 0;
+        for (const auto& s : slots) if (s.remote.device() >= 0) n += s.remote.resident();
+        return n;
+    }
+    double total_gib() const {
+        double g = 0;
+        for (const auto& s : slots) if (s.remote.device() >= 0) g += s.remote.gib();
+        return g;
+    }
+    bool copy_cached(int64_t l, int64_t e, uint8_t* dst, std::string& err) {
+        const int32_t li = (int32_t) l, ei = (int32_t) e;
+        for (auto& s : slots) {
+            if (s.remote.device() < 0 || !s.remote.holds(l, ei)) continue;
+            uint8_t hit = 0;
+            if (s.remote.copy_cached_blobs(&li, &ei, &dst, 1, &hit, err) && hit != 0) return true;
+        }
+        return false;
+    }
 
     bool begin(int64_t layer, const float* x, int64_t n_tok, const net::Entry* entries, int64_t n_entries,
                uint8_t* claimed, std::string& err) override {
-        pending_ = false;
-        if (remote.device() < 0) return true;   // nothing in VRAM (a Hold that left the GPU empty)
+        for (auto& s : slots) s.pending = false;
+        if (!any_open()) return true;   // nothing in VRAM (a Hold that left the GPUs empty)
         std::vector<int32_t> per((size_t) n_tok, 0);
         int64_t k = 0;
         for (int64_t i = 0; i < n_entries; ++i) k = std::max<int64_t>(k, ++per[entries[i].tok]);
@@ -86,36 +121,50 @@ public:
         n_tok_ = n_tok;
         ids_.assign((size_t) (n_tok * k), -1);
         row_.assign((size_t) n_entries, -1);
+        owner_.assign((size_t) n_entries, -1);
         std::fill(per.begin(), per.end(), 0);
         for (int64_t i = 0; i < n_entries; ++i) {
             row_[(size_t) i] = (int32_t) (entries[i].tok * k + per[entries[i].tok]++);
             ids_[(size_t) row_[(size_t) i]] = entries[i].expert;
         }
-        if (!remote.begin(layer, x, ids_.data(), n_tok, k, nullptr, nullptr, err)) return false;
-        for (int64_t i = 0; i < n_entries; ++i)
-            if (remote.owns(row_[(size_t) i])) { claimed[i] = 1; pending_ = true; }
-        owned_ = claimed;
+        for (size_t si = 0; si < slots.size(); ++si) {
+            auto& s = slots[si];
+            if (s.remote.device() < 0) continue;
+            if (!s.remote.begin(layer, x, ids_.data(), n_tok, k, nullptr, nullptr, err)) return false;
+            for (int64_t i = 0; i < n_entries; ++i) {
+                if (owner_[(size_t) i] < 0 && s.remote.owns(row_[(size_t) i])) {
+                    claimed[i] = 1;
+                    owner_[(size_t) i] = (int32_t) si;
+                    s.pending = true;
+                }
+            }
+        }
         return true;
     }
     bool finish(float* rows, std::string& err) override {
-        if (!pending_) return true;
-        pending_ = false;
         const int64_t H = h_;
-        tmp_.resize((size_t) (n_tok_ * k_ * H));
-        if (!remote.finish(tmp_.data(), err)) return false;
-        for (size_t i = 0; i < row_.size(); ++i)
-            if (owned_[i]) std::memcpy(rows + i * (size_t) H, tmp_.data() + (size_t) row_[i] * (size_t) H,
-                                       (size_t) H * sizeof(float));
+        bool any = false;
+        for (auto& s : slots) {
+            if (!s.pending) continue;
+            s.pending = false;
+            any = true;
+            s.tmp.resize((size_t) (n_tok_ * k_ * H));
+            if (!s.remote.finish(s.tmp.data(), err)) return false;
+        }
+        if (!any) return true;
+        for (size_t i = 0; i < row_.size(); ++i) {
+            const int32_t si = owner_[i];
+            if (si >= 0)
+                std::memcpy(rows + i * (size_t) H, slots[(size_t) si].tmp.data() + (size_t) row_[i] * (size_t) H,
+                            (size_t) H * sizeof(float));
+        }
         return true;
     }
     int64_t h_ = 0;
 
 private:
-    bool pending_ = false;
     int64_t k_ = 0, n_tok_ = 0;
-    std::vector<int32_t> ids_, row_;
-    std::vector<float> tmp_;
-    const uint8_t* owned_ = nullptr;
+    std::vector<int32_t> ids_, row_, owner_;
 };
 
 /// The experts of a worker without model files: from its disk where the store has them, else from the host whose Hold
@@ -250,7 +299,7 @@ void usage() {
                  "       icarus-net-worker --model MODEL.gguf [--allow ADDR...] [--from-layer N] [--hold-all] [--mtp] [options]\n"
                  "--insecure: no encryption and no pairing (not recommended); without --model it needs --allow\n"
                  "--no-keep-awake: this machine may go to sleep while a host uses it\n"
-                 "options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D] [--ram-gib G]\n"
+                 "options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D[,D...]|auto] [--ram-gib G]\n"
                  "Without --model this machine needs no model files: the paired host sends what it is to hold.\n");
 }
 
@@ -258,9 +307,9 @@ void usage() {
 
 int main(int argc, char** argv) {
     namespace cpu = strata::kernels::cpu;
-    std::string model, bind, allow, cache;
+    std::string model, bind, allow, cache, gpu_device_arg;
     double cache_gib = 64;
-    int port = 5555, from_layer = 0, workers = 0, gpu_experts = 0, gpu_device = 0;
+    int port = 5555, from_layer = 0, workers = 0, gpu_experts = 0;
     double ram_gib = -1;
     bool with_mtp = false, hold_all = false, pair = false, insecure = false, keep_awake = true;
     for (int i = 1; i < argc; ++i) {
@@ -269,7 +318,7 @@ int main(int argc, char** argv) {
         auto next_int = [&](int& dst) { if (i + 1 >= argc) return false; dst = std::atoi(argv[++i]); return true; };
         const bool ok = a == "--model" ? next(model) : a == "--bind" ? next(bind) : a == "--port" ? next_int(port)
                       : a == "--from-layer" ? next_int(from_layer) : a == "--workers" ? next_int(workers)
-                      : a == "--gpu-device" ? next_int(gpu_device)
+                      : a == "--gpu-device" ? next(gpu_device_arg)
                       : a == "--gpu-experts" ? (i + 1 < argc && (gpu_experts = std::strcmp(argv[i + 1], "auto") == 0
                                                                       ? -1 : std::atoi(argv[i + 1])) != 0 && ++i)
                       : a == "--ram-gib" ? (i + 1 < argc && (ram_gib = std::atof(argv[++i])) >= 0)
@@ -342,9 +391,33 @@ int main(int argc, char** argv) {
     const cpu::ExpertLayout& lay = cpu::expert_layout();
     cpu::ExpertPool pool(workers, /*pin=*/true);
 
+    std::vector<int> gpu_devices;
+    if (gpu_experts != 0) {
+        if (gpu_device_arg.empty() || gpu_device_arg == "auto") {
+            const int n_dev = strata::core::Runtime::count();
+            if (gpu_device_arg == "auto" || gpu_experts < 0) {
+                for (int d = 0; d < n_dev; ++d)
+                    if (!strata::core::device_info(d).integrated) gpu_devices.push_back(d);
+                if (gpu_devices.empty() && n_dev > 0) gpu_devices.push_back(0);
+            } else if (n_dev > 0) {
+                gpu_devices.push_back(0);
+            }
+        } else {
+            for (size_t a = 0; a < gpu_device_arg.size();) {
+                const size_t c = std::min(gpu_device_arg.find(',', a), gpu_device_arg.size());
+                const std::string t = gpu_device_arg.substr(a, c - a);
+                if (t.empty() || t.find_first_not_of("0123456789") != std::string::npos) { usage(); return 2; }
+                gpu_devices.push_back(std::atoi(t.c_str()));
+                a = c + 1;
+            }
+        }
+    }
+
     int64_t L = streams ? 0 : lay.n_layers, E = streams ? 0 : spec.n_expert;   // each host's, without model files
     GpuExperts gpu;
     gpu.h_ = streams ? 0 : lay.fmt[0].n_embd;
+    gpu.slots.resize(gpu_devices.size());
+    for (size_t i = 0; i < gpu_devices.size(); ++i) gpu.slots[i].device = gpu_devices[i];
     const strata::core::ExpertCache none;
     // the slice a Hold gave: on the GPU, or copied into `arena` (ram_ptr); held = either
     std::vector<uint8_t> on_gpu((size_t) (L * E), 0), in_ram((size_t) (L * E), 0);
@@ -358,18 +431,27 @@ int main(int argc, char** argv) {
         ranked.erase(std::remove_if(ranked.begin(), ranked.end(),
                                     [from_layer](const auto& p) { return p.first < from_layer; }),
                      ranked.end());
-        std::vector<uint8_t> claimed((size_t) (L * E), 0);
-        const int slots = gpu_experts > 0 ? gpu_experts : (int) std::min<int64_t>(L * E, 1 << 30);
-        if (!gpu.remote.open(gpu_device, slots, L, E, ranked, none, src, claimed, err, /*fit=*/true,
-                             /*allow_device0=*/true)) {
-            std::fprintf(stderr, "%s\n", err.c_str());
-            return 1;
+        int64_t held_gpu = 0;
+        for (auto& s : gpu.slots) {
+            std::vector<std::pair<int32_t, int32_t>> rem;
+            for (const auto& p : ranked) if (!on_gpu[(size_t) p.first * E + p.second]) rem.push_back(p);
+            if (rem.empty()) break;
+            const int cap = gpu_experts > 0 ? std::max(0, gpu_experts - (int) held_gpu) : (int) std::min<int64_t>(rem.size(), 1 << 30);
+            if (cap == 0) break;
+            std::vector<uint8_t> claimed((size_t) (L * E), 0);
+            if (!s.remote.open(s.device, cap, L, E, rem, none, src, claimed, err, /*fit=*/true,
+                               /*allow_device0=*/true)) {
+                std::fprintf(stderr, "%s\n", err.c_str());
+                return 1;
+            }
+            for (size_t i = 0; i < claimed.size(); ++i) if (claimed[i]) on_gpu[i] = 1;
+            held_gpu += s.remote.resident();
+            std::printf("icarus-net-worker: GPU %d holds %lld experts (%.2f GiB)\n", s.device,
+                        (long long) s.remote.resident(), s.remote.gib());
         }
-        std::printf("icarus-net-worker: GPU %d holds %lld experts (%.2f GiB)\n", gpu_device,
-                    (long long) gpu.remote.resident(), gpu.remote.gib());
     }
 
-    // a Hold: the GPU first (the most wanted), then RAM while it fits, the rest left to the host
+    // a Hold: the GPUs first (the most wanted), then RAM while it fits, the rest left to the host
     auto ram_budget = [&]() -> uint64_t {   // G GiB, or what the system reports available now less 2 GiB for the rest
         if (ram_gib >= 0) return (uint64_t) (ram_gib * 1073741824.0);
         const auto m = strata::core::sample_host_memory();
@@ -377,7 +459,7 @@ int main(int argc, char** argv) {
     };
     auto load = [&](const std::vector<std::pair<int32_t, int32_t>>& asked, std::string& why) -> bool {
         const auto t0 = std::chrono::steady_clock::now();
-        gpu.remote.close();
+        gpu.close_all();
         arena.reset();
         arena_bytes = 0;
         std::fill(on_gpu.begin(), on_gpu.end(), 0);
@@ -387,16 +469,26 @@ int main(int argc, char** argv) {
         for (const auto& p : asked) if (p.first >= from_layer) want.push_back(p);
         if (want.empty()) return true;
         if (gpu_experts != 0) {
-            std::vector<uint8_t> claimed((size_t) (L * E), 0);
-            const int slots = (int) std::min<int64_t>((int64_t) want.size(), gpu_experts > 0 ? gpu_experts : INT32_MAX);
-            if (gpu.remote.open(gpu_device, slots, L, E, want, none, src, claimed, why, /*fit=*/true,
-                                /*allow_device0=*/true)) {
-                on_gpu = std::move(claimed);
-            } else if (streams && !host.why().empty()) {
-                return false;   // the host did not send an expert: the RAM would not get it either
-            } else {            // a GPU without room (another program has it): what the RAM takes is of use all the same
-                std::printf("icarus-net-worker: no experts on GPU %d this time (%s)\n", gpu_device, why.c_str());
-                why.clear();
+            int64_t held_gpu = 0;
+            for (auto& s : gpu.slots) {
+                std::vector<std::pair<int32_t, int32_t>> rem;
+                for (const auto& p : want) if (!on_gpu[(size_t) p.first * E + p.second]) rem.push_back(p);
+                if (rem.empty()) break;
+                const int slots = (int) std::min<int64_t>(
+                    (int64_t) rem.size(), gpu_experts > 0 ? std::max(0, gpu_experts - (int) held_gpu) : INT32_MAX);
+                if (slots == 0) break;
+                std::vector<uint8_t> claimed((size_t) (L * E), 0);
+                std::string gerr;
+                if (s.remote.open(s.device, slots, L, E, rem, none, src, claimed, gerr, /*fit=*/true,
+                                  /*allow_device0=*/true)) {
+                    for (size_t i = 0; i < claimed.size(); ++i) if (claimed[i]) on_gpu[i] = 1;
+                    held_gpu += s.remote.resident();
+                } else if (streams && !host.why().empty()) {
+                    why = gerr;
+                    return false;   // the host did not send an expert: the RAM would not get it either
+                } else {            // a GPU without room (another program has it): what the RAM takes is of use all the same
+                    std::printf("icarus-net-worker: no experts on GPU %d this time (%s)\n", s.device, gerr.c_str());
+                }
             }
         }
         const uint64_t budget = ram_budget();
@@ -436,16 +528,16 @@ int main(int argc, char** argv) {
         if (!streams) file.drop_cached_pages([](int64_t, int64_t) { return false; });
         int64_t held = 0;
         for (size_t i = 0; i < on_gpu.size(); ++i) held += (on_gpu[i] || in_ram[i]) ? 1 : 0;
-        std::printf("icarus-net-worker: Hold of %zu experts: %lld on GPU %d (%.2f GiB), %zu in RAM (%.2f GiB), "
+        std::printf("icarus-net-worker: Hold of %zu experts: %lld on GPU (%zu cards, %.2f GiB), %zu in RAM (%.2f GiB), "
                     "%lld left to the host; %.1f s\n",
-                    asked.size(), (long long) gpu.remote.resident(), gpu_device, gpu.remote.gib(), to_ram.size(),
+                    asked.size(), (long long) gpu.total_resident(), gpu.slots.size(), gpu.total_gib(), to_ram.size(),
                     (double) total / 1073741824.0, (long long) ((int64_t) asked.size() - held),
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         std::fflush(stdout);
         return true;
     };
     auto release = [&] {
-        gpu.remote.close();
+        gpu.close_all();
         arena.reset();
         arena_bytes = 0;
         std::fill(on_gpu.begin(), on_gpu.end(), 0);
@@ -458,9 +550,13 @@ int main(int argc, char** argv) {
         if (!streams) return load(asked, why);
         release();   // what is free is measured without the last slice
         uint64_t room = ram_budget(), want = 0, planned = 0;
-        double vram = 0;
-        if (std::string e; gpu_experts != 0 && strata::core::RemoteExperts::preflight(gpu_device, vram, e))
-            room += (uint64_t) (std::max(0.0, vram - 0.5) * 1073741824.0);
+        if (gpu_experts != 0) {
+            for (const int dev : gpu_devices) {
+                double vram = 0;
+                if (std::string e; strata::core::RemoteExperts::preflight(dev, vram, e))
+                    room += (uint64_t) (std::max(0.0, vram - 0.5) * 1073741824.0);
+            }
+        }
         for (const auto& [l, e] : asked) if ((want += lay.blob_bytes(l, e)) <= room) ++planned;
         host.begin(from, asked, (uint32_t) planned);
         const bool ok = load(asked, why);
@@ -534,17 +630,15 @@ int main(int argc, char** argv) {
             if (!streams) return src.blob(l, e);
             from_gpu.emplace_back((size_t) lay.blob_bytes(l, e));
             uint8_t* dst = from_gpu.back().data();
-            const int32_t li = (int32_t) l, ei = (int32_t) e;
-            uint8_t hit = 0;
             std::string e2;
-            if (gpu.remote.copy_cached_blobs(&li, &ei, &dst, 1, &hit, e2) && hit != 0) return dst;
+            if (gpu.copy_cached(l, e, dst, e2)) return dst;
             return host.copy_blob(l, e, dst) ? dst : nullptr;
         };
         cfg.assign = assign;
         // the host went away: its slice goes back to this machine (a new host's Hold loads one again)
         cfg.on_disconnect = [&] {
             awake.off();
-            if (gpu.remote.device() < 0 && arena == nullptr) return;
+            if (!gpu.any_open() && arena == nullptr) return;
             release();
             std::printf("icarus-net-worker: the host disconnected; its experts' RAM and VRAM are free again\n");
             std::fflush(stdout);
@@ -556,37 +650,39 @@ int main(int argc, char** argv) {
     };
     // Verify: an expert on the GPU is compared as the GPU holds it, where its VRAM can be read back (else the file's bytes)
     cfg.held_copy = [&](int64_t l, int64_t e, std::vector<uint8_t>& bytes) {
-        if (gpu.remote.device() < 0 || !gpu.remote.holds(l, (int32_t) e)) return false;
+        if (!gpu.any_open()) return false;
         bytes.resize((size_t) lay.blob_bytes(l, e));
-        const int32_t li = (int32_t) l, ei = (int32_t) e;
-        uint8_t* dst = bytes.data();
-        uint8_t hit = 0;
         std::string e2;
-        return gpu.remote.copy_cached_blobs(&li, &ei, &dst, 1, &hit, e2) && hit != 0;
+        return gpu.copy_cached(l, e, bytes.data(), e2);
     };
-    // what the host sizes its own copy by: this machine's free RAM, and the GPU's free VRAM when it takes experts
+    // what the host sizes its own copy by: this machine's free RAM, and the GPUs' free VRAM when they take experts
     cfg.memory = [&](uint64_t& ram, uint64_t& vram) {
         const auto m = strata::core::sample_host_memory();
         ram = m ? m->available : 0;
         // --ram-gib caps the slice: the host takes 2 GiB off what is reported, as the default budget does
         if (ram_gib >= 0) ram = std::min<uint64_t>(ram, (uint64_t) ((ram_gib + 2.0) * 1073741824.0));
         vram = 0;
-        double free_gib = 0;
-        std::string e;
-        if (gpu_experts != 0 && strata::core::RemoteExperts::preflight(gpu_device, free_gib, e))
-            vram = (uint64_t) (free_gib * 1073741824.0);
+        if (gpu_experts != 0) {
+            for (const int dev : gpu_devices) {
+                double free_gib = 0;
+                std::string e;
+                if (strata::core::RemoteExperts::preflight(dev, free_gib, e))
+                    vram += (uint64_t) (free_gib * 1073741824.0);
+            }
+        }
         // --gpu-experts N caps them: the host counts on nine tenths of what is reported
         if (gpu_experts > 0 && L > 0)
             vram = std::min<uint64_t>(vram, (uint64_t) gpu_experts * cpu::expert_layout().max_blob / 9 * 10);
     };
     cfg.slice_bytes = [&](uint64_t& ram, uint64_t& vram) {
         ram = arena_bytes;
-        vram = gpu.remote.device() >= 0 ? (uint64_t) (gpu.remote.gib() * 1073741824.0) : 0;
+        vram = (uint64_t) (gpu.total_gib() * 1073741824.0);
     };
+    const int primary_dev = gpu_devices.empty() ? -1 : gpu_devices[0];
     if (bind != "127.0.0.1")   // another PC's setup asks (measured now: a host's answers must not wait for it)
-        strata::core::net::measure_machine(gpu_experts != 0 ? gpu_device : -1, cfg.ram_gbps, cfg.gpu_gbps);
+        strata::core::net::measure_machine(primary_dev, cfg.ram_gbps, cfg.gpu_gbps);
     {   // the load a host's monitor shows (Stats): the GPU that holds experts, else none
-        const strata::core::DeviceInfo d = gpu_experts != 0 ? strata::core::device_info(gpu_device) : strata::core::DeviceInfo{};
+        const strata::core::DeviceInfo d = primary_dev >= 0 ? strata::core::device_info(primary_dev) : strata::core::DeviceInfo{};
         const std::string pci = d.pci, name = d.name;
         strata::core::machine_stats_json(pci, name);   // the first call samples the processor for 100 ms: not in a reply's way
         cfg.stats = [pci, name] { return strata::core::machine_stats_json(pci, name); };
