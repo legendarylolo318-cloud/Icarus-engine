@@ -22,6 +22,7 @@ import bisect
 import json
 import pathlib
 import sys
+import unicodedata
 import threading
 
 import regex
@@ -146,11 +147,13 @@ _PRE_PROBES = (
 
 class Tokenizer:
     def __init__(self, tokens: list[str], merges: list[str], token_types: list[int] | None = None,
-                 pre: str = "qwen35", special_ids: dict[str, int] | None = None):
+                 pre: str = "qwen35", special_ids: dict[str, int] | None = None,
+                 normalizer: str | None = None):
         self.tokens = tokens
         self.pre = pre
         self.token_types = token_types
         self.special_ids = special_ids or {}
+        self.normalizer = normalizer
         self.ids = {t: i for i, t in enumerate(tokens)}
         if len(self.ids) != len(tokens):
             raise ValueError("vocabulary has duplicate tokens: %d entries, %d unique"
@@ -302,9 +305,13 @@ class Tokenizer:
             raise ValueError("%s: a BPE dropout of %r is not supported" % (f, model["dropout"]))
         if model.get("continuing_subword_prefix") or model.get("end_of_word_suffix"):
             raise ValueError("%s: word-suffix / subword-prefix BPE is not this shape" % f)
-        if j.get("normalizer") is not None:
-            raise ValueError("%s: a normalizer (%s) is not applied here" % (f, j["normalizer"].get("type")))
-        return cls(tokens, merges, types, pre, special_ids)
+        norm = j.get("normalizer")
+        norm_type = None
+        if norm is not None:
+            norm_type = norm.get("type") if isinstance(norm, dict) else None
+            if norm_type != "NFC":
+                raise ValueError("%s: a normalizer (%s) is not applied here" % (f, norm_type))
+        return cls(tokens, merges, types, pre, special_ids, normalizer=norm_type)
 
     @classmethod
     def from_dir(cls, path):
@@ -405,6 +412,8 @@ class Tokenizer:
     PIECE_CACHE_MAX = 200_000    # pre-tokenizer pieces remembered (an agent resends its whole history every turn)
 
     def _encode_plain(self, text: str) -> list[int]:
+        if self.normalizer == "NFC":
+            text = unicodedata.normalize("NFC", text)
         out: list[int] = []
         # A piece's ids depend on the piece alone, so repeated pieces (most of a resent conversation) are looked up
         # instead of merged again.  The ids are the ones _bpe gives: this only skips the work.
