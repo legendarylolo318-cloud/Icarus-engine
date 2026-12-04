@@ -71,12 +71,12 @@ Full requirements and the list of AMD GPUs: [INSTALL](docs/INSTALL.md).
 
 | | Main PC | Helper PC |
 | --- | --- | --- |
-| AMD GPU | RX 9070 XT | not yet |
-| NVIDIA GPU | not yet | RTX 4060 Laptop |
+| AMD GPU | RX 9070 XT | RX 7800 XT |
+| NVIDIA GPU | RTX 3060 Ti | RTX 4060 Laptop |
 | Intel GPU | not yet | not yet |
-| AMD CPU | not yet | not yet |
+| AMD CPU | R7 5700G | not yet |
 | Windows | does not work yet | does not work yet |
-| A second GPU in one PC | not yet | not yet |
+| A second GPU in one PC | not yet | RX 7800 XT/RTX 3060 Ti |
 | Two or more helper PCs | not yet | |
 
 XeStrata itself was tested on single PCs with Intel, AMD and NVIDIA GPUs.
@@ -85,9 +85,12 @@ XeStrata itself was tested on single PCs with Intel, AMD and NVIDIA GPUs.
 
 You need a current Linux: Ubuntu 26.04, Fedora 44, Arch, or newer.
 
-### Today: from the source
+There are no release packages yet, so build from the source.
 
-There is no ready-made download yet, so you compile Icarus. Setup does it for you:
+### Building from source
+
+The setup script builds the engine for you. Step by step instructions, with a helper PC too:
+[COMPILE](docs/COMPILE.md).
 
 ```bash
 git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
@@ -96,8 +99,7 @@ cd Icarus-engine
 ```
 
 Setup offers to install the packages the build needs (it asks for your password). After the first run, `icarus` works
-from any folder. The first run takes a while: 20 to 40 minutes to compile, plus the model's download. Step by step, with a helper PC too:
-[COMPILE](docs/COMPILE.md).
+from any folder. The first run takes a while: 20 to 40 minutes to compile, plus the model's download.
 
 ### Later: from the archive
 
@@ -136,7 +138,9 @@ The helper needs no model. It only lends its memory and GPU.
 ./setup.sh helper    # from the source: compiles the engine the first time; later just: icarus helper
 ```
 
-With the archive, `./install.sh --helper` does the same. If a firewall is running, it prints the command that opens it.
+That is `--helper on` (compile and start the helper as a service) followed by `--helper pair` (show the code); each
+also works alone. With the archive, `./install.sh --helper` does the same. If a firewall is running, it prints the
+command that opens it.
 
 **2. On the main PC**, connect and type the code:
 
@@ -144,18 +148,23 @@ With the archive, `./install.sh --helper` does the same. If a firewall is runnin
 icarus connect
 ```
 
-It looks for the helper on your network (or give its address: `icarus connect 192.168.1.20`). Setup counts both PCs' memory and recommends a model that fits. From then on
-it uses the helper by itself, and leaves it out for a model that runs faster without it.
+It looks for the helper on your network (or give its address: `icarus connect 192.168.1.20`). Setup counts both PCs'
+memory and recommends a model that fits. From then on it uses the helper by itself, and leaves it out for a model that runs faster without it.
 
 More: [NET_EXPERTS](docs/NET_EXPERTS.md).
 
 **A second graphics card in the same PC** needs nothing: setup finds it and uses it too, even if it's from another maker
 (an NVIDIA card needs the contrib build).
 
+**A third graphics card in the same PC** should work the same way but has not been tested yet (at most two GPUs in
+one PC so far).
+
 ## Choosing a model
 
-**Not sure? Press Enter at setup's questions.** It picks a model that fits your RAM, your VRAM and the helper. Some of the
-choices:
+### Let setup pick
+
+**Not sure? Press Enter at setup's questions.** It picks a model that fits your RAM, your VRAM and the helper. Some of
+the choices:
 
 | Model | Good for |
 | --- | --- |
@@ -166,13 +175,30 @@ choices:
 
 Qwen4-35B-A3B, Ornith-1.5 and Qwen3.8-Flash-Next with every size: [MODELS](docs/MODELS.md).
 
+### Your own model files
+
+First check whether Icarus runs the model (it reads only the file's headers):
+
+```bash
+icarus --inspect /path/to/model    # a .gguf file or its folder
+```
+
+Then install it:
+
+```bash
+icarus add /path/to/model          # the .gguf file (the first shard of a split one) or its folder
+```
+
 ## Use it
+
+The addresses below are the defaults; if you started it with `--host` or `--port`, use those instead.
 
 - **Browser:** <http://127.0.0.1:8095>
 - **Apps and coding agents:** an "OpenAI-compatible" provider at `http://127.0.0.1:8095/v1`, with any key and model name.
 - **From a phone:** start it with `icarus share`, then open the address it prints. It shows the key to give your
   apps.
-- **Watch the load** of both PCs: the Monitor tab in the browser, or `icarus monitor` in a terminal.
+- **Watch the load** of both PCs: the Monitor tab in the browser, or `icarus monitor` in a terminal. On a helper,
+  `icarus helper status` says whether its service runs.
 
 Every option: [DETAILS](docs/DETAILS.md#using-it). Something wrong? [TROUBLESHOOTING](docs/TROUBLESHOOTING.md).
 
