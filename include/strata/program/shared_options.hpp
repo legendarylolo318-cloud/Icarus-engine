@@ -176,8 +176,10 @@ struct SharedOptionFields {
     int64_t* ram_reserve_mib = nullptr;
 };
 
-// --deterministic / XESTRATA_DETERMINISTIC=1 (opt-in, off by default; upstream afb43ae35): the same prompt and settings
-// give the same answer on every run, in both engines.  Which experts of a token run on the CPU and which on the GPU
+// --deterministic / XESTRATA_DETERMINISTIC=1 (opt-in, off by default; upstream afb43ae35): the run-time choices that
+// follow timing are fixed, in both engines, so the same prompt and settings repeat their answer where nothing else
+// varies (Qwen3.8-Flash-Next IQ3_XXS on an RX 9070 XT, 2026-12-04: a 46-token prompt's 256 tokens repeated in three
+// runs, a 4K prompt's 128 did not, with or without the mode: something outside these choices varies there).  Which experts of a token run on the CPU and which on the GPU
 // depends on timing (the adaptive tier's copies landing, the prompt's CPU share), the CPU and GPU kernels do not give
 // the same last bits, and the draft policy picks each verify window's size from live round times (another window is
 // another batch for the verifier), so two runs of one prompt can part after a few hundred tokens.  The mode computes
@@ -229,7 +231,7 @@ inline bool apply_deterministic(int argc, char** argv, const char* who) {
     }
     std::fprintf(stderr, "%s: deterministic mode on (--deterministic / XESTRATA_DETERMINISTIC=1): every missed expert "
                          "is computed on the GPU (--pcie-frac 1 unless you give one) and %s%s\n", who, note.c_str(),
-                 exact ? ", so the same prompt and settings give the same answer on every run" : "");
+                 exact ? ", so these choices no longer follow timing" : "");
     return true;
 }
 
