@@ -7544,14 +7544,16 @@ int main(int argc, char** argv) {
         auto fits = [&](const strata::core::ExpertCache& x, int64_t k) {
             return k + 128 <= x.slots() && k * 100 <= pct * x.slots();
         };
-        // the tiers: the default ring, the 96-slot ring, then both again with the int8 products' group scratch sized
-        // for one group's rows instead of the chunk's (Prefill::set_group_cap, 12 GB cards: the 16384-token chunk)
-        for (const bool cap : {false, true}) {
-            strata::prefill::Prefill::set_group_cap(cap);
-            strata::prefill::Prefill::set_ring_override(0);
-            if (const int64_t k = lend_slots(c); fits(xcache, k) && stages_lend(c, fits)) return k;
-            strata::prefill::Prefill::set_ring_override(96);
-            if (const int64_t k = lend_slots(c); fits(xcache, k) && stages_lend(c, fits)) return k;
+        // the tiers: the default ring, first as it is and then with the int8 products' group scratch sized for one
+        // group's rows instead of the chunk's (Prefill::set_group_cap, 12 GB cards: the 16384-token chunk), then the
+        // 96-slot ring the same two ways.  The cap costs next to nothing and saves ~1.2 GiB; the smaller ring starves
+        // the copies' overlap (XeStrata bdb923ea9: RTX 4070, 32K prefill 1,487 -> 2,052 tokens/s with this order)
+        for (const int ring : {0, 96}) {
+            strata::prefill::Prefill::set_ring_override(ring);
+            for (const bool cap : {false, true}) {
+                strata::prefill::Prefill::set_group_cap(cap);
+                if (const int64_t k = lend_slots(c); fits(xcache, k) && stages_lend(c, fits)) return k;
+            }
         }
         strata::prefill::Prefill::set_ring_override(0);
         strata::prefill::Prefill::set_group_cap(false);
@@ -14758,8 +14760,22 @@ int main(int argc, char** argv) {
                 k = o.prefill_auto ? auto_slots(chunk) : lend_slots(chunk);
                 if (!o.prefill_auto) o.prefill_chunk = chunk;
             } else if (k > 0 && o.prefill_auto && chunk > strata::prefill::kAutoSplitMax) {   // more than one chunk
-                chunk = strata::prefill::one_chunk_cap(chunk, n_prompt - 1);
-                k = auto_slots(chunk);
+                // balanced chunks, but never lending more of the cache than the first plan (auto_slots may take
+                // another tier for the smaller chunk, e.g. without the group cap on a 12 GB card)
+                const int64_t balanced = strata::prefill::one_chunk_cap(chunk, n_prompt - 1);
+                const bool prev_cap = strata::prefill::Prefill::group_cap();
+                const int prev_ring = strata::prefill::Prefill::ring_override();
+                if (const int64_t kb = auto_slots(balanced); kb > 0 && kb <= k) {
+                    chunk = balanced;
+                    k = kb;
+                } else {
+                    strata::prefill::Prefill::set_group_cap(prev_cap);
+                    strata::prefill::Prefill::set_ring_override(prev_ring);
+                    if (const int64_t kc = lend_slots(balanced); kc > 0 && kc <= k) {
+                        chunk = balanced;
+                        k = kc;
+                    }
+                }
             }
             if (!small_card_final && !strata::core::qsa_kv_elastic() && g.n_expert > 0 &&
                 strata::kernels::cpu::expert_layout().max_blob > 0 && o.prefill_auto && k > 0 && !o.mtp.empty() && o.spec > 0 && !multi_gpu && !df2_loaded &&
