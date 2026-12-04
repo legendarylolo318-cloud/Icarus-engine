@@ -197,6 +197,8 @@ The addresses below are the defaults; if you started it with `--host` or `--port
 - **Apps and coding agents:** an "OpenAI-compatible" provider at `http://127.0.0.1:8095/v1`, with any key and model name.
 - **From a phone:** start it with `icarus share`, then open the address it prints. It shows the key to give your
   apps.
+- **A swarm:** several agents of the model at once, each on its own part of a task: `icarus chat --swarm 2 "a task"`
+  ([SWARM](docs/SWARM.md)).
 - **Watch the load** of both PCs: the Monitor tab in the browser, or `icarus monitor` in a terminal. On a helper,
   `icarus helper status` says whether its service runs.
 

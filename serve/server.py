@@ -9501,6 +9501,9 @@ def make_handler(svc: Service):
                 req = json.loads(self._body() or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
+                if path == "/v1/swarm":                      # several agents of this model at once (serve/swarm.py)
+                    self._swarm(req)
+                    return
                 if path in ("/v1/chat/completions", "/v1/completions") and svc.translation is not None \
                         and translate_mod.model_for(req.get("model")) is svc.translation.model:
                     self._translate_openai(path, req)      # the translation model's
@@ -10757,6 +10760,63 @@ def make_handler(svc: Service):
             print("[icarus] other apps now use the Chat settings: " + ", ".join(f"{k}={v}" for k, v in shared.items())
                   if shared else "[icarus] other apps use their own settings again", flush=True)
             self._json(200, {"shared": bool(shared), "defaults": shared})
+
+        def _swarm(self, req):
+            """POST /v1/swarm (serve/swarm.py): {"task", "agents"} splits a task among agents and merges their answers,
+            {"tasks": [...]} gives each agent its own; "merge", "reasoning_effort", "max_tokens", "stream" (events:
+            plan, agent_start, agent_delta, agent_done, merge_start, merge_delta, done).  The agents are requests to
+            this server's own /v1/chat/completions, so they share its slots ("parallel") and its key."""
+            from serve import swarm as swarm_mod
+            tasks = req.get("tasks")
+            if tasks is not None and not (isinstance(tasks, list) and all(isinstance(t, str) for t in tasks)):
+                raise ValueError('"tasks": a list of texts, one an agent')
+            agents = req.get("agents", 2)
+            think = req.get("reasoning_effort", "low")
+            max_tokens = req.get("max_tokens", 4096)
+            merge = req.get("merge")
+            if isinstance(agents, bool) or not isinstance(agents, int):
+                raise ValueError(f'"agents": a whole number (2..{swarm_mod.MAX_AGENTS})')
+            if think not in swarm_mod.THINK:
+                raise ValueError(f'"reasoning_effort": one of {", ".join(swarm_mod.THINK)}')
+            if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+                raise ValueError('"max_tokens": a whole number of 1 or more')
+            if merge is not None and not isinstance(merge, bool):
+                raise ValueError('"merge": true or false')
+            host, port = self.server.server_address[:2]
+            host = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}.get(host, host)
+            base = f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+            stream = bool(req.get("stream"))
+            sw = swarm_mod.Swarm(base, (svc.api_key or "").split(",")[0].strip(), str(req.get("model") or svc.model),
+                                 think, max_tokens)
+            if stream:
+                self._sse()
+                self.answer_started = True
+
+                def send(kind, data):
+                    if sw.cancel.is_set():
+                        return
+                    try:
+                        self.wfile.write(f"data: {json.dumps({'type': kind, **data})}\n\n".encode())
+                        self.wfile.flush()
+                    except OSError:                          # the client left: the agents stop at their next token
+                        sw.cancel.set()
+                sw.on_event = send
+            try:
+                out = sw.run(str(req.get("task") or ""), agents, tasks, merge)
+            except swarm_mod.SwarmError as e:
+                if not stream:
+                    raise ValueError(str(e)) from None
+                sw.on_event("error", {"message": str(e)})
+                out = None
+            if stream:
+                if not sw.cancel.is_set():
+                    try:
+                        self.wfile.write(b"data: [DONE]\n\n")
+                        self.wfile.flush()
+                    except OSError:
+                        pass
+                return
+            self._json(200, out)
 
         def _sse(self):
             self._note(http_status=200)

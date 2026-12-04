@@ -53,6 +53,7 @@ it stops partway, run it again: it continues where it stopped.
 | --- | --- |
 | Start the model | `icarus` |
 | Chat in the terminal | `icarus chat` |
+| Several agents of the model at once ([SWARM](SWARM.md)) | `icarus chat --swarm 2 "a task"` |
 | Watch the load (this PC and the helper) | `icarus monitor` |
 | Add a model or change settings | `icarus change` |
 | See the commands | `icarus help` |

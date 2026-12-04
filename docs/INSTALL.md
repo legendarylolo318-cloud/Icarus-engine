@@ -125,6 +125,7 @@ downloads the model, starts it and opens <http://127.0.0.1:8095>.
 | Start the model | `icarus` (close its window to stop it) |
 | Keep it running while you're logged in | `systemctl --user enable --now icarus` (set it up with `icarus` once first) |
 | Chat in the terminal | `icarus chat` |
+| Several agents of the model at once ([SWARM](SWARM.md)) | `icarus chat --swarm 2 "a task"` |
 | Watch the load of this PC and its helpers | `icarus monitor` |
 | Add a model or change settings | `icarus change` |
 | Tune the engine to this PC (15 to 30 minutes) | `icarus --calibrate` |

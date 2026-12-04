@@ -11150,6 +11150,7 @@ SHORT_HELP = [
     ("connect", "connect this PC to a helper (asks for its code)"),
     ("share", "let other devices on your network use it (with a key)"),
     ("chat", "chat in the terminal"),
+    ("chat --swarm N", "N agents of the model on one task at once"),
     ("monitor", "watch both PCs' load"),
     ("gui", "open the window"),
 ]
