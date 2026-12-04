@@ -270,7 +270,7 @@ Unless asked, the device's reported virtual-memory granularity decides: on at 2 
 setup (`./setup.sh`, the packages' `icarus`, the launcher's window) asks for the model, its version (the original, Swift 1.5, the Coder, or whose copy with the refusals removed), its quantization (whose files) and the size, in that order.
 A level with one choice is not asked.
 A first install asks only these and the context length; everything else takes its default (pictures read where the model can, no image generation, no translation, no web search, the KV cache's default type).
-`icarus --setup` on an installed model asks the rest too (image generation, translation, web search, the script guard, the KV cache), and each has its option on the command line and a field in the window (most under Advanced).
+`icarus change` (`--setup`) on an installed model asks the rest too (image generation, translation, web search, the script guard, the KV cache), and each has its option on the command line and a field in the window (most under Advanced).
 On the command line, choose each level with `--base`, `--variant` and `--quantizer`, or all of them with `--family` (`--base qwen3.8-flash-next --variant sc117` is `--family sc117`).
 `--model` is the size.
 

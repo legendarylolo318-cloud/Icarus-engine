@@ -37,70 +37,60 @@ git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
 cd Icarus-engine
 ```
 
-**2. Install the packages the build needs.** This prints one command for your distribution and GPU. Run the command it
-prints.
-
-```bash
-./setup.sh --packages
-```
-
-**3. Run setup.**
+**2. Run setup.**
 
 ```bash
 ./setup.sh
 ```
 
-It asks which model you want (Enter takes the recommended one), then compiles the engine, downloads the model and starts
-it. If it stops partway, run it again: it continues where it stopped.
+It asks which model you want (Enter takes the recommended one). Before compiling, it shows the packages the build needs
+and offers to install them (your password is asked). Then it compiles the engine, downloads the model and starts it. If
+it stops partway, run it again: it continues where it stopped.
 
-**4. Use it.** Your browser opens <http://127.0.0.1:8095>. From then on:
+**3. Use it.** Your browser opens <http://127.0.0.1:8095>. From then on the `icarus` command works from any folder:
 
 | To | Run |
 | --- | --- |
-| Start the model | `./setup.sh` |
-| Chat in the terminal | `./setup.sh chat` |
-| Watch the load (this PC and the helper) | `./setup.sh monitor` |
-| Change the model or settings | `./setup.sh --setup` |
+| Start the model | `icarus` |
+| Chat in the terminal | `icarus chat` |
+| Watch the load (this PC and the helper) | `icarus monitor` |
+| Add a model or change settings | `icarus change` |
+| See the commands | `icarus help` |
 | Update after a `git pull` | `./update.sh` |
+
+If `icarus` is not found, `~/.local/bin` is not on your PATH: use `./setup.sh` in the folder instead (`./setup.sh
+change`, and so on).
 
 ## A helper PC
 
 The helper needs **no model**. It only runs a small worker, and the main PC sends it the parts of the model it should hold.
 
-**1. Get the source and the packages**, as on the main PC:
+**1. Get the source**, as on the main PC:
 
 ```bash
 git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
 cd Icarus-engine
-./setup.sh --packages
 ```
 
-Run the command it prints.
-
-**2. Build and start the helper.**
+**2. Build and start the helper, and show a pairing code.**
 
 ```bash
-./setup.sh --helper on
+./setup.sh helper
 ```
 
-The first time, this compiles the engine (20 to 40 minutes), then starts the helper as a service that comes back by itself
-when you log in. It prints the helper's address.
+The first time, this offers the build's packages and compiles the engine (20 to 40 minutes). Then it starts the helper as
+a service that comes back by itself when you log in, prints the helper's address and shows a one-time pairing code.
+Later, `icarus helper` shows a new code.
 
 **3. Open the firewall.** If a firewall is running, step 2 printed the command that opens port 5555. Run it.
 
-**4. Show a pairing code.**
+**4. On the main PC**, connect to the helper and type the code:
 
 ```bash
-./setup.sh --helper pair
+icarus connect
 ```
 
-**5. On the main PC**, connect to the helper and type the code:
-
-```bash
-./setup.sh --setup --net-helper find
-```
-
-`find` looks for the helper on your network. You can give its address instead (`--net-helper 192.168.1.20`).
+It looks for the helper on your network. You can give its address instead (`icarus connect 192.168.1.20`).
 Setup then counts both PCs' memory and recommends a model that fits. It also says if the helper would make the better main
 PC.
 
@@ -108,9 +98,10 @@ PC.
 
 | To | Run |
 | --- | --- |
-| See whether it runs | `./setup.sh --helper status` |
+| See whether it runs | `icarus helper status` |
+| A new pairing code | `icarus helper pair` |
 | Update after a `git pull` | `./update.sh` (it rebuilds and restarts the helper) |
-| Stop it for good | `./setup.sh --helper off` |
+| Stop it for good | `icarus helper off` |
 
 More about helpers: [NET_EXPERTS.md](NET_EXPERTS.md).
 
@@ -122,9 +113,9 @@ More about helpers: [NET_EXPERTS.md](NET_EXPERTS.md).
   sudo usermod -aG render $USER
   ```
 
-- **A package is missing**: run `./setup.sh --packages` again and run what it prints.
+- **A package is missing**: `./setup.sh --packages` prints the command that installs them; run it.
 - **The build was killed**: compiling takes several GB of RAM per job. Close other programs and run setup again.
-- **The main PC does not find the helper**: check that `./setup.sh --helper status` says it runs, and that port 5555 is
+- **The main PC does not find the helper**: check that `icarus helper status` says it runs, and that port 5555 is
   open on the helper. Give the address instead of `find`.
 
 ## Building by hand

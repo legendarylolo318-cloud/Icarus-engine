@@ -34,14 +34,14 @@ is skipped):
 
 Setup asks four things, in this order: the model, its version, whose quantization (who made the files), and the size.
 The rest (image generation, translation, web search, and the like) keeps its defaults on a first install; run
-`icarus --setup` again to choose them.
+`icarus change` to choose them.
 It recommends the best quality that fits: **IQ3_S** where it fits, else **IQ3_XXS**, else the next that fits. On a Ryzen
 AI Max with 80 GB or more, it recommends UD-IQ4_XS.
 See [how setup asks and recommends](DETAILS.md#how-setup-asks-and-recommends) and
 [the low-RAM mode](DETAILS.md#less-ram-than-the-model-the-low-ram-mode).
 
-To add a model later, run `icarus --setup` again. GGUF files you already have can be installed with
-`icarus --setup --gguf <file> --name <name>` ([DETAILS](DETAILS.md#installing-from-your-own-gguf-files---gguf)).
+To add a model later, run `icarus change`. GGUF files you already have can be installed with
+`icarus add <file>` ([DETAILS](DETAILS.md#installing-from-your-own-gguf-files---gguf)).
 
 ## Qwen3.8-Flash-Next's versions and sizes
 
@@ -134,7 +134,7 @@ Its license is Apache-2.0.
 Qwen's 35B model with 3B active a token, the same layer design as Qwen3.8-Flash-Next at a smaller width. It runs on
 the Qwen3.8 engine built for its shape (setup builds it once). Install Unsloth's GGUF files
 ([unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)) with
-`icarus --setup --gguf <folder with both shards> --name qwen4-35b-a3b`. It is text only for now.
+`icarus add <folder with both shards>`. It is text only for now.
 
 Every file comes as two shards. The first holds the model. The second holds its n-gram ("engram") table, which is read
 from the file a few rows a token and never put on the GPU.

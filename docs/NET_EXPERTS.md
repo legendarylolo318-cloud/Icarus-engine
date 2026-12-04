@@ -28,7 +28,6 @@ The helper needs no model, only the engine. Either:
   ```bash
   git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
   cd Icarus-engine
-  ./setup.sh --packages    # prints the command that installs what the build needs: run it
   ```
 
 - **From the portable archive** (once there is a release): unpack `icarus-free` (AMD, Intel) or `icarus-contrib`
@@ -38,38 +37,39 @@ The helper needs no model, only the engine. Either:
 ### 2. Turn the helper on
 
 ```bash
-icarus --helper on
+icarus helper            # from the source the first time: ./setup.sh helper
 ```
 
 - The first time from the source, this checks the PC and compiles the engine (20 to 40 minutes). It downloads no model.
 - It makes a service that starts by itself when you log in, and prints the helper's address.
 - It prints the command that opens the firewall, and the one that starts it before anyone logs in. It runs neither.
+- Then it shows a pairing code (step 3), so you can go straight to the main PC.
 
 | To | Run |
 | --- | --- |
-| See whether it runs | `icarus --helper status` |
+| See whether it runs | `icarus helper status` |
 | Accept only some addresses | `icarus --helper on --helper-allow ADDRESS` |
-| Stop it and remove the service | `icarus --helper off` |
+| Stop it and remove the service | `icarus helper off` |
 | Update it after a `git pull` | `./update.sh` (rebuilds what changed and restarts it) |
 
 ### 3. Show a pairing code
 
 ```bash
-icarus --helper pair
+icarus helper pair
 ```
 
 The code works for one main PC, for 10 minutes.
 
 ### 4. Connect from the main PC
 
-When you set the model up or start it:
-
 ```bash
-icarus --net-helper HELPER_ADDRESS
+icarus connect                    # finds the helper on this PC's network
+icarus connect HELPER_ADDRESS     # or give its address
 ```
 
-Setup checks the pairing and asks for the code the first time. Instead of an address, `find` looks for the helper on this
-PC's network (it tries port 5555 on each address; neither PC announces itself).
+Setup checks the pairing and asks for the code the first time. Finding the helper tries port 5555 on each address of
+this PC's network; neither PC announces itself. On a start, `icarus --net-helper ADDRESS` does the same without
+setup's questions.
 
 ### What setup decides by itself
 

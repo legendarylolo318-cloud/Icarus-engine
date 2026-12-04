@@ -62,6 +62,7 @@ import re
 import shutil
 import site
 import struct
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -99,7 +100,17 @@ if (ROOT / "PACKAGED").is_file():
     PACKAGED = json.loads((ROOT / "PACKAGED").read_text(encoding="utf-8"))
 CONF = places.user_dir("config")    # the model configs, xestrata-<model>.json
 STATE = places.user_dir("state")    # the logs, and the engine's working folder
-SETUP_CMD = ("icarus-cli" if WIN else "icarus") if PACKAGED else "./setup.sh"
+
+
+def _own_command() -> bool:
+    """Whether ~/.local/bin/icarus is the wrapper install_command wrote for this folder."""
+    try:
+        return f'exec "{ROOT / "setup.sh"}"' in (Path.home() / ".local" / "bin" / "icarus").read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
+SETUP_CMD = ("icarus-cli" if WIN else "icarus") if PACKAGED else "icarus" if _own_command() else "./setup.sh"
 # Every Hugging Face file comes from a fixed commit of its repository (the `sha` of
 # https://huggingface.co/api/models/<repo> when it was pinned, upstream #214), so a checkout installs the same files
 # on any day.  Every file has a fixed size and SHA-256 too (REPO_PINS); a revision the repository no longer has stops
@@ -3181,6 +3192,32 @@ def print_packages(spec: str, mode: str) -> int:
     for n in notes:
         say(f"  - {n}")
     return 0
+
+
+def offer_packages(a, gpu: dict) -> None:
+    """Before the first compile from the source: offer to run --packages' command for this PC (the package manager
+    asks for the password; packages already there are kept).  Only when asked in a terminal: never with --yes, --json
+    or on a PC whose distribution has no list (then the build says what it lacks, as before)."""
+    if (ROOT / "engine" / "BUILD.json").exists() or a.yes or JSON_OUT or not sys.stdin.isatty():
+        return
+    distro = distro_family()
+    makers = {g["vendor"] for g in gpus()} & {"intel", "amd", "nvidia"}
+    if distro not in PACKAGES or not makers:
+        return
+    names, notes = packages_for(distro, makers, a.license or "contrib", distro_version())
+    if not names:
+        return
+    cmd = INSTALLERS[distro] + ("-y " if distro != "arch" else "") + " ".join(names)
+    say("  The build needs these packages (the ones already installed are kept):")
+    say(f"    {cmd}")
+    for n in notes:
+        say(f"    - {n}")
+    if ask("Install them now? (it asks for your password)", ["y", "n"], "y", False) != "y":
+        ok("packages left as they are: run the command above if the build stops on a missing one")
+        return
+    if subprocess.run(cmd, shell=True).returncode != 0:   # noqa: S602 - our own command, shown above
+        fail("the package install did not finish", "run the command above yourself, then run setup again")
+    ok("the build's packages are installed")
 
 
 # Intel's graphics packages newer than the distribution's, from the PPA the compute-runtime project names
@@ -9658,11 +9695,13 @@ def prepare_engine(a, gpu: dict) -> tuple[Path, Path, list]:
             ok(amd_rocm_line(rocm))
         ok(f"engine: {eng / EXE} ({meta.get('package', 'package')})")
     else:
+        offer_packages(a, gpu)
         llama = get_llama_cpp()
         ok(f"llama.cpp {LLAMA_CPP_COMMIT[:7]} (gguf-py, ggml)")
         comp = choose_compiler(a, gpu)
         data = data_folder_path(a.data_dir, load_settings())
         eng = build_engine(llama, comp, data)
+        install_command()
         geo = (getattr(a, "custom", None) or {}).get("geometry", "flash_next")
         if geo != "flash_next":                        # a qwen4exp model of another shape: its own text engine
             a.text_engine = build_engine(llama, comp, data, geo) / EXE
@@ -11095,7 +11134,89 @@ def setup_edge0(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
                                "scales are the pack's. First runs: see docs/DETAILS.md (Edge0).",))
 
 
+# The plain words a person types, each the options it stands for (every entry passes its command line here, so they
+# work the same through ./setup.sh, the packages' icarus and icarus-cli.exe).  The options stay as they were.
+COMMAND_WORDS = {
+    "change": ("--setup",),                          # add a model or change settings
+    "add": ("--setup", "--gguf"),                    # add FILE: a model from GGUF files on this PC
+    "connect": ("--setup", "--net-helper"),          # connect [ADDRESS]: a helper PC (default: find it)
+    "share": ("--host", "0.0.0.0", "--api-key", "auto"),   # open the server to the network, with a key
+}
+SHORT_HELP = [
+    ("", "start the model (the first time: set it up)"),
+    ("change", "add a model or change settings"),
+    ("add FILE", "add a model from GGUF files you already have"),
+    ("helper", "make this PC a helper and show its pairing code"),
+    ("connect", "connect this PC to a helper (asks for its code)"),
+    ("share", "let other devices on your network use it (with a key)"),
+    ("chat", "chat in the terminal"),
+    ("monitor", "watch both PCs' load"),
+    ("gui", "open the window"),
+]
+
+
+def expand_words(argv: list) -> list:
+    """A command word at the front -> the options it stands for (COMMAND_WORDS, helper, help)."""
+    if not argv:
+        return argv
+    word, rest = argv[0], argv[1:]
+    if word == "help":
+        print("Icarus: big models on one or two PCs.\n")
+        for words, what in SHORT_HELP:
+            print(f"  {(SETUP_CMD + ' ' + words).strip():<24} {what}")
+        print(f"\nEvery option: {SETUP_CMD} --help.  Documentation: README.md and docs/.")
+        sys.exit(0)
+    if word == "helper":                             # helper [on|off|status|pair]: default on, then the code
+        if rest and rest[0] in ("on", "off", "status", "pair"):
+            return ["--helper", rest[0], *rest[1:]]
+        return ["--helper", "start", *rest]
+    if word == "add" and (not rest or rest[0].startswith("-")):
+        print(f"{SETUP_CMD} add FILE: the model's .gguf file (the first shard of a split one) or its folder")
+        sys.exit(2)
+    if word == "connect" and (not rest or rest[0].startswith("-")):
+        return ["--setup", "--net-helper", "find", *rest]
+    if word in COMMAND_WORDS:
+        return [*COMMAND_WORDS[word], *rest]
+    return argv
+
+
+def install_command() -> None:
+    """A source install: an `icarus` command in ~/.local/bin that runs this folder's setup.sh, so the documents' one
+    name works here too.  Only where nothing else is called icarus (a package's stays) and ~/.local/bin is on PATH;
+    a wrapper of ours is rewritten when this folder moves."""
+    if PACKAGED or WIN:
+        return
+    bindir = Path.home() / ".local" / "bin"
+    link = bindir / "icarus"
+    mark = "# icarus: this source folder's setup.sh"
+    body = f'#!/bin/sh\n{mark}\nexec "{ROOT / "setup.sh"}" "$@"\n'
+    other = shutil.which("icarus")
+    if other and Path(other) != link:
+        return
+    try:
+        if link.exists() and mark not in link.read_text(encoding="utf-8", errors="replace"):
+            return                                     # someone else's icarus
+        if link.exists() and link.read_text(encoding="utf-8") == body:
+            return
+        bindir.mkdir(parents=True, exist_ok=True)
+        link.write_text(body, encoding="utf-8")
+        link.chmod(0o755)
+    except OSError:
+        return
+    if str(bindir) in os.environ.get("PATH", "").split(os.pathsep):
+        ok("the icarus command runs this folder's setup from any folder (icarus help)")
+
+
+def share_key() -> str:
+    """--api-key auto (icarus share): the key an installed model already has, else a new one."""
+    for c in installed_configs():
+        if key := json.loads(c.read_text(encoding="utf-8-sig")).get("api_key"):
+            return str(key).split(",")[0].strip()
+    return secrets.token_urlsafe(24)
+
+
 def main() -> int:
+    sys.argv[1:] = expand_words(sys.argv[1:])
     # Windows: the 7z's prebuilt engine only (PACKAGED); this folder compiles one on Linux only
     if sys.platform != "linux" and not (WIN and PACKAGED):
         fail("Icarus runs on Linux, and on Windows from its 7z" if WIN else "Icarus runs on Linux and Windows")
@@ -11196,9 +11317,10 @@ def main() -> int:
                          "the model (update.sh runs it after a git pull)")
     ap.add_argument("--build", action="store_true", help=argparse.SUPPRESS)   # the engine is always compiled here
     ap.add_argument("--check", action="store_true", help="only check this PC and exit")
-    ap.add_argument("--helper", choices=["on", "off", "status", "pair"],
+    ap.add_argument("--helper", choices=["on", "off", "status", "pair", "start"],
                     help="this PC as another PC's helper, which computes a part of its model: on (a service of yours "
-                         "that starts by itself), off, status, or pair (a code for the other PC); docs/NET_EXPERTS.md")
+                         "that starts by itself), off, status, pair (a code for the other PC), or start (on, then "
+                         "the code: what `helper` alone does); docs/NET_EXPERTS.md")
     ap.add_argument("--helper-allow", metavar="ADDR[,ADDR...]",
                     help="with --helper on: only these IPv4 addresses may connect, besides being paired")
     ap.add_argument("--pair-helper", metavar="HOST[:PORT]",
@@ -11309,8 +11431,16 @@ def main() -> int:
             ap.error(f"--gpu takes a GPU number as --check lists them, e.g. --gpu 0, not {a.gpu!r}")
     if a.packages is not None:
         return print_packages(a.packages, a.license or "contrib")
+    if a.helper == "start":                            # `helper`: on, then the pairing code
+        a.helper = "on"
+        if code := helper_action(a):
+            return code
+        a.helper = "pair"
     if a.helper:
         return helper_action(a)
+    if a.api_key == "auto":                            # `share`: the model's key, or a new one, said once
+        a.api_key = share_key()
+        say(f"  The API key other devices send (as \"Authorization: Bearer KEY\"):  {a.api_key}")
     if a.pair_helper:
         eng = packaged_engine_dir()
         stamp = eng / "BUILD.json"

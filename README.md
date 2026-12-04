@@ -92,11 +92,11 @@ There is no ready-made download yet, so you compile Icarus. Setup does it for yo
 ```bash
 git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
 cd Icarus-engine
-./setup.sh --packages     # prints the command that installs what the build needs: run it
 ./setup.sh                # checks your PC, compiles, downloads a model and starts it
 ```
 
-The first run takes a while: 20 to 40 minutes to compile, plus the model's download. Step by step, with a helper PC too:
+Setup offers to install the packages the build needs (it asks for your password). After the first run, `icarus` works
+from any folder. The first run takes a while: 20 to 40 minutes to compile, plus the model's download. Step by step, with a helper PC too:
 [COMPILE](docs/COMPILE.md).
 
 ### Later: from the archive
@@ -112,9 +112,18 @@ Once there is a release, you won't need to compile:
 
 Setup checks your PC and asks a few questions. Enter takes the recommended answer. If a GPU driver part is missing, it
 prints the command that installs it. When the model is ready, your browser opens <http://127.0.0.1:8095>. Next time,
-`icarus` (or `./setup.sh`) starts the model right away.
+`icarus` starts the model right away.
 
-- Already have the model as GGUF files? `icarus --setup --gguf FILE --name NAME` uses them.
+| Command | What it does |
+| --- | --- |
+| `icarus` | start the model (the first time: set it up) |
+| `icarus change` | add a model or change settings |
+| `icarus add FILE` | add a model from GGUF files you already have |
+| `icarus helper` | make this PC a helper and show its pairing code |
+| `icarus connect` | connect this PC to a helper |
+| `icarus share` | let other devices on your network use it, with a key |
+| `icarus help` | this list; `icarus --help` lists every option |
+
 - Packages, Podman and Windows: [INSTALL](docs/INSTALL.md).
 
 ## Add a second PC
@@ -124,19 +133,18 @@ The helper needs no model. It only lends its memory and GPU.
 **1. On the helper**, start the helper and show a pairing code:
 
 ```bash
-./setup.sh --helper on      # from the source: compiles the engine the first time
-./setup.sh --helper pair    # shows a one-time code
+./setup.sh helper    # from the source: compiles the engine the first time; later just: icarus helper
 ```
 
-With the archive, `./install.sh --helper` does both. If a firewall is running, it prints the command that opens it.
+With the archive, `./install.sh --helper` does the same. If a firewall is running, it prints the command that opens it.
 
 **2. On the main PC**, connect and type the code:
 
 ```bash
-icarus --setup --net-helper find
+icarus connect
 ```
 
-From the source it is `./setup.sh --setup --net-helper find`. `find` looks for the helper on your network. Setup counts both PCs' memory and recommends a model that fits. From then on
+It looks for the helper on your network (or give its address: `icarus connect 192.168.1.20`). Setup counts both PCs' memory and recommends a model that fits. From then on
 it uses the helper by itself, and leaves it out for a model that runs faster without it.
 
 More: [NET_EXPERTS](docs/NET_EXPERTS.md).
@@ -162,7 +170,8 @@ Every model and size: [MODELS](docs/MODELS.md).
 
 - **Browser:** <http://127.0.0.1:8095>
 - **Apps and coding agents:** an "OpenAI-compatible" provider at `http://127.0.0.1:8095/v1`, with any key and model name.
-- **From a phone:** start it with `icarus --host 0.0.0.0 --api-key SECRET`, then open the address it prints.
+- **From a phone:** start it with `icarus share`, then open the address it prints. It shows the key to give your
+  apps.
 - **Watch the load** of both PCs: the Monitor tab in the browser, or `icarus monitor` in a terminal.
 
 Every option: [DETAILS](docs/DETAILS.md#using-it). Something wrong? [TROUBLESHOOTING](docs/TROUBLESHOOTING.md).

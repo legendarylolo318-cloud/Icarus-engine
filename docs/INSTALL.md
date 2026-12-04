@@ -122,7 +122,7 @@ downloads the model, starts it and opens <http://127.0.0.1:8095>.
 | Keep it running while you're logged in | `systemctl --user enable --now icarus` (set it up with `icarus` once first) |
 | Chat in the terminal | `icarus chat` |
 | Watch the load of this PC and its helpers | `icarus monitor` |
-| Change the model or settings | `icarus --setup` |
+| Add a model or change settings | `icarus change` |
 | Tune the engine to this PC (15 to 30 minutes) | `icarus --calibrate` |
 | Measure the speed (about 40 minutes; stop Icarus first) | `icarus --bench` ([BENCH](BENCH.md)) |
 

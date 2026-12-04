@@ -16,8 +16,8 @@ Run `icarus` again. It continues where it stopped.
 **The helper PC is not found.**
 
 - On the helper, `icarus --helper status` says whether it runs.
-- Open its firewall with the command that `--helper on` printed (port 5555).
-- On the main PC, give the helper's address instead of `find`: `--net-helper 192.168.1.20`.
+- Open its firewall with the command that `icarus helper` printed (port 5555).
+- On the main PC, give the helper's address: `icarus connect 192.168.1.20`.
 - Use a cable. Wi-Fi is much slower.
 
 More: [NET_EXPERTS](NET_EXPERTS.md).
@@ -27,7 +27,7 @@ The helper runs an older version, which does not report its load. Update it (`./
 either way.
 
 **It says it cannot find or use the GPU.**
-Run `icarus --setup`: it says what is missing and the command that installs it.
+Run `icarus change`: it says what is missing and the command that installs it.
 
 - NVIDIA GPUs run with the contrib-llvm packages only. For an AMD GPU, check also that it is one
   [Icarus runs on](INSTALL.md#amd-gpus).
@@ -62,7 +62,7 @@ other programs.
 Icarus is probably running already: look for its window. Or choose another port: `icarus --port 8081`.
 
 **The prompt exceeds the context.**
-Start a new conversation, or choose a longer context with `icarus --setup`.
+Start a new conversation, or choose a longer context with `icarus change`.
 
 **Still stuck?**
 
