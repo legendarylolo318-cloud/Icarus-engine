@@ -11177,12 +11177,23 @@ def make_handler(svc: Service):
                     source = svc.run(ids, thinking, tools, max_new, req, cancel, force=force,
                                      declared_only=not responses_api.codex_compaction(req)
                                      or tool_choice_of(req.get("tool_choice"))[0] == "none")
+                quiet = time.monotonic()                     # upstream #7132: the last time a byte went out
                 for kind, x in source:
                     if kind == "ping":
+                        quiet = time.monotonic()
                         yield None
                     elif kind == "event":
-                        yield from asm.feed(x)
+                        out = asm.feed(x)
+                        if out:
+                            quiet = time.monotonic()
+                            yield from out
+                        elif time.monotonic() - quiet >= KEEPALIVE_S:
+                            # a custom tool's input is held until its end, while the parser's tool_args events
+                            # count as output for the token loop's own keep-alive: nothing would go out at all
+                            quiet = time.monotonic()
+                            yield None
                     elif kind == "mcp":
+                        quiet = time.monotonic()
                         x = cast(dict, x)
                         held = asm.hosted.get(x.get("id")) if x.get("event") != "call" else None
                         if held is not None:
