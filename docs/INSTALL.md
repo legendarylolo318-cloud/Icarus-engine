@@ -9,8 +9,8 @@ The short way is in the [README](../README.md#install), and compiling it yoursel
 has the rest: the full requirements, which AMD GPUs work, the packages, Podman and Windows.
 
 > [!IMPORTANT]
-> Icarus has no release yet. The releases at MistVVK/XeStrata are XeStrata's: they have no helper PC and none of
-> Icarus's changes. Until Icarus has its own, [compile it](COMPILE.md) or build its packages from this repository.
+> Take Icarus's packages from this repository's [releases](https://github.com/legendarylolo318-cloud/Icarus-engine/releases).
+> The releases at MistVVK/XeStrata are XeStrata's: they have no helper PC and none of Icarus's changes.
 
 ## What you need
 
@@ -66,13 +66,17 @@ distribution's rocBLAS supports:
 
 ## The deb and rpm packages
 
-There are no ready-made packages yet. Build them in a container from this repository
-([BUILD](BUILD.md#the-deb-and-rpm-packages)), then install the one for your GPU:
+The [releases](https://github.com/legendarylolo318-cloud/Icarus-engine/releases) have Fedora 44 and 45 rpms and a
+portable archive for other distributions with glibc 2.43 or later (Arch, Debian unstable, Ubuntu 26.04). Each runs on
+Intel, AMD (RDNA2 or later) and NVIDIA (Turing or later) GPUs.
 
 ```bash
-sudo apt install ./<file>.deb    # Ubuntu
-sudo dnf install ./<file>.rpm    # Fedora
+sudo dnf install ./icarus-contrib-cuda13.4-<version>.fc44.x86_64.rpm    # Fedora 44 (45: cuda13.5, fc45)
+tar -xf icarus-contrib-cuda13.4-<version>-linux-x86_64.tar.zst && cd icarus-contrib-*/ && ./install.sh   # others
 ```
+
+Other variants (Ubuntu's deb, NVIDIA Pascal or Volta with CUDA 12.4, free software only) are built in a container from
+this repository ([BUILD](BUILD.md#the-deb-and-rpm-packages)):
 
 | Your GPU | Ubuntu 26.04 | Fedora 44 / 45 |
 | --- | --- | --- |
@@ -154,8 +158,9 @@ sudo dnf remove icarus-contrib-cuda13.4    # Fedora: the same
 Only Podman and podman-compose go on the host. Icarus runs in a rootless Fedora 45 container.
 
 > [!IMPORTANT]
-> There is no ready-made rpm yet. Build Icarus's Fedora 45 rpm first ([BUILD](BUILD.md#the-deb-and-rpm-packages)) and put
-> it in `container/rpm/`. Without it, the image's build stops and says so.
+> Put Icarus's Fedora 45 rpm (from the [releases](https://github.com/legendarylolo318-cloud/Icarus-engine/releases), or
+> built as [BUILD](BUILD.md#the-deb-and-rpm-packages) says) in `container/rpm/`. Without it, the image's build stops and
+> says so.
 
 ```bash
 cd container                                 # in Icarus's folder, with the rpm in container/rpm/

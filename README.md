@@ -28,8 +28,7 @@ Icarus is a modified [XeStrata](https://github.com/MistVVK/XeStrata), which is a
 [Strata](https://github.com/Niko1221/Strata). Most of the engine is their work ([credits](#credits)).
 
 > [!WARNING]
-> Early software. The two-PC part works on the two machines below, but has not been tested on other hardware, and there is
-> no ready-made download yet.
+> Early software. The two-PC part works on the machines below, but has not been tested on other hardware.
 
 <table>
 <tr><td><b>Two PCs, one model</b></td><td>Your PC and a spare one share the work. One is enough for models that fit it.</td></tr>
@@ -83,14 +82,24 @@ XeStrata itself was tested on single PCs with Intel, AMD and NVIDIA GPUs.
 
 ## Install
 
-You need a current Linux: Ubuntu 26.04, Fedora 44, Arch, or newer.
+You need a current Linux: Fedora 44 or 45, Arch, Debian unstable, Ubuntu 26.04, or newer (glibc 2.43 or later).
 
-There are no release packages yet, so build from the source.
+### From a release
+
+Download from [Releases](../../releases) and check it against `SHA256SUMS`
+(`sha256sum -c SHA256SUMS --ignore-missing`). One package works for AMD, Intel and NVIDIA GPUs.
+
+- **Fedora 44 or 45:** `sudo dnf install ./icarus-contrib-cuda13.4-<version>.fc44.x86_64.rpm` (Fedora 45:
+  `cuda13.5`, `fc45`).
+- **Arch, Debian unstable and others:** unpack the `-linux-x86_64.tar.zst` archive and run `./install.sh` in its folder.
+  It needs no password and installs for your user.
+
+Then run `icarus` to set a model up.
 
 ### Building from source
 
-The setup script builds the engine for you. Step by step instructions, with a helper PC too:
-[COMPILE](docs/COMPILE.md).
+For Debian 13, older NVIDIA cards (GTX 10 series, V100) or the newest code, build it yourself. The setup script builds
+the engine for you. Step by step instructions, with a helper PC too: [COMPILE](docs/COMPILE.md).
 
 ```bash
 git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
@@ -100,15 +109,6 @@ cd Icarus-engine
 
 Setup offers to install the packages the build needs (it asks for your password). After the first run, `icarus` works
 from any folder. The first run takes a while: 20 to 40 minutes to compile, plus the model's download.
-
-### Later: from the archive
-
-Once there is a release, you won't need to compile:
-
-1. Take the archive for your GPU from [Releases](../../releases): `icarus-free` for AMD and Intel, `icarus-contrib` for
-   NVIDIA.
-2. Unpack it and run `./install.sh` in the folder.
-3. Run `icarus` to set a model up.
 
 ### Either way
 
