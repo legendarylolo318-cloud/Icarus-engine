@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """This PC as another PC's helper (setup's --helper): icarus-net-worker as a service of this user that starts by
 itself, the pairing code, and what the firewall needs.  Nothing here runs sudo or changes the firewall: it says the
-command.  docs/NET_EXPERTS.md is the user's guide.  Linux with systemd; elsewhere the worker is started by hand.
+command.  docs/NET_EXPERTS.md is the user's guide.  Linux with systemd, and Windows: there an entry in the user's
+login programs (HKCU's Run key, no administrator rights) starts this file's runner (pythonw, no window), which starts
+the worker and starts it again when it fails.
 """
 from __future__ import annotations
 
@@ -12,10 +14,16 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+WIN = os.name == "nt"
 UNIT = "icarus-helper.service"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"   # Windows: the user's login programs
+RUN_NAME = "Icarus helper"
+LOG_MAX = 4 << 20                      # Windows: the runner's log starts again above this
 OLD_UNIT = "xestrata-helper.service"   # the project's earlier name
 PORT = 5555
 
@@ -66,8 +74,109 @@ def drop_old_unit() -> None:
         p.unlink(missing_ok=True)
 
 
+def win_dir() -> Path:
+    """Windows: the helper's folder (its settings, the runner's process id and the log), beside setup's state."""
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "xestrata" / "helper"
+
+
+def win_set_run(command: str | None) -> None:
+    """Windows: the login entry that starts the runner (None takes it out)."""
+    import winreg                                    # Windows' own module
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if command is None:
+            try:
+                winreg.DeleteValue(k, RUN_NAME)
+            except FileNotFoundError:
+                pass
+        else:
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, command)
+
+
+def win_runner() -> list[str]:
+    """Windows: the runner's command: this file under pythonw (no console window) where it is there."""
+    py = Path(sys.executable)
+    pyw = py.with_name("pythonw.exe")
+    return [str(pyw if pyw.exists() else py), str(Path(__file__).resolve()), "--run-helper"]
+
+
+def win_runner_pid() -> int:
+    """Windows: the running runner's process id (0: none)."""
+    try:
+        import psutil
+    except ImportError:
+        return 0
+    try:
+        pid = int((win_dir() / "helper.pid").read_text(encoding="utf-8").strip())
+        return pid if "--run-helper" in " ".join(psutil.Process(pid).cmdline()) else 0
+    except (OSError, ValueError, psutil.Error):   # no file, an old id, a process gone
+        return 0
+
+
+def win_turn_on(exe: Path, lib_dirs: list[str], args: list[str]) -> str:
+    why = win_turn_off()
+    if why:
+        return why
+    d = win_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "helper.json").write_text(json.dumps({"exe": str(exe), "lib_dirs": lib_dirs, "args": args}), encoding="utf-8")
+    runner = win_runner()
+    try:
+        win_set_run(subprocess.list2cmdline(runner))
+    except OSError as e:
+        return f"the login entry could not be written: {e}"
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen(runner, creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return ""
+
+
+def win_turn_off() -> str:
+    try:
+        win_set_run(None)
+    except OSError as e:
+        return f"the login entry could not be taken out: {e}"
+    pid = win_runner_pid()
+    if pid:
+        import psutil
+        try:
+            p = psutil.Process(pid)
+            for c in p.children(recursive=True):   # the worker
+                c.kill()
+            p.kill()
+        except psutil.Error as e:
+            return f"the helper could not be stopped: {e}"
+    (win_dir() / "helper.pid").unlink(missing_ok=True)
+    return ""
+
+
+def run_helper() -> int:
+    """Windows: the runner the login entry starts.  Runs the worker with the settings win_turn_on wrote, its output in
+    helper.log, and starts it again five seconds after it fails; a worker that ends well (exit 0) ends the runner."""
+    d = win_dir()
+    cfg = json.loads((d / "helper.json").read_text(encoding="utf-8"))
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join([*cfg.get("lib_dirs", []), env.get("PATH", "")])
+    (d / "helper.pid").write_text(str(os.getpid()), encoding="utf-8")
+    log_path = d / "helper.log"
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        while True:
+            if log_path.exists() and log_path.stat().st_size > LOG_MAX:
+                log_path.unlink()
+            with open(log_path, "a", encoding="utf-8", errors="replace") as out:
+                r = subprocess.run([cfg["exe"], *cfg["args"]], env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                   stderr=subprocess.STDOUT, creationflags=no_window)
+            if r.returncode == 0:
+                return 0
+            time.sleep(5)
+    finally:
+        (d / "helper.pid").unlink(missing_ok=True)
+
+
 def turn_on(exe: Path, lib_dirs: list[str], args: list[str]) -> str:
     """Writes the service, starts it and has it start by itself.  "" or why it could not."""
+    if WIN:
+        return win_turn_on(exe, lib_dirs, args)
     drop_old_unit()
     p = unit_path()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -81,6 +190,8 @@ def turn_on(exe: Path, lib_dirs: list[str], args: list[str]) -> str:
 
 def turn_off() -> str:
     """Stops the service and takes it out.  "" or why it could not."""
+    if WIN:
+        return win_turn_off()
     drop_old_unit()
     if not unit_path().exists():
         return ""
@@ -93,10 +204,18 @@ def turn_off() -> str:
 
 
 def is_on() -> bool:
+    if WIN:
+        return win_runner_pid() != 0
     return systemctl("is-active", UNIT).stdout.strip() == "active"
 
 
 def log(lines: int = 5) -> str:
+    if WIN:
+        try:
+            text = (win_dir() / "helper.log").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+        return "\n".join(text.strip().splitlines()[-lines:])
     try:
         return subprocess.run(["journalctl", "--user", "-u", UNIT, "-n", str(lines), "-o", "cat", "--no-pager"],
                               capture_output=True, text=True, timeout=20).stdout.strip()
@@ -105,7 +224,9 @@ def log(lines: int = 5) -> str:
 
 
 def starts_before_login() -> bool:
-    """Whether this user's services run without a login (loginctl enable-linger)."""
+    """Whether this user's services run without a login (loginctl enable-linger).  Windows: never (the login entry)."""
+    if WIN:
+        return False
     try:
         r = subprocess.run(["loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value"], capture_output=True,
                            text=True, timeout=20)
@@ -116,7 +237,11 @@ def starts_before_login() -> bool:
 
 def firewall_note(port: int = PORT) -> list[str]:
     """What to run where a firewall this PC is known to have may close the port ([]: none found).  Whether the port is
-    open already can often not be asked without administrator rights, so this does not claim it is closed."""
+    open already can often not be asked without administrator rights, so this does not claim it is closed.  Windows:
+    Windows Defender Firewall's rule, in a Command Prompt run as administrator."""
+    if WIN:
+        return [f'netsh advfirewall firewall add rule name="Icarus helper" dir=in action=allow protocol=TCP '
+                f'localport={port} profile=private']
     def active(unit: str) -> bool:
         try:
             return subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True,
@@ -293,3 +418,7 @@ def set_host_args(args: list, address: str, insecure: bool) -> None:
     got = split_address(address) if address and address != "no" else None
     if got is not None:
         args += ["--net-experts", f"{got[0]}:{got[1]}"] + (["--net-experts-insecure"] if insecure else [])
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--run-helper"]:
+    sys.exit(run_helper())

@@ -25,6 +25,10 @@ jxl_sha256=3025d7e308390796d20492322e606bc92decaee7b6bc99d3f7547870ae5db7de
 # oneMKL's Windows headers, import libraries and CMake package (Intel's PyPI wheels; not free software: linked against,
 # never in the 7z), of the version whose DLLs the engine then loads (mkl_sycl_blas.6.dll): setup.py's ONEMKL_SERIES
 mkl_ver=$(sed -n 's/^ONEMKL_SERIES = "\(.*\)"$/\1/p' "$src/setup.py").0
+# OpenSSL for Windows (Apache-2.0, built with MSVC by conda-forge): its headers and import libraries for the helper's
+# encrypted link (src/core/net_tls.cpp), and its two DLLs, which the 7z carries beside the engine
+openssl_conda=openssl-3.5.10-hcddeb53_0.conda
+openssl_sha256=9573f874b2873e225e42fff83afa3c37dadab6d4cdf7b511385dbcaef3248d61
 
 # shellcheck disable=SC1091   # /src/tools/package/reuse.sh, in the container
 . "$src/tools/package/reuse.sh"
@@ -41,7 +45,7 @@ apt-get update -q
 apt-get install -y -q --no-install-recommends git cmake ninja-build g++ libhwloc-dev libzstd-dev python3 python3-pip \
   python3-venv curl ca-certificates unzip ccache lld lld-21 llvm-21 clang-21 dotnet-sdk-10.0 7zip nvidia-cuda-toolkit \
   opencl-headers patch xz-utils libamdhip64-dev rocm-device-libs-21 librocblas-dev libhipblaslt-dev \
-  libhipblas-common-dev
+  libhipblas-common-dev zstd
 cuda_path=/usr/lib/cuda
 # cuDNN's headers and its import library (cudnn.lib: the engine links cuDNN on Windows and loads cudnn64_9.dll where
 # the user installed it, CMakeLists.txt), for the image engine's attention: from NVIDIA's redistributable archive for
@@ -157,6 +161,16 @@ done
 cp -r /build/mkl-unpack/*.data/data/Library/. /build/mkl/
 rm -rf /build/mkl-unpack
 
+# OpenSSL: the .conda is a zip of two tar.zst (the files, and info/ with the license)
+[ -f "/cache/$openssl_conda" ] || curl -fsSL -o "/cache/$openssl_conda" \
+  "https://conda.anaconda.org/conda-forge/win-64/$openssl_conda"
+echo "$openssl_sha256  /cache/$openssl_conda" | sha256sum -c -
+mkdir -p /build/openssl-unpack /build/openssl
+unzip -q -o "/cache/$openssl_conda" -d /build/openssl-unpack
+for t in /build/openssl-unpack/*.tar.zst; do tar --zstd -xf "$t" -C /build/openssl; done
+rm -rf /build/openssl-unpack
+ossl=/build/openssl/Library
+
 # the engine
 cmake -G Ninja -S "$src" -B /build/engine -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$src/cmake/toolchain-windows-msvc.cmake" \
@@ -165,17 +179,24 @@ cmake -G Ninja -S "$src" -B /build/engine -DCMAKE_BUILD_TYPE=Release \
   -DSTRATA_CUDA_PTX= -DSTRATA_ONEMKL=ON -DMKL_ROOT=/build/mkl -DSTRATA_HIP_ARCHS="$hip_archs" -DSTRATA_ENABLE_XE=ON \
   -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_BUILD_TESTS=OFF -DSTRATA_PORTABLE=ON -DSTRATA_GGML_DIR="$llama" \
   -DSTRATA_CUDNN_ROOT=/opt/cudnn -DSTRATA_CUDA_WINDOWS_LIBS=/build/cudalib -DSTRATA_ROCM_WINDOWS_LIBS=/build/rocmwin \
-  -DSTRATA_ZSTD_LIB="$src/.tools/intel-llvm-win/zstd/lib/zstd_static.lib"
+  -DSTRATA_ZSTD_LIB="$src/.tools/intel-llvm-win/zstd/lib/zstd_static.lib" \
+  -DOPENSSL_INCLUDE_DIR="$ossl/include" -DOPENSSL_SSL_LIBRARY="$ossl/lib/libssl.lib" \
+  -DOPENSSL_CRYPTO_LIBRARY="$ossl/lib/libcrypto.lib" > /build/configure.log 2>&1 || {
+  cat /build/configure.log; exit 1; }
+cat /build/configure.log
+# without OpenSSL the helper's link could not be encrypted: the 7z is not made so
+! grep -q 'OpenSSL 3.0 or later not found' /build/configure.log || {
+  echo "OpenSSL for Windows was not found by the configure" >&2; exit 1; }
 # CUTLASS's uint128.h takes MSVC's _umul128/_udiv128 when _MSC_VER is set, but the clang that compiles it (the contrib
 # toolchain) has neither in its <intrin.h> (MSVC's has them): CUTLASS's own portable forms are used instead.  The file
 # comes from FetchContent at the configure above, so it is patched before the build reads it.
 cu128=$(find /build/engine/_deps -path '*_cutlass-src/include/cutlass/uint128.h')   # FetchContent's folder
 sed -i 's|^#if defined(_MSC_VER) && defined(_M_AMD64)$|#if 0  /* xestrata: the contrib clang has no _umul128/_udiv128 */|' \
   "$cu128"
-grep -q 'icarus: the contrib clang has no _umul128' "$cu128" || {
+grep -q 'xestrata: the contrib clang has no _umul128' "$cu128" || {
   echo "cutlass uint128.h: the MSVC guard is not where this script expects it" >&2; exit 1; }
 
-targets="strata strata-device strata-image strata-vision onemath_backend_libs"   # CMake's targets keep upstream's names
+targets="strata strata-device strata-image strata-vision icarus-net-worker onemath_backend_libs"   # CMake's targets keep upstream's names
 # shellcheck disable=SC2086
 cmake --build /build/engine --target $targets -j "$jobs"
 lap engine
@@ -214,7 +235,7 @@ version=$(sed -n 's/^set(STRATA_UPSTREAM_VERSION "\(.*\)")$/\1/p' "$src/CMakeLis
 python3 "$src/tools/package/windows_bundle.py" --src "$src" --engine /build/engine --sycl "$sycl" \
   --launcher /build/launcher --nuget /cache/nuget --python-zip "/build/python-$python_ver-embed-amd64.zip" \
   --wheels /build/wheels --llama "$llama" --jxl "/build/jxl-$jxl_ver/x64-windows-static" --rocm /build/rocmwin --version "$version" --cuda-archs "$archs" \
-  --hip-archs "$hip_archs" --mkl-version "$mkl_ver" --out /build/out
+  --hip-archs "$hip_archs" --mkl-version "$mkl_ver" --openssl "/build/openssl" --out /build/out
 cp /build/out/*.7z /out/
 lap package
 
@@ -232,6 +253,7 @@ lap package
   echo "time:$laps"
   echo "oneMKL (linked against, not carried): $mkl_ver"
   echo "python: $python_ver"
+  echo "openssl: $openssl_conda"
   echo "libjxl: $jxl_ver"
   echo "dotnet: $(dotnet --version)"
   echo "llama.cpp: $commit"

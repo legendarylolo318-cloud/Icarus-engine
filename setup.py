@@ -2563,7 +2563,7 @@ def helper_engine(a) -> None:
 
 def helper_action(a) -> int:
     """--helper: this PC as another PC's helper."""
-    if WIN or not net_helper.has_systemd():
+    if not WIN and not net_helper.has_systemd():
         fail("--helper sets up a service of this user with systemd, which this PC does not have",
              "start icarus-net-worker by hand (docs/NET_EXPERTS.md)")
     if a.helper == "on":
@@ -2601,9 +2601,14 @@ def helper_action(a) -> int:
         return 1 if a.helper == "on" else 0
     for x in net_helper.addresses():
         say(f"  Its address for the other PC:  {x}:{net_helper.PORT}")
-    if not net_helper.starts_before_login():
+    if not WIN and not net_helper.starts_before_login():
         say("  To have it start before anyone logs in:  loginctl enable-linger")
-    if cmds := net_helper.firewall_note():
+    if WIN and (cmds := net_helper.firewall_note()):
+        say("  If the other PC cannot reach this one, allow the port in Windows Defender Firewall, in a Command Prompt")
+        say("  run as administrator (on a private network you trust):")
+        for c in cmds:
+            say(f"    {c}")
+    elif cmds := net_helper.firewall_note():
         say("  A firewall is running here.  If the other PC cannot reach this one, open the port (on a network you trust):")
         for c in cmds:
             say(f"    {c}")

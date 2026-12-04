@@ -42,12 +42,16 @@ icarus helper            # from the source the first time: ./setup.sh helper
 
 - The first time from the source, this checks the PC and compiles the engine (20 to 40 minutes). It downloads no model.
 - It makes a service that starts by itself when you log in, and prints the helper's address.
+  On Linux it is a systemd user service; on Windows, an entry in the user's Run key that starts it in the background
+  (its output is in `%LOCALAPPDATA%\xestrata\helper\helper.log`).
 - It prints the command that opens the firewall, and the one that starts it before anyone logs in. It runs neither.
+  On Windows the firewall's command is a `netsh` rule, for a Command Prompt run as administrator; the helper starts only
+  when its user logs in.
 - Then it shows a pairing code (step 3), so you can go straight to the main PC.
 
 | To | Run |
 | --- | --- |
-| See whether it runs | `icarus helper status` |
+| See whether it runs | `icarus helper status` (Windows: `icarus-cli helper status`) |
 | Accept only some addresses | `icarus --helper on --helper-allow ADDRESS` |
 | Stop it and remove the service | `icarus helper off` |
 | Update it after a `git pull` | `./update.sh` (rebuilds what changed and restarts it) |
@@ -257,4 +261,4 @@ a few hundred bytes. A helper older than this version gives none and keeps worki
 - A long prompt is read on the main PC, which needs the whole model file.
 - It does not go with a layer split over several GPUs.
 - The helper on this PC's second GPU was run with one AMD card standing in for both. Two cards of different makers have not been run together.
-- Windows: the code has a Winsock branch that has not been compiled.
+- Windows: the helper's 7z build carries `icarus-net-worker.exe` and OpenSSL; running it there has not been checked.

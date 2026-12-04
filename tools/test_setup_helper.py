@@ -7,6 +7,7 @@ engine is run.
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -80,6 +81,48 @@ class Service(unittest.TestCase):
             return done(0, "active\n" if cmd[-1] == "firewalld" else "inactive\n")
         with mock.patch.object(net_helper.subprocess, "run", side_effect=run):
             self.assertIn("sudo firewall-cmd --add-port=5555/tcp --permanent", net_helper.firewall_note())
+
+
+class WindowsService(unittest.TestCase):
+    """The helper on Windows: a login entry (HKCU Run) that starts a runner, which keeps the worker going."""
+
+    def test_on_and_off(self):
+        runs: list = []
+        started: list = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {"LOCALAPPDATA": d}), \
+                mock.patch.object(net_helper, "win_set_run", side_effect=runs.append), \
+                mock.patch.object(net_helper, "win_runner_pid", return_value=0), \
+                mock.patch.object(net_helper.subprocess, "Popen", side_effect=lambda c, **kw: started.append(c)):
+            self.assertEqual("", net_helper.win_turn_on(Path("C:/i/icarus-net-worker.exe"), ["C:/i/lib"], ["-p"]))
+            cfg = json.loads((net_helper.win_dir() / "helper.json").read_text(encoding="utf-8"))
+            self.assertEqual({"exe": str(Path("C:/i/icarus-net-worker.exe")), "lib_dirs": ["C:/i/lib"],
+                              "args": ["-p"]}, cfg)
+            self.assertEqual([None, subprocess.list2cmdline(net_helper.win_runner())], runs)
+            self.assertEqual([net_helper.win_runner()], started)
+            self.assertEqual("--run-helper", started[0][-1])
+            self.assertEqual("", net_helper.win_turn_off())
+            self.assertEqual(None, runs[-1])
+
+    def test_the_runner_starts_a_failed_worker_again(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {"LOCALAPPDATA": d}), \
+                mock.patch.object(net_helper.time, "sleep") as sleep:
+            mark = Path(d) / "ran"
+            code = (f"import pathlib, sys; p = pathlib.Path({str(mark)!r}); n = p.exists(); p.touch(); "
+                    "print('worker', 'again' if n else 'first'); sys.exit(0 if n else 3)")
+            net_helper.win_dir().mkdir(parents=True)
+            (net_helper.win_dir() / "helper.json").write_text(json.dumps(
+                {"exe": sys.executable, "lib_dirs": [d], "args": ["-c", code]}), encoding="utf-8")
+            self.assertEqual(0, net_helper.run_helper())
+            sleep.assert_called_once_with(5)
+            self.assertFalse((net_helper.win_dir() / "helper.pid").exists())
+            with mock.patch.object(net_helper, "WIN", True):
+                self.assertEqual("worker first\nworker again", net_helper.log())
+
+    def test_the_firewall_rule_is_only_said(self):
+        with mock.patch.object(net_helper, "WIN", True), mock.patch.object(net_helper.subprocess, "run") as run:
+            cmds = net_helper.firewall_note()
+        run.assert_not_called()
+        self.assertTrue(any("netsh advfirewall firewall add rule" in c and "localport=5555" in c for c in cmds))
 
 
 class HelperEngine(unittest.TestCase):

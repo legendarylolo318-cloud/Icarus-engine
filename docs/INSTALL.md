@@ -187,8 +187,8 @@ podman compose up -d                         # http://127.0.0.1:8095 (podman com
 ## Windows
 
 > [!NOTE]
-> Windows is not checked under Icarus's name yet, and a helper PC does not work with Windows on either side. There is
-> no download: build the 7z yourself ([BUILD](BUILD.md#the-windows-7z)).
+> Windows is not checked under Icarus's name yet. There is no download: build the 7z yourself
+> ([BUILD](BUILD.md#the-windows-7z)).
 
 1. Unpack the 7z you built into a folder of your choice.
 2. Start `icarus.exe`. It takes you through choosing the GPU and the model, the download and the start.
@@ -196,6 +196,9 @@ podman compose up -d                         # http://127.0.0.1:8095 (podman com
 Everything setup can do is in the window, including tuning, speed tests, removing the data and installing your own GGUF
 files ("Install from files on this PC"). In a console, `icarus-cli.exe` works like `icarus` on Linux (`icarus-cli chat`,
 `icarus-cli monitor`, `icarus-cli images`, `icarus-cli gui`).
+
+**As a helper PC:** `icarus-cli helper` turns this PC into another PC's helper ([NET_EXPERTS](NET_EXPERTS.md)); it
+starts again by itself when you log in.
 
 **What it needs:** the [.NET 10 runtime](https://dotnet.microsoft.com/download/dotnet/10.0), the
 [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) and the GPU's driver.

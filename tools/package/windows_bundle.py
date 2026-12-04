@@ -10,7 +10,8 @@ The folder (XeStrata-<version>-windows-x64/):
 
     icarus.exe, icarus-cli.exe and their .NET libraries   the launchers (launcher)
     app/                  setup.py, serve/, tools/, data/ and gguf-py, read-only, with the PACKAGED record
-    app/engine/           the engine, its SYCL runtime (intel/llvm's), libjxl's cjxl.exe and djxl.exe, and BUILD.json
+    app/engine/           the engine and the helper (icarus-net-worker.exe), their SYCL runtime (intel/llvm's),
+                          OpenSSL, libjxl's cjxl.exe and djxl.exe, and BUILD.json
     python/               Python's embeddable distribution with the packages setup and the server use
     NOTICE, COPYING, COPYING.LESSER, THIRD-PARTY-NOTICES.md, licenses/
 
@@ -36,7 +37,10 @@ import launcher_notices
 # not use).  ze_loader.dll comes with Intel's driver, nvcuda.dll and nvml.dll with NVIDIA's, amdhip64_7.dll with AMD's.
 SYCL_DLLS = ("sycl9.dll", "ur_win_proxy_loader.dll", "ur_adapter_cuda.dll", "ur_adapter_hip.dll",
              "ur_adapter_level_zero.dll", "ur_adapter_level_zero_v2.dll", "xptifw.dll")
-ENGINE_EXES = ("icarus-engine.exe", "icarus-device.exe", "icarus-image.exe", "icarus-vision.exe")
+ENGINE_EXES = ("icarus-engine.exe", "icarus-device.exe", "icarus-image.exe", "icarus-vision.exe",
+               "icarus-net-worker.exe")
+# OpenSSL's DLLs (conda-forge's MSVC build, windows.sh): the encrypted link of the helper and the engine's --net-experts
+OPENSSL_DLLS = ("libssl-3-x64.dll", "libcrypto-3-x64.dll")
 # oneMath and its oneMKL backend (the engine's build folder's bin/), which loads oneMKL where the user installed it
 ONEMATH_DLLS = ("onemath.dll", "onemath_blas_mklgpu.dll", "onemath_blas_cublas.dll", "onemath_blas_rocblas.dll")
 # AMD GPUs' image attention: the engine's module that opens aotriton (on an AMD GPU only), aotriton's library (built
@@ -77,6 +81,8 @@ COMPONENTS = [
      "libwebp and sjpeg)", "jxl", "BSD-3-Clause; the libraries under their own licenses (Apache-2.0, BSD-3-Clause, "
      "MIT, zlib, IJG, libpng)", "https://github.com/libjxl/libjxl", ["jxl:licenses/LICENSE.*"],
      ["app/engine/cjxl.exe", "app/engine/djxl.exe"]),
+    ("OpenSSL (conda-forge's Windows build)", "openssl", "Apache-2.0", "https://www.openssl.org/",
+     ["openssl:info/licenses/LICENSE.txt"], [f"app/engine/{d}" for d in OPENSSL_DLLS]),
 ]
 
 # the program's files from the source tree (as cmake/packaging.cmake installs them on Linux)
@@ -128,7 +134,7 @@ def unbundle_runtime(site: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("src", "engine", "sycl", "launcher", "nuget", "wheels", "llama", "rocm", "jxl", "out"):
+    for name in ("src", "engine", "sycl", "launcher", "nuget", "wheels", "llama", "rocm", "jxl", "openssl", "out"):
         ap.add_argument(f"--{name}", type=Path, required=True)
     ap.add_argument("--python-zip", type=Path, required=True)
     ap.add_argument("--version", required=True)
@@ -172,6 +178,8 @@ def main() -> None:
         shutil.copy2(a.engine / "bin" / d, eng / d)
     for d in ONEDNN_DLLS:
         shutil.copy2(a.engine / "onednn" / "bin" / d, eng / d)
+    for d in OPENSSL_DLLS:
+        shutil.copy2(a.openssl / "Library" / "bin" / d, eng / d)
     for x in ("cjxl.exe", "djxl.exe"):   # the images' JPEG XL out and in (serve/images.py cjxl, djxl)
         shutil.copy2(a.jxl / "bin" / x, eng / x)
     aot = a.engine / "_deps" / "aotriton" / "aotriton"
@@ -216,7 +224,8 @@ def main() -> None:
                 "outfit": "third_party/main/outfit", "quantscope": "bfdf205", "py3langid": "0.4.0",
                 "python": a.python_zip.stem.split("-")[1],
                 "jxl": a.jxl.parent.name.removeprefix("jxl-"),   # windows.sh's jxl-<version>/x64-windows-static
-                "rocm": "ROCm 7.1 (Ubuntu 26.04's)"}             # tools/package/win_rocm.sh's
+                "rocm": "ROCm 7.1 (Ubuntu 26.04's)",
+                "openssl": json.loads((a.openssl / "info" / "index.json").read_text())["version"]}             # tools/package/win_rocm.sh's
     sycl_rec = json.loads((a.sycl / "XESTRATA.json").read_text())
     versions["intel-llvm"] = f"{sycl_rec['tag']} ({sycl_rec['commit'][:12]}, with Icarus's patches)"
     # the fork's tag the engine's build fetched (CMakeLists.txt pins it)
@@ -224,7 +233,7 @@ def main() -> None:
     versions["onemath"] = m.group(1) if m else "the archive CMakeLists.txt pins"
     versions.update(launcher_notices.nuget_versions(a.nuget, "win-x64", a.launcher))
     roots = {"sycl": a.sycl, "python": py, "llama": a.llama, "src": a.src, "nuget": a.nuget, "rocm": a.rocm,
-             "jxl": a.jxl, "onemath": a.engine / "_deps" / "strata_onemath-src"}
+             "jxl": a.jxl, "openssl": a.openssl, "onemath": a.engine / "_deps" / "strata_onemath-src"}
     rows = []
     covered: set = set()
     files = [p.relative_to(top).as_posix() for p in top.rglob("*") if p.is_file()]
