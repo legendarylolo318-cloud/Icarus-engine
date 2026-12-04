@@ -306,6 +306,13 @@ struct Tls::Impl {
         SSL_CTX_set_verify(c.get(), SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
         SSL_CTX_set_cert_verify_callback(c.get(), server ? verify_host : pairing ? verify_none : verify_helper, this);
         SSL_CTX_set_app_data(c.get(), this);
+        // a pairing code's PSK is taken as a resumed session, and OpenSSL 3 refuses one on a server that verifies its
+        // peer without a session ID context ("session id context uninitialized"; OpenSSL 4.1 does not check it)
+        static const unsigned char sid_ctx[] = "icarus";
+        if (server && SSL_CTX_set_session_id_context(c.get(), sid_ctx, sizeof sid_ctx - 1) != 1) {
+            err = ssl_error("TLS");
+            return nullptr;
+        }
         if (server) SSL_CTX_set_psk_find_session_callback(c.get(), psk_find);
         if (pairing) SSL_CTX_set_psk_use_session_callback(c.get(), psk_use);
         return c;
