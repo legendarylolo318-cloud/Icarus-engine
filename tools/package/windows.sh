@@ -161,7 +161,9 @@ done
 cp -r /build/mkl-unpack/*.data/data/Library/. /build/mkl/
 rm -rf /build/mkl-unpack
 
-# OpenSSL: the .conda is a zip of two tar.zst (the files, and info/ with the license)
+# OpenSSL: the .conda is a zip of two tar.zst (the files, and info/ with the license).  CMake's FindOpenSSL sets
+# OPENSSL_*_LIBRARY on Windows from its own LIB_EAY* / SSL_EAY* (MSVC's names, or the others'), so the configure
+# below names the libraries under all of them
 [ -f "/cache/$openssl_conda" ] || curl -fsSL -o "/cache/$openssl_conda" \
   "https://conda.anaconda.org/conda-forge/win-64/$openssl_conda"
 echo "$openssl_sha256  /cache/$openssl_conda" | sha256sum -c -
@@ -181,7 +183,9 @@ cmake -G Ninja -S "$src" -B /build/engine -DCMAKE_BUILD_TYPE=Release \
   -DSTRATA_CUDNN_ROOT=/opt/cudnn -DSTRATA_CUDA_WINDOWS_LIBS=/build/cudalib -DSTRATA_ROCM_WINDOWS_LIBS=/build/rocmwin \
   -DSTRATA_ZSTD_LIB="$src/.tools/intel-llvm-win/zstd/lib/zstd_static.lib" \
   -DOPENSSL_INCLUDE_DIR="$ossl/include" -DOPENSSL_SSL_LIBRARY="$ossl/lib/libssl.lib" \
-  -DOPENSSL_CRYPTO_LIBRARY="$ossl/lib/libcrypto.lib" > /build/configure.log 2>&1 || {
+  -DOPENSSL_CRYPTO_LIBRARY="$ossl/lib/libcrypto.lib" \
+  -DLIB_EAY_RELEASE="$ossl/lib/libcrypto.lib" -DSSL_EAY_RELEASE="$ossl/lib/libssl.lib" \
+  -DLIB_EAY="$ossl/lib/libcrypto.lib" -DSSL_EAY="$ossl/lib/libssl.lib" > /build/configure.log 2>&1 || {
   cat /build/configure.log; exit 1; }
 cat /build/configure.log
 # without OpenSSL the helper's link could not be encrypted: the 7z is not made so
