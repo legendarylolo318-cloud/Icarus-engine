@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 // SPDX-FileCopyrightText: 2026 hiruhiru2005
 // SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
+#include "strata/core/layout.hpp"
 #include "strata/core/native_dense.hpp"
 #include "strata/core/run_manifest.hpp"
 #include "strata/core/weights.hpp"
@@ -103,8 +104,12 @@ bool dense_nq_read(const std::string& name, int64_t ne0, int64_t ne1, std::vecto
 namespace {
 int g_layer_lb = -1, g_layer_le = -1;   // set_layer_range; -1: every layer
 bool in_range(const std::string& name) {
-    if (g_layer_lb < 0 || name.rfind("blk.", 0) != 0) return true;
+    if (name.rfind("blk.", 0) != 0) return true;
     const long l = std::strtol(name.c_str() + 4, nullptr, 10);
+    // the nextn (MTP) layers a file appends after the trunk (Qwen4-35B-A3B's blk.40) are not the trunk's: the pack
+    // leaves them out and the engine does not take them as a draft yet
+    if (l >= strata::core::kCompiledGeometry.n_layers) return false;
+    if (g_layer_lb < 0) return true;
     return l >= g_layer_lb && l < g_layer_le;
 }
 // STRATA_HC_Q8 (upstream fe6c5260, 58729711): the hyper-connection down and up projections (the final mixer's too)
@@ -559,7 +564,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
             const auto* tensors = gguf.get("split.tensors.count");
             if (gguf.get("general.architecture") && (!number || number->u == 0)) {
                 // splitter may copy general.architecture into every shard (Huihui abliterated re-split)
-                err = strata::check_architecture(gguf);
+                err = strata::check_architecture(gguf, strata::core::compiled_arch_guard());
                 if (!err.empty()) return false;
                 have_architecture = true;
                 if (count && number && tensors && number->u == 0 && count->u > 1) {

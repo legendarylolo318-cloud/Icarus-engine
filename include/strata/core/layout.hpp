@@ -58,6 +58,7 @@ struct ModelGeometry {
     // MoE, on every layer
     int64_t n_expert = 512;
     int64_t n_ff = 640;
+    int64_t n_expert_used = 10;   ///< routed experts a token: the prompt path's combine and router unroll it
 
     constexpr int64_t hc_dim() const { return hc * n_embd; }
     /// `layer % qsa_interval == qsa_interval - 1` is full attention.  Derived, not a second list.
@@ -80,6 +81,20 @@ struct ModelGeometry {
 #include "strata/core/geometries/flash_next.hpp"
 #endif
 #include "strata/core/geometry_checks.hpp"
+#include "strata/artifact/gguf_reader.hpp"
+
+namespace strata::core {
+/// The architecture guard (artifact/gguf_reader.hpp) for the compiled shape: the hidden size and the head counts.  The
+/// block count is left to geometry_from_spec, which counts the trunk without the nextn (MTP) layers a file appends.
+inline strata::Qwen4ExpGuard compiled_arch_guard() {
+    strata::Qwen4ExpGuard g;
+    g.block_count = 0;
+    g.hidden = (uint32_t) kCompiledGeometry.n_embd;
+    g.head_count = (uint32_t) kCompiledGeometry.n_head;
+    g.head_count_kv = (uint32_t) kCompiledGeometry.n_head_kv;
+    return g;
+}
+}  // namespace strata::core
 
 namespace strata::core {
 

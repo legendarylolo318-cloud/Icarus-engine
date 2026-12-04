@@ -309,5 +309,8 @@
  "helper.thisPc": "この PC が別の PC を助ける",
  "helper.title": "ヘルパー PC",
  "home.helper": "ヘルパー PC …",
- "setup.answer": "OK"
+ "setup.answer": "OK",
+ "setup.ple-table.hint": "(モデル自身のもの) テーブルを含む .gguf または .gguf_file",
+ "setup.ple-table.label": "モデルの別の n-gram テーブル (Qwen4-35B-A3B の engram ファイル)",
+ "setup.ple-table.takes": "per_layer_token_embd.weight を含む GGUF ファイル"
 }

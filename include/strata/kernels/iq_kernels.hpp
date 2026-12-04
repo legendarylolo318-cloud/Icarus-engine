@@ -126,6 +126,7 @@ void iq_dequant_gu_f16(int ggml_type, const void* gate, const void* up, int64_t 
                        void* stream);
 /// iq_dequant_gu_f16 and iq_dequant_f16 of the down matrix (n_embd x n_ff values of `d_type`) in one launch (upstream
 /// 75109596, in its sycl/ port: the same values, one launch an expert fewer).
+/// BF16 gate, up and down (type 30, all three) are rounded to FP16, saturated at its range.
 void iq_dequant_expert_f16(int gu_type, const void* gate, const void* up, int64_t n_ff, int64_t n_embd, uint16_t* gu_dst,
                            int d_type, const void* down, uint16_t* d_dst, void* stream);
 

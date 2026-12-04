@@ -44,25 +44,15 @@ static_assert(g.n_expert % 32 == 0 && g.n_expert >= 32 && g.n_expert <= 512,
               "geometry: expert_count must be a multiple of 32 up to 512 (the router: one lane per 32 experts)");
 static_assert(g.n_layers % g.qsa_interval == 0 && g.n_layers >= g.qsa_interval,
               "geometry: block_count must be a multiple of full_attention_interval");
+static_assert(g.n_expert_used >= 1 && g.n_expert_used <= 16 && g.n_expert_used <= g.n_expert,
+              "geometry: expert_used_count must be 1..16 (the prompt router writes a rank a lane, the combine unrolls it)");
+static_assert(g.n_embd % 128 == 0 && (g.n_embd / 4) % 128 == 0,
+              "geometry: embedding_length / 4 must be a multiple of 128 (fused_gr's Q8 read: a stream in 4 chunks of 4 Q8_0 blocks a step)");
 
 // ---- derived fields written out in the header must agree
 static_assert(g.ssm_conv_channels == 2 * g.ssm_state_size * g.ssm_k_heads + g.ssm_state_size * g.ssm_v_heads,
               "geometry: ssm_conv_channels must be 2*state*k_heads + state*v_heads");
 static_assert(g.ssm_value_dim == g.ssm_state_size * g.ssm_v_heads, "geometry: ssm_value_dim must be state*v_heads");
 static_assert(g.hc_dim() == g.hc * g.n_embd, "geometry: hc_dim must be hc * n_embd");
-
-#if defined(STRATA_GEOMETRY_CUSTOM)
-// A shape other than Flash-Next needs every kernel that still writes a dimension as a literal converted first.  Those
-// files hold Flash-Next's numbers today: src/prefill/prefill.cpp (N, HC, LR, K, C, ZV, HV and the head widths in its
-// calls), src/prefill/kernels.cpp (blob_dequant's 2560x640 Q2 blob layout), src/kernels/xe/fused_gr.cpp (N, HC, LR and
-// the tile plan built from them), src/kernels/xe/s2_expert_grouped.cpp (H, FF), src/kernels/xe/ple.cpp (the native PLE
-// key's 2560x10240).  A build for another shape is refused here rather than compiled into kernels that compute
-// Flash-Next's rows; delete this block with that work.
-static_assert(g.n_embd == 2560 && g.n_layers == 48 && g.n_ff == 640 && g.n_expert == 512 && g.hc_lr == 320 &&
-                  g.n_head == 24 && g.n_head_kv == 2 && g.ssm_v_heads == 48 && g.ssm_conv_channels == 10240 &&
-                  g.ssm_value_dim == 6144,
-              "geometry: a shape other than Flash-Next needs the kernels' compile-time constants converted first (see "
-              "cmake/StrataGeometry.cmake and the files listed in geometry_checks.hpp)");
-#endif
 
 }  // namespace strata::core::geometry_checks

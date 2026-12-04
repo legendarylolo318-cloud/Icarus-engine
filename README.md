@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 -->
 <p align="center">
-  <img src="docs/assets/banner.jpg" alt="Icarus, with The Fall of Icarus by Peter Paul Rubens" width="100%">
+  <img src="docs/assets/banner.jpg" alt="Icarus: big models on two PCs. The Fall of Icarus by Peter Paul Rubens" width="100%">
 </p>
 
 # Icarus
@@ -48,14 +48,8 @@ Two PCs, tokens per second while answering, eight 400-token replies (2026-12-02,
 | Qwen3.8-Flash-Next UD-IQ4_XS (125B, 4-bit, 94 GB download) | 43 |
 | Ornith-1.5-122B UD-IQ3_XXS (3-bit, 50 GB; installed from its GGUF files with `--gguf`) | 36 |
 
-What the second PC adds (the first version of the helper, a day earlier):
-
-| Model | Main PC alone | With the helper |
-| --- | --- | --- |
-| Qwen3.8-Flash-Next | 7.4 | 16.8 |
-| Ornith-1.5-122B | 2.7 | 21.7 |
-
-A long prompt (17,000 tokens) takes about a minute the first time.
+Qwen4-35B-A3B on the same PCs (2026-12-04, warm, with MTP drafting): 95 tokens/s with UD-Q4_K_XL, 74 with UD-Q8_K_XL
+([every size](docs/MODELS.md#qwen4-35b-a3b)).
 
 The PCs: a desktop (Radeon RX 9070 XT 16 GB, 31 GB RAM, Core Ultra 7 270K Plus) and a laptop (GeForce RTX 4060 8 GB,
 about 15 GB RAM, i7-13620H), joined by a gigabit cable.

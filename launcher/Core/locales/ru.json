@@ -309,5 +309,8 @@
  "helper.thisPc": "Этот ПК помогает другому",
  "helper.title": "ПК-помощник",
  "home.helper": "ПК-помощник …",
- "setup.answer": "ОК"
+ "setup.answer": "ОК",
+ "setup.ple-table.hint": "(собственная таблица модели) файл .gguf или .gguf_file с таблицей",
+ "setup.ple-table.label": "Другая таблица n-грамм для модели (файлы engram Qwen4-35B-A3B)",
+ "setup.ple-table.takes": "файл GGUF с per_layer_token_embd.weight"
 }

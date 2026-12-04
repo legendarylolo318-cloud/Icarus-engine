@@ -199,9 +199,9 @@ def check_split(files) -> None:
                 (total is not None and md.get("split.tensors.count") != total):
             raise ValueError(f"{g.path.name} does not declare itself shard {i + 1} of {n} of this model "
                              "(split.count / split.no / split.tensors.count)")
-    if total is not None and sum(len(g.tensors) for g in files) != total:
-        raise ValueError(f"the {n} shards hold {sum(len(g.tensors) for g in files)} tensors, but "
-                         f"split.tensors.count is {total}")
+    held = sum(g.directory_count for g in files)   # the directories' own counts: a fused tensor is listed as its parts
+    if total is not None and held != total:
+        raise ValueError(f"the {n} shards hold {held} tensors, but split.tensors.count is {total}")
 
 
 ROLES = ("gate", "up", "down")
@@ -281,9 +281,12 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
     """Every non-expert tensor of the model: the floats the engine reads from the pack into dense.bin in the form it
     reads them (FORM; converted when stored otherwise, see above), quantized ones served natively from the GGUF."""
     todo, problems = [], []
+    trunk = trunk_layers(model, 1 << 30)
     for name, (g, t, mm, p) in model.where.items():
         if is_expert(t.name) or t.name in NOT_IN_PACK:
             continue
+        if name.startswith("blk.") and int(name.split(".")[1]) >= trunk:
+            continue                                   # the nextn layer: not the trunk's (see trunk_layers)
         if len(t.shape) > 2:
             print("tensor %s has %d dimensions; the index holds two" % (t.name, len(t.shape)))
             return 1
@@ -434,6 +437,17 @@ def index_from_base(a, src, base, out, g, T, mm) -> int:
     return 0
 
 
+def trunk_layers(model: Model, default: int) -> int:
+    """The layers the engine walks: block_count less the nextn (MTP) layers a file appends after the trunk
+    (Qwen4-35B-A3B's blk.40), which the engine does not take as a draft yet; default when the file has none."""
+    md = model.files[0].metadata
+    arch = md.get("general.architecture", "")
+    nextn = int(md.get(f"{arch}.nextn_predict_layers", 0) or 0)
+    if nextn and f"{arch}.block_count" in md:
+        return int(md[f"{arch}.block_count"]) - nextn
+    return default
+
+
 def expert_layout(model: Model, src: pathlib.Path):
     """The pack's expert table: (layout rows, native_experts.txt text, n_expert, total bytes), or an error string.
     Each role is resolved by name in whichever shard holds it, and its offset is absolute in THAT shard: two
@@ -444,6 +458,7 @@ def expert_layout(model: Model, src: pathlib.Path):
     if not exps:
         return "the model has no expert tensors (blk.N.ffn_{gate,up,down}_exps.weight)"
     n_layers = 1 + max(int(n.split(".")[1]) for n in exps)
+    n_layers = trunk_layers(model, n_layers)
     n_expert = int(T["blk.0.ffn_gate_inp.weight"].shape[1])   # router rows = experts kept (pruned models ship < 512)
     if any(int(T["blk.%d.ffn_gate_inp.weight" % li].shape[1]) != n_expert for li in range(n_layers)):
         return "the routers disagree on the expert count; a per-layer pruned model cannot be packed"

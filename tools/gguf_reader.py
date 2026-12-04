@@ -149,6 +149,56 @@ class GGUFFile:
             self.alignment = align
         pos = self._pos
         self._data_start = (pos + self.alignment - 1) // self.alignment * self.alignment
+        self.directory_count = len(self.tensors)
+        self._split_fused()
+
+    # Qwen4-35B-A3B's GGUFs (llama.cpp's qwen4exp `create_merged`) hold three pairs of projections as one tensor, the
+    # two matrices' rows concatenated along the output dimension.  The directory lists the parts under Flash-Next's
+    # names (a part is a row range of the payload), as the engine's reader does
+    # (include/strata/artifact/gguf_reader.hpp, GgufFile::split_fused): attn_qkv_gate = attn_qkv (2 key + value rows)
+    # | attn_gate (value); ssm_beta_alpha = ssm_beta | ssm_alpha (half each); hc_{attn,ffn}_down_inject =
+    # hc_*_down (low rank) | hc_*_inject (hc rows).
+    _FUSED = (".attn_qkv_gate.weight", ".ssm_beta_alpha.weight", ".hc_attn_down_inject.weight",
+              ".hc_ffn_down_inject.weight")
+
+    def _split_fused(self) -> None:
+        if not any(t.name.startswith("blk.") and t.name.endswith(self._FUSED) for t in self.tensors):
+            return
+        md = self.metadata
+        out: list[TensorInfo] = []
+        for t in self.tensors:
+            sfx = next((f for f in self._FUSED if t.name.endswith(f)), None)
+            if sfx is None or not t.name.startswith("blk."):
+                out.append(t)
+                continue
+            geom = BLOCK_GEOMETRY.get(t.type_name)
+            if len(t.shape) != 2 or geom is None or t.shape[0] % geom[0]:
+                raise ValueError(f"fused tensor {t.name} is not a matrix of whole blocks")
+            rows, row_bytes = t.shape[1], t.shape[0] // geom[0] * geom[1]
+            stem = t.name[:-len(sfx)]
+            if sfx == ".attn_qkv_gate.weight":
+                key = md.get("qwen4exp.ssm.state_size", 128) * md.get("qwen4exp.ssm.group_count", 16)
+                value = md.get("qwen4exp.ssm.inner_size", (rows - 2 * key) // 2)
+                if value <= 0 or 2 * key + 2 * value != rows:
+                    raise ValueError(f"{t.name} has {rows} rows, not 2 x key + 2 x value")
+                parts = ((".attn_qkv.weight", 2 * key + value), (".attn_gate.weight", value))
+            elif sfx == ".ssm_beta_alpha.weight":
+                if rows % 2:
+                    raise ValueError(f"{t.name} has an odd row count")
+                parts = ((".ssm_beta.weight", rows // 2), (".ssm_alpha.weight", rows // 2))
+            else:
+                hc = md.get("qwen4exp.hyper_connection.count", 4)
+                kind = "attn" if sfx.startswith(".hc_attn") else "ffn"
+                parts = ((f".hc_{kind}_down.weight", rows - hc), (f".hc_{kind}_inject.weight", hc))
+            first = 0
+            for name, n in parts:
+                out.append(TensorInfo(stem + name, [t.shape[0], n], t.type_id, t.type_name,
+                                      t.offset + first * row_bytes))
+                first += n
+        names = [t.name for t in out]
+        if len(set(names)) != len(names):
+            raise ValueError("a tensor is both fused and on its own")
+        self.tensors = out
 
     def _str(self, fh) -> str:
         (n,) = self._unpack(fh, "<Q")

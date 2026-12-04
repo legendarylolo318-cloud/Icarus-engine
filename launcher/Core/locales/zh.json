@@ -309,5 +309,8 @@
  "helper.thisPc": "本机协助另一台电脑",
  "helper.title": "辅助电脑",
  "home.helper": "辅助电脑 …",
- "setup.answer": "确定"
+ "setup.answer": "确定",
+ "setup.ple-table.hint": "（模型自带的）包含该表的 .gguf 或 .gguf_file 文件",
+ "setup.ple-table.label": "模型的另一个 n-gram 表（Qwen4-35B-A3B 的 engram 文件）",
+ "setup.ple-table.takes": "包含 per_layer_token_embd.weight 的 GGUF 文件"
 }

@@ -309,5 +309,8 @@
  "helper.thisPc": "이 PC가 다른 PC를 돕기",
  "helper.title": "도우미 PC",
  "home.helper": "도우미 PC …",
- "setup.answer": "확인"
+ "setup.answer": "확인",
+ "setup.ple-table.hint": "(모델 자체의 것) 테이블이 들어 있는 .gguf 또는 .gguf_file",
+ "setup.ple-table.label": "모델의 다른 n-gram 테이블 (Qwen4-35B-A3B의 engram 파일)",
+ "setup.ple-table.takes": "per_layer_token_embd.weight가 들어 있는 GGUF 파일"
 }

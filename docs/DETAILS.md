@@ -269,6 +269,8 @@ Unless asked, the device's reported virtual-memory granularity decides: on at 2 
 
 setup (`./setup.sh`, the packages' `icarus`, the launcher's window) asks for the model, its version (the original, Swift 1.5, the Coder, or whose copy with the refusals removed), its quantization (whose files) and the size, in that order.
 A level with one choice is not asked.
+A first install asks only these and the context length; everything else takes its default (pictures read where the model can, no image generation, no translation, no web search, the KV cache's default type).
+`icarus --setup` on an installed model asks the rest too (image generation, translation, web search, the script guard, the KV cache), and each has its option on the command line and a field in the window (most under Advanced).
 On the command line, choose each level with `--base`, `--variant` and `--quantizer`, or all of them with `--family` (`--base qwen3.8-flash-next --variant sc117` is `--family sc117`).
 `--model` is the size.
 
@@ -945,7 +947,7 @@ A model setup does not list can be installed from GGUF files you have; nothing i
 icarus --setup --gguf ~/models/My-Model-Q4_K_M-00001-of-00003.gguf --name my-model
 ```
 
-- **What goes in**: Qwen3.8-Flash-Next (`qwen4exp`), and models of the other models' architectures (`qwen35moe`: Ornith-1.5, Qwen3.6-35B-A3B; `qwen35`: Qwen3.5-9B, 2B and 0.8B; `qwen3moe`: llm-jp-4.1; `glm5-next`: GLM-5.3-Flash).
+- **What goes in**: Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen4exp`), and models of the other models' architectures (`qwen35moe`: Ornith-1.5, Qwen3.6-35B-A3B; `qwen35`: Qwen3.5-9B, 2B and 0.8B; `qwen3moe`: llm-jp-4.1; `glm5-next`: GLM-5.3-Flash).
 - **What to give**: a `.gguf` file (any one of a split model's, all of them in the same folder), or a folder with one model only. Without `--name`, the file's name is used.
 - **What is checked**: setup reads the headers and asks the engine whether it runs them (`icarus-engine --check-model <file>`, which opens no GPU).
   The shape the engine is compiled for is one line from `icarus-engine --geometry` (`flash_next` by default; no GPU is opened).
@@ -955,6 +957,13 @@ icarus --setup --gguf ~/models/My-Model-Q4_K_M-00001-of-00003.gguf --name my-mod
   `--setup --model custom-<name>` sets it up again from the same files; another model's files under the same name are refused.
 - **Qwen3.8-Flash-Next**: the MTP draft layer and the picture reader are the other sizes' (downloaded when they are not here; a `mmproj-Qwen3.8-Flash-Next-BF16.gguf` beside the model is used).
   The parts stored as Q8_0 and the like become the BF16 the engine reads (`--compat-bf16`).
+- **Qwen4-35B-A3B**: the Qwen3.8 engine built for its shape runs it (`-DSTRATA_GEOMETRY=qwen4_35b_a3b`; setup matches the file's shape to a header in `include/strata/core/geometries/` and builds that engine into `engine-qwen4_35b_a3b/` once).
+  Its draft layer is the file's own last block (`blk.40`, the nextn layer): `python tools/mtp_rt.py --nextn <first shard>.gguf --out <folder>` writes the MTP drafter's files from it (its experts as Q2_0), and `--mtp <folder>` drafts with it, as Qwen3.8's separate MTP files do.  Setup does this itself (`mtp-rt/` beside the pack) and drafts with MTP by default; every quantization of the model can read the same files.
+  Decode with MTP on a Radeon RX 9070 XT and a Core Ultra 7 270K Plus with 31 GB of RAM, the experts that do not fit split with a laptop's RTX 4060 over the network (warm, a long answer): UD-Q3_K_XL 104 tok/s, UD-Q4_K_XL 95, UD-Q5_K_S 91, UD-Q6_K_XL 83, UD-Q8_K_XL 74 (without drafting: Q6 61, Q8 55-64).  The BF16 file runs (its experts in BF16, its dense weights and head served as Q8_0) but reads much of itself from the disk on that PC (about 3-4 tok/s), and a network helper does not take BF16 experts.
+  Its n-gram (PLE, "engram") table is the second shard of every quantization, read a few rows a token from the file and never put in VRAM.  Unsloth publishes the same table at four precisions (`engram/`: BF16 41 GB, Q8_0 22 GB, Q5_1 15 GB, IQ4_NL 12 GB); `--ple-table <file>` (setup, under Advanced) reads one of them instead of the quantization's own (IQ4_NL up to Q4, Q5_1 for Q5, Q8_0 for Q6 and Q8).  A more precise table costs only RAM or disk reads, not VRAM, and a network helper holds no part of it.  Without the option the model's own table is used, and its shard stays on disk either way.
+  It has its own expert profile (`data/expert-profile-qwen4_35b_a3b.bin`) and no picture reader yet.
+  Unsloth's UD-Q4_K_XL, UD-Q6_K_XL, UD-Q8_K_XL and BF16 files were checked; with an RX 9070 XT and an RTX 4060 laptop as a network worker a warm server decoded 61 tok/s (UD-Q6_K_XL) and 55 to 64 tok/s (UD-Q8_K_XL) at 128K context, without drafting.
+  The BF16 file: its experts are computed in BF16, its dense projections and head are turned into Q8_0 at load (as the engine serves any BF16 projection), so its answers are close to UD-Q8_K_XL's.  A network worker does not take BF16 experts, and its 70 GB fit only partly in 32 GB of VRAM and 30 GB of RAM: the rest is read from the disk at each token.
 - Only the types are checked against the engine: the answers are as good as the file.
 
 ### Tuning for your PC (`--calibrate`)

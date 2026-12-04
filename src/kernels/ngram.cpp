@@ -50,6 +50,38 @@ PleConsts ple_artifact_consts() {
     return c;
 }
 
+bool ple_consts_from_gguf(const GgufFile& f, PleConsts& c, std::string& err) {
+    c = ple_artifact_consts();
+    const MetaValue* m = f.get("qwen4exp.ple.layer_multipliers");
+    const MetaValue* v = f.get("qwen4exp.ple.head_vocab_sizes");
+    const MetaValue* o = f.get("qwen4exp.ple.head_offsets");
+    if (m == nullptr && v == nullptr && o == nullptr) return true;   // a file without them: Flash-Next's, transcribed
+    const auto fill = [&](const MetaValue* a, const char* key, size_t n, uint64_t* out) {
+        if (a == nullptr || a->type != MetaType::ARRAY || a->items.size() != n) {
+            err = std::string("qwen4exp.ple.") + key + " is missing or does not have " + std::to_string(n) + " entries";
+            return false;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            if (!a->items[i].is_num()) {
+                err = std::string("qwen4exp.ple.") + key + " holds a value that is not a number";
+                return false;
+            }
+            out[i] = a->items[i].u;
+        }
+        return true;
+    };
+    if (!fill(m, "layer_multipliers", NGRAM_SIZE, c.mult) || !fill(v, "head_vocab_sizes", PLE_N_HEADS, c.vocab) ||
+        !fill(o, "head_offsets", PLE_N_HEADS, c.offset))
+        return false;
+    // the offsets are the running sum of the vocab sizes (both are in the file: a mismatch is reported, not derived away)
+    for (int i = 1; i < PLE_N_HEADS; ++i)
+        if (c.offset[i] != c.offset[i - 1] + c.vocab[i - 1]) {
+            err = "qwen4exp.ple.head_offsets is not the running sum of head_vocab_sizes at head " + std::to_string(i);
+            return false;
+        }
+    return true;
+}
+
 uint64_t ngram_mixed(const int64_t* ctx, const uint64_t* mult, int n) {
     // The first term is an ASSIGNMENT and the rest are XORed into it, which is how the source writes it
     // (`uint64_t mixed = ctx[0]*m[0]; for j=1.. mixed ^= ctx[j]*m[j];`).  Every product wraps mod 2^64,

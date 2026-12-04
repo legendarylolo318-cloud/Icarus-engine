@@ -207,6 +207,7 @@ bool geometry_from_spec(const strata::ModelSpec& s, ModelGeometry& g, std::strin
         {"hyper_connection.count", s.hc, d.hc},
         {"hyper_connection.low_rank", s.hc_low_rank, d.hc_lr},
         {"expert_feed_forward_length", s.n_ff_exp, d.n_ff},
+        {"expert_used_count (the prompt path's combine unrolls it)", s.n_expert_used, d.n_expert_used},
     };
     for (const Field& f : fields) {
         if (f.file == 0) continue;   // not written: the default stands

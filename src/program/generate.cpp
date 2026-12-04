@@ -994,8 +994,9 @@ void drive_pool(void* user, const float* x_f, const int32_t* ids, const float* w
         // unaffected - it is a per-layer split, and shifting every layer by one preserves both metrics - but
         // anything keyed on the layer index, which is exactly what a cache profile is, would have been wrong.
         const int32_t layer_idx = (int32_t) (t->d.layers - 1);
-        if (layer_idx < 0 || layer_idx >= 48) {
-            std::fprintf(stderr, "icarus generate: the routing trace saw layer %d, outside 0..47\n", layer_idx);
+        if (layer_idx < 0 || layer_idx >= (int32_t) strata::core::kCompiledGeometry.n_layers) {
+            std::fprintf(stderr, "icarus generate: the routing trace saw layer %d, outside 0..%d\n", layer_idx,
+                         (int) strata::core::kCompiledGeometry.n_layers - 1);
             return;
         }
         const int32_t rec[2] = {layer_idx, (int32_t) k};
@@ -1019,7 +1020,7 @@ void drive_pool_multi(void* user, const float* x_f, const int32_t* ids, const fl
     // one record per token.  The multi dispatch fuses the router weights into the kernel and does not surface
     // them, so records carry unit weights: tools/make_profile.py ranks pairs by routed frequency, which is the
     // signal that matters; a one-shot --dump-routing run records true weights if a weighted ranking is wanted.
-    if (t->routing != nullptr && layer >= 0 && layer < 48) {
+    if (t->routing != nullptr && layer >= 0 && layer < strata::core::kCompiledGeometry.n_layers) {
         for (int64_t tok = 0; tok < n_tok; ++tok) {
             const int32_t rec[2] = {(int32_t) layer, (int32_t) k};
             std::fwrite(rec, sizeof rec, 1, t->routing);
@@ -1824,7 +1825,7 @@ int kernel_bench(const std::string& pack) {
         std::printf("KB expert-down %s - -\n", why);
     } else {
         constexpr int kN = 16;
-        constexpr int64_t kRows = 64, kGU = 1280, kFF = 640;   // the prompt path's shapes (prefill.cpp)
+        constexpr int64_t kRows = 64, kFF = strata::core::kCompiledGeometry.n_ff, kGU = 2 * kFF;   // the prompt path's shapes (prefill.cpp)
         const int64_t rows = kN * kRows;
         const size_t gub = mmq::matrix_bytes(expert_type, kGU, K), db = mmq::matrix_bytes(expert_type, K, kFF);
         uint8_t *wgu = nullptr, *wd = nullptr, *xq = nullptr, *hq = nullptr;
@@ -3041,7 +3042,22 @@ int main(int argc, char** argv) {
             return 2;
         }
         o.stream_token = true;
-        if (o.native_head_gguf.empty()) o.native_head_gguf = o.native_preset;
+        // the head from the model file where NativeHead takes its type (the native products' types, and BF16, which it
+        // serves as Q8_0); a file whose head it does not take reads the pack's copy of it
+        if (o.native_head_gguf.empty()) {
+            try {
+                const strata::GgufModel model(native_shards);
+                const strata::TensorInfo* t = model.find("output.weight");
+                if (t == nullptr || strata::kernels::native_mmvq_supported((int) t->type) || t->type == 30)   // BF16: NativeHead serves it as Q8_0
+                    o.native_head_gguf = o.native_preset;
+                else
+                    std::fprintf(stderr, "icarus generate: output.weight is %s, which the native head does not "
+                                         "take: the head is read from the pack\n", t->type_name());
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "icarus generate: %s\n", e.what());
+                return 2;
+            }
+        }
         if (o.native_dense_gguf.empty()) {
             // every shard of the model (<name>-0000N-of-0000M.gguf beside --native), then the PLE shard: a split
             // may put any layer in any shard (Swift's GGUFs: layers 13-47 in shard 2, the PLE table in shard 1)
@@ -3431,7 +3447,7 @@ int main(int argc, char** argv) {
     if (multi_gpu && split_auto) {
         // the geometry, as set up below (the canonical one, the model file's MoE shape)
         strata::core::ModelGeometry ga = strata::core::kCompiledGeometry;
-        int64_t Ka = 10;
+        int64_t Ka = strata::core::kCompiledGeometry.n_expert_used;
         if (!o.native_preset.empty()) {
             try {
                 strata::GgufFile model_gguf(o.native_preset);
@@ -4255,7 +4271,7 @@ int main(int argc, char** argv) {
         strata::kernels::mrope_table_set(d_mrope);
     }
     strata::core::ModelGeometry g = strata::core::kCompiledGeometry;   // the compiled shape; the model file may lower the expert count below
-    int64_t K = 10;
+    int64_t K = strata::core::kCompiledGeometry.n_expert_used;
     // the model file's rope keys (llama.cpp's names; the artifact ships none today)
     std::string gguf_rope_type;
     double gguf_rope_base = 0, gguf_rope_factor = 0, gguf_rope_orig_ctx = 0;
@@ -4752,7 +4768,18 @@ int main(int argc, char** argv) {
         ss.ple.w.norm_query = (const float*) wnq->data;
         ss.ple.w.norm_conv = (const float*) wnc->data;
         ss.ple.w.conv1d_f16 = (const uint16_t*) wc->data;
-        ss.ple.consts = strata::kernels::ple_artifact_consts();
+        // the n-gram hash constants: the model file's (Qwen4-35B-A3B's tables are half Flash-Next's), else the transcribed ones
+        try {
+            strata::GgufFile meta(!o.native_preset.empty() ? o.native_preset : o.ple_gguf);
+            std::string perr;
+            if (!strata::kernels::ple_consts_from_gguf(meta, ss.ple.consts, perr)) {
+                std::fprintf(stderr, "icarus generate: %s\n", perr.c_str());
+                return 1;
+            }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "icarus generate: reading the PLE constants: %s\n", e.what());
+            return 1;
+        }
         if (o.ple_delay_us > 0) ple_table.set_injected_delay_us(o.ple_delay_us);
         ss.ple.table = &ple_table;
         ss.ple.token = &ss.ple_token;
@@ -4954,7 +4981,7 @@ int main(int argc, char** argv) {
     std::vector<std::unique_ptr<strata::core::MtpDrafter>> slot_mtp;   // --batch-mtp: one a slot
     // the draft layer is the canonical model's MTP head (512 experts) even when the target is pruned, so it always sees
     // the canonical geometry; `static` because MtpDrafter keeps a reference (the batch slots' draft K/V copies too)
-    static const strata::core::ModelGeometry draft_geometry{};
+    static const strata::core::ModelGeometry draft_geometry = strata::core::kCompiledGeometry;   // the MTP layer has the trunk's shape
     // KVA (opt-in, STRATA_KVA=1; unset is the exact prompt read): what only the engine knows.  A layer split across GPUs
     // and the batch slots read their prompts in stages and in pieces, which the one-GPU, one-cold-read rule of the
     // approximate prompt read cannot follow, so they stay on the exact path (and say so here, once).  The draft layer
@@ -9743,7 +9770,7 @@ int main(int argc, char** argv) {
             // the loaded profile counts as 4,000 tokens' routing (10 experts a layer each: native_router_top10)
             const auto ranked = heat_counted
                 ? strata::core::rank_counted_profile(g.n_layers, g.n_expert, heat, profile_loaded,
-                                                     4000.0 * (double) (g.n_layers * 10))
+                                                     4000.0 * (double) (g.n_layers * K))
                 : strata::core::rank_learned_profile(g.n_layers, g.n_expert, resident, heat, profile_loaded);
             if (strata::core::write_expert_profile(o.expert_profile_save, g.n_layers, g.n_expert, ranked, e))
                 std::fprintf(stderr, "icarus serve: expert profile saved to %s (%s)\n", o.expert_profile_save.c_str(),

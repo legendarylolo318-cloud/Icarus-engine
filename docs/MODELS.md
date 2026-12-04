@@ -33,6 +33,8 @@ is skipped):
 1. Qwen3.5 2B (also runs on the CPU alone on a PC without a GPU)
 
 Setup asks four things, in this order: the model, its version, whose quantization (who made the files), and the size.
+The rest (image generation, translation, web search, and the like) keeps its defaults on a first install; run
+`icarus --setup` again to choose them.
 It recommends the best quality that fits: **IQ3_S** where it fits, else **IQ3_XXS**, else the next that fits. On a Ryzen
 AI Max with 80 GB or more, it recommends UD-IQ4_XS.
 See [how setup asks and recommends](DETAILS.md#how-setup-asks-and-recommends) and
@@ -126,6 +128,35 @@ SenseNova's 9B dense model. It passes its 32 layers 56 times with two-stream mHC
 attention. It reads text and images and takes a 512K context, with the official GGUFs that carry trained QSA
 indexers. It is fifth in the first-install order; setup picks the size from the RAM and VRAM.
 Its license is Apache-2.0.
+
+## Qwen4-35B-A3B
+
+Qwen's 35B model with 3B active a token, the same layer design as Qwen3.8-Flash-Next at a smaller width. It runs on
+the Qwen3.8 engine built for its shape (setup builds it once). Install Unsloth's GGUF files
+([unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)) with
+`icarus --setup --gguf <folder with both shards> --name qwen4-35b-a3b`. It is text only for now.
+
+Every file comes as two shards. The first holds the model. The second holds its n-gram ("engram") table, which is read
+from the file a few rows a token and never put on the GPU.
+
+| Size | Model shard | Table shard | RAM + VRAM (about) | Answering speed |
+| --- | ---: | ---: | ---: | ---: |
+| **UD-Q3_K_XL** | 19.4 GB | 11.5 GB | 24 GB | 104 tokens/s |
+| **UD-Q4_K_XL** | 24.7 GB | 11.5 GB | 29 GB | 95 tokens/s |
+| **UD-Q5_K_S** | 25.9 GB | 15.4 GB | 30 GB | 91 tokens/s |
+| **UD-Q6_K_XL** | 30.5 GB | 21.8 GB | 35 GB | 83 tokens/s |
+| **UD-Q8_K_XL** | 40.5 GB | 21.8 GB | 45 GB | 74 tokens/s |
+| **BF16** | 71.8 GB | 41.0 GB | 76 GB | 3-4 tokens/s on the PC below |
+
+- **RAM + VRAM** is the model shard plus about 4 GB, held by the RAM and the GPU together (the helper PC's memory
+  counts too). The table shard is extra: in spare RAM it is read from memory, otherwise from the disk, which is slower.
+- **Speeds** are while answering, warm, with MTP drafting (setup turns it on), on a Radeon RX 9070 XT 16 GB with
+  31 GB of RAM and a helper laptop (GeForce RTX 4060 8 GB) over a gigabit cable. Without drafting, Q6 gave 61 and
+  Q8 55-64 tokens/s.
+- **BF16** does not fit that PC and reads much of itself from the disk; a helper PC does not take its experts.
+- **Another table:** Unsloth also publishes the table alone at four precisions (`engram/`: BF16 41 GB, Q8_0 22 GB,
+  Q5_1 15 GB, IQ4_NL 12 GB). `--ple-table <file>` (in the window: under Advanced) uses one of them instead of the
+  file's own. Without it the file's own table is used.
 
 ## Other text models
 

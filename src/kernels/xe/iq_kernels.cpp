@@ -3476,6 +3476,28 @@ void iq_dequant_gu_f16(int t, const void* gate, const void* up, int64_t n_ff, in
 
 void iq_dequant_expert_f16(int t, const void* gate, const void* up, int64_t n_ff, int64_t n_embd, uint16_t* gu_dst,
                            int dt, const void* down, uint16_t* d_dst, void* stream) {
+    if (t == 30 && dt == 30) {
+        // BF16 experts (Qwen4-35B-A3B's BF16 GGUF): the same layout (gate and up rows interleaved, down as it is), each
+        // value rounded to FP16 and saturated at its range (a BF16 weight past 65504 would otherwise become inf)
+        require(n_embd > 0 && n_ff > 0, "iq_dequant_expert_f16");
+        const auto* g = static_cast<const uint16_t*>(gate);
+        const auto* u = static_cast<const uint16_t*>(up);
+        const auto* d = static_cast<const uint16_t*>(down);
+        auto* y = reinterpret_cast<sycl::half*>(gu_dst);
+        auto* yd = reinterpret_cast<sycl::half*>(d_dst);
+        const int64_t n = n_ff * n_embd;
+        const auto e = queue_for(stream).parallel_for(sycl::range<2>(3, (size_t) n), [=](sycl::item<2> it) {
+            const int part = (int) it.get_id(0);
+            const int64_t i = (int64_t) it.get_id(1);
+            const uint16_t* src = part == 0 ? g : part == 1 ? u : d;
+            const float v = sycl::clamp(sycl::bit_cast<float>((uint32_t) src[i] << 16), -65504.0f, 65504.0f);
+            if (part == 2) { yd[i] = (sycl::half) v; return; }
+            const int64_t r = i / n_embd, c = i % n_embd;
+            y[(2 * r + part) * n_embd + c] = (sycl::half) v;
+        });
+        sync_if_needed(stream, e, "iq_dequant_expert_f16");
+        return;
+    }
     require(n_embd % 256 == 0 && is_iq(t) && is_iq(dt), "iq_dequant_expert_f16");
     const int64_t per_row = n_embd / 256;
     auto* y = reinterpret_cast<sycl::half*>(gu_dst);

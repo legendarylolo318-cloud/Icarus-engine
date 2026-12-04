@@ -8,6 +8,7 @@
 // the kernel walks the chunk's tokens in order inside one launch.
 #pragma once
 
+#include "strata/core/layout.hpp"
 #include "strata/kernels/kv_stream.hpp"
 #include "strata/kernels/rope_scaling.hpp"
 
@@ -43,25 +44,28 @@ void gr_write_cvec_norm_rs(float* R, const float* bo, const float* inj, int64_t 
 /// R[t, c, :] = e[t, :] for all four streams (the embedding broadcast).
 void gr_broadcast(const float* e, float* R, int64_t T, void* stream);
 
-// ---- GDN (state 128, 4 taps; h_k key heads and h_v value heads, C = 2 h_k 128 + h_v 128 conv channels: Qwen3.8's
-// 16 and 48, the defaults, and qwen35moe's 16 and 32 - any other shape throws)
+// ---- GDN (state 128, 4 taps; h_k key heads and h_v value heads, C = 2 h_k 128 + h_v 128 conv channels: the compiled
+// shape's, the defaults (Qwen3.8's 16 and 48, Qwen4-35B-A3B's 16 and 32), and qwen35moe's 16 and 32 - any other shape
+// throws)
+inline constexpr int64_t kGdnKeyHeads = strata::core::kCompiledGeometry.ssm_k_heads;
+inline constexpr int64_t kGdnValueHeads = strata::core::kCompiledGeometry.ssm_v_heads;
 /// gate[t,h] = softplus(ab[t,h] + dt[h]) * ssm_a[h];  beta[t,h] = sigmoid(ab[t, h_v + h])  (ab: [T, 2 h_v])
 void gdn_gates(const float* ab, const float* dt, const float* ssm_a, float* gate, float* beta, int64_t T, void* stream,
-               int64_t h_k = 16, int64_t h_v = 48);
+               int64_t h_k = kGdnKeyHeads, int64_t h_v = kGdnValueHeads);
 /// The 4-tap causal conv + SiLU over the chunk (history [C][3] in, updated to the chunk's last three inputs), then
 /// the L2 norm of the q and k heads of every token.  h: [T, C].
 void gdn_conv(float* history, const float* qkv, const float* conv_w, float* h, int64_t T, float eps, void* stream,
-              int64_t h_k = 16, int64_t h_v = 48);
+              int64_t h_k = kGdnKeyHeads, int64_t h_v = kGdnValueHeads);
 /// The recurrence over the chunk, state in registers; y16[t] = rmsnorm(o) * gamma * sigmoid(z) in FP16 (what the
 /// out projection reads; `silu`: * silu(z), qwen35moe's gate); y is FP32 scratch.
 void gdn_recurrence(float* state, const float* h, const float* gate, const float* beta, const float* z,
-                    const float* gamma, float eps, float* y, uint16_t* y16, int64_t T, void* stream, int64_t h_k = 16,
-                    int64_t h_v = 48, bool silu = false);
+                    const float* gamma, float eps, float* y, uint16_t* y16, int64_t T, void* stream, int64_t h_k = kGdnKeyHeads,
+                    int64_t h_v = kGdnValueHeads, bool silu = false);
 /// KVA (kva.hpp): the same recurrence kernels as gdn_recurrence, the same state bits, without the output
 /// normalization: state, h, gate, beta and the scratch `y` only.  A state-only late layer has no reader for the output
 /// projection or the gated residual write, nor for their input (z, the gate projection).
 void gdn_recurrence_state_only(float* state, const float* h, const float* gate, const float* beta, float* y, int64_t T,
-                               void* stream, int64_t h_k = 16, int64_t h_v = 48);
+                               void* stream, int64_t h_k = kGdnKeyHeads, int64_t h_v = kGdnValueHeads);
 // ---- MoE
 /// softmax over 512, top-10 (ties to the lower id), weights renormalised over the ten (the native router).
 void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, void* stream);
@@ -69,10 +73,11 @@ void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t
 void blob_dequant(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream);
 /// h16[n, r] = fp16(silu(gu[n, 2r]) * gu[n, 2r + 1])   (the interleaved expert gate/up)
 void swiglu_interleaved(const float* gu, uint16_t* h16, int64_t n, void* stream);
-/// h16[n, r] = fp16(silu(g[n, r]) * u[n, r])   (the shared expert, gate and up separate, n rows of `width`: Qwen3.8's
-/// 640, qwen35moe's 512; the image engine's blocks), FP16's range saturated; g's and u's rows `ld` apart (0: width),
-/// h16's width apart
-void swiglu_pair(const float* g, const float* u, uint16_t* h16, int64_t n, void* stream, int64_t width = 640,
+/// h16[n, r] = fp16(silu(g[n, r]) * u[n, r])   (the shared expert, gate and up separate, n rows of `width`: the
+/// compiled shape's by default (Qwen3.8's 640, Qwen4-35B-A3B's 512), qwen35moe's 512; the image engine's blocks), FP16's
+/// range saturated; g's and u's rows `ld` apart (0: width), h16's width apart
+void swiglu_pair(const float* g, const float* u, uint16_t* h16, int64_t n, void* stream,
+                 int64_t width = strata::core::kCompiledGeometry.n_ff,
                  int64_t ld = 0);
 /// swiglu_pair from FP16 g and u (Gemm::native_half's sums), n rows of `width` each, h16's too.
 void swiglu_pair_h(const uint16_t* g16, const uint16_t* u16, uint16_t* h16, int64_t n, void* stream, int64_t width);

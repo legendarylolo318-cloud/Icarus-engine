@@ -66,7 +66,7 @@ class TranslateSetup(unittest.TestCase):
         self.assertIsNone(self.run_setup("no")["translate"])
 
     def test_not_given(self):
-        self.assertEqual(self.run_setup(None)["translate"]["choice"], "auto")    # set up for the first time
+        self.assertIsNone(self.run_setup(None)["translate"])    # a first install sets none up (--setup asks)
         self.cfg_path.write_text(json.dumps({"translate": None}))
         self.assertNotIn("translate", self.run_setup(None))                   # carried over (carry_over)
         old = {"model": "plamo-3-translate-2b", "path": "/m.gguf", "gpu": "auto", "choice": "2b"}

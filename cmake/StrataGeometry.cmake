@@ -13,10 +13,9 @@
 # include path (layout.hpp picks it up with __has_include).
 #
 # The shape is the model's, not the device's: the tiles, chunks and work-group sizes stay what the device's report
-# picks at run time (AGENTS.md, "Hardware independence").  A shape other than Flash-Next is refused by
-# include/strata/core/geometry_checks.hpp until every kernel that writes a dimension as a literal reads
-# kCompiledGeometry: the Qwen3.8 engine's kernels are compiled for one shape, and a build for another shape must fail
-# rather than compute Flash-Next's rows.
+# picks at run time (AGENTS.md, "Hardware independence").  The Qwen3.8 engine's kernels read kCompiledGeometry for every
+# dimension; include/strata/core/geometry_checks.hpp refuses a shape whose widths a kernel cannot unroll (see its
+# static_asserts).  The shapes in the tree: flash_next (Qwen3.8-Flash-Next) and qwen4_35b_a3b (Qwen4-35B-A3B).
 set(STRATA_GEOMETRY "flash_next" CACHE STRING
     "model shape the Qwen3.8 engine's kernels are compiled for: a header in include/strata/core/geometries")
 set(STRATA_GEOMETRY_FILE "" CACHE FILEPATH "a geometry header outside the tree (overrides STRATA_GEOMETRY)")

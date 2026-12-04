@@ -309,5 +309,8 @@
  "helper.thisPc": "Este PC ajuda outro",
  "helper.title": "PC auxiliar",
  "home.helper": "PC auxiliar …",
- "setup.answer": "OK"
+ "setup.answer": "OK",
+ "setup.ple-table.hint": "(a do modelo) um arquivo .gguf ou .gguf_file com a tabela",
+ "setup.ple-table.label": "Outra tabela de n-gramas para o modelo (os arquivos engram do Qwen4-35B-A3B)",
+ "setup.ple-table.takes": "um arquivo GGUF com per_layer_token_embd.weight"
 }

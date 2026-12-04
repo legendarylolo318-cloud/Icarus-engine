@@ -30,6 +30,10 @@
 #include <cstdint>
 #include <string>
 
+namespace strata {
+class GgufFile;
+}
+
 namespace strata::kernels {
 
 // ---- geometry: the model's (the compiled shape's), every other value confirmed against the artifact
@@ -100,6 +104,9 @@ struct PleConsts {
     uint64_t offset[PLE_N_HEADS];
 };
 PleConsts ple_artifact_consts();
+/// The model file's own constants (qwen4exp.ple.layer_multipliers, head_vocab_sizes, head_offsets: Qwen4-35B-A3B's tables
+/// are half Flash-Next's), the transcribed ones above where the file has none.  False, naming the key, for a malformed set.
+bool ple_consts_from_gguf(const strata::GgufFile& f, PleConsts& out, std::string& err);
 
 /// `mixed_n = (ctx[0]*m[0]) ^ (ctx[1]*m[1]) ^ ... ^ (ctx[n-1]*m[n-1])` in uint64.
 ///

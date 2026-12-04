@@ -5346,6 +5346,49 @@ def experts_gb(path) -> float:
         return 0.0
 
 
+# The shapes the Qwen3.8 engine compiles for (include/strata/core/geometries/<name>.hpp; flash_next is ModelGeometry's
+# member defaults in layout.hpp).  A qwen4exp model of another shape runs on an engine compiled for its shape
+# (-DSTRATA_GEOMETRY=<name>), engine-<name>/ beside engine/.
+GEOMETRY_DIR = ROOT / "include" / "strata" / "core" / "geometries"   # upstream's folder names
+GEOMETRY_KEYS = {"n_embd": "embedding_length", "n_head": "attention.head_count", "n_ff": "expert_feed_forward_length",
+                 "n_expert_used": "expert_used_count", "hc_lr": "hyper_connection.low_rank",
+                 "ssm_v_heads": "ssm.time_step_rank", "ssm_value_dim": "ssm.inner_size"}
+
+
+def geometries() -> dict:
+    """{name: {field: value}} for every shape header, read from the headers themselves (one place holds the numbers)."""
+    def ints(text: str, pattern: str) -> dict:
+        out = {}
+        for m in re.finditer(pattern, text):
+            expr = m.group(2).strip()
+            if re.fullmatch(r"[0-9 *+]+", expr):
+                out[m.group(1)] = sum(math.prod(int(f) for f in term.split("*")) for term in expr.split("+"))
+        return out
+    try:
+        layout = ROOT / "include" / "strata" / "core" / "layout.hpp"   # upstream's folder names
+        base = ints(layout.read_text(encoding="utf-8"), r"int64_t (\w+) = ([^;]+);")
+    except OSError:
+        return {}
+    shapes = {"flash_next": base}
+    for h in sorted(GEOMETRY_DIR.glob("*.hpp")):
+        if h.stem != "flash_next":
+            shapes[h.stem] = {**base, **ints(h.read_text(encoding="utf-8"), r"g\.(\w+) = ([^;/]+);")}
+    return shapes
+
+
+def model_geometry(meta: dict, arch: str = "qwen4exp") -> str | None:
+    """The shape header a qwen4exp model's metadata matches (its trunk layers and the widths the kernels unroll); None
+    when no header does."""
+    def key(k):
+        v = meta.get(f"{arch}.{k}")
+        return v if isinstance(v, int) else None
+    layers = (key("block_count") or 0) - (key("nextn_predict_layers") or 0)
+    for name, g in geometries().items():
+        if g.get("n_layers") == layers and all(key(k) in (None, g.get(f)) for f, k in GEOMETRY_KEYS.items()):
+            return name
+    return None
+
+
 def custom_info(shards: list, mid: str) -> dict:
     """What setup needs of a model in the user's own files, from their headers (nothing is read past them): the
     architecture, the files (size and time, to tell a changed file), the sizes setup's tables give its own models
@@ -5379,6 +5422,21 @@ def custom_info(shards: list, mid: str) -> dict:
             "ram_gb": round(arena + LOW_RAM_HEADROOM_GB, 1), "plain": arch != "qwen4exp",
             "profile": expert_profile_for(layers, n_expert) if layers else None,
             "max_context": max([c for c in CONTEXTS if c <= int(key("context_length", 262144))] or [CONTEXTS[0]])}
+    if arch == "qwen4exp":
+        geo = model_geometry(meta)
+        if geo is None:
+            fail(f"{shards[0].name} is a qwen4exp model of a shape the engine has no build for "
+                 f"({key('embedding_length')} wide, {key('block_count')} blocks)",
+                 f"a shape is a header in {GEOMETRY_DIR.relative_to(ROOT)} (see docs/BUILD.md)")
+        info["geometry"] = geo
+        if geo != "flash_next":
+            # the trunk's layers (the file's nextn layer, blk.40 of Qwen4-35B-A3B, has experts too) and the shape's own
+            # profile (data/expert-profile-<geometry>.bin) before another model's of the same size
+            layers -= int(key("nextn_predict_layers"))
+            # 1: its draft layer is in the file (tools/mtp_rt.py --nextn)
+            info["nextn"] = int(key("nextn_predict_layers"))
+            own = ROOT / "data" / f"expert-profile-{geo}.bin"
+            info["profile"] = own.name if own.exists() else expert_profile_for(layers, n_expert)
     if arch == "qwen35":                               # dense: every weight in VRAM, its K/V a token beside them
         attn = int(key("block_count")) // max(1, int(key("full_attention_interval", 4)))
         info.update(dense=True, kv_bytes=attn * 2 * int(key("attention.head_count_kv")) *
@@ -6255,11 +6313,14 @@ def engine_cmake_args() -> list:
     return keep
 
 
-def build_engine(llama, comp: dict, data: Path) -> Path:
+def build_engine(llama, comp: dict, data: Path, geometry: str = "flash_next") -> Path:
     """Compile the engine with `comp` (choose_compiler), its image engine and its picture reader (the engine's own
     vision encoder, on the GPU or the CPU); the results go to engine/.  A compiled engine whose source files or compiler
-    changed since (a `git pull`, another intel/llvm) is compiled again."""
-    eng = ROOT / "engine"
+    changed since (a `git pull`, another intel/llvm) is compiled again.  `geometry`, a shape other than Flash-Next's
+    (model_geometry): the text engine alone, compiled for that shape, in engine-<geometry>/ (build-xe-<geometry>/);
+    the picture reader, the image engine and the helper stay engine/'s."""
+    shaped = geometry != "flash_next"
+    eng = ROOT / (f"engine-{geometry}" if shaped else "engine")
     eng.mkdir(exist_ok=True)
     stamp = eng / "BUILD.json"
     meta = json.loads(stamp.read_text()) if stamp.exists() else {}
@@ -6270,19 +6331,21 @@ def build_engine(llama, comp: dict, data: Path) -> Path:
             "hip_archs": comp.get("hip_archs", [])}
     if extra := engine_cmake_args():                   # (only when given: a build without them stays as it was)
         used["cmake_args"] = extra
+    if shaped:
+        used["geometry"] = geometry
     # cuDNN's headers where pip put them (nvidia_libs_dir), for the image engine's attention on NVIDIA GPUs: the
     # engine is compiled again once they are there
     cudnn = nvidia_libs_dir(data) / "nvidia" / "cudnn"
     if comp["license"] == "contrib" and comp["cuda_archs"] and (cudnn / "include" / "cudnn.h").exists():
         used["cudnn_root"] = str(cudnn)
-    engine_ok = (xe and (eng / EXE).exists() and (eng / DEVICE_EXE).exists() and (eng / IMAGE_EXE).exists()
-                 and (eng / VISION_EXE).exists() and (eng / WORKER_EXE).exists()
+    parts = (EXE,) if shaped else (EXE, DEVICE_EXE, IMAGE_EXE, VISION_EXE, WORKER_EXE)
+    engine_ok = (xe and all((eng / x).exists() for x in parts)
                  and meta.get("src") == src and meta.get("compiler") == used)
     if engine_ok:
-        ok("engine already built for this PC")
+        ok(f"engine already built for this PC{f' (shape {geometry})' if shaped else ''}")
         return eng
     check_build_tools(comp)
-    bdir = ROOT / "build-xe"
+    bdir = ROOT / (f"build-xe-{geometry}" if shaped else "build-xe")
     cache = bdir / "CMakeCache.txt"
     cache_text = cache.read_text(errors="replace") if cache.exists() else ""
     cached_cxx = next((line.split("=", 1)[1].strip() for line in cache_text.splitlines()
@@ -6291,9 +6354,13 @@ def build_engine(llama, comp: dict, data: Path) -> Path:
                            or (meta.get("compiler") or {}).get("cmake_args") != used.get("cmake_args")):
         shutil.rmtree(bdir)                        # CMake keeps the compiler and the -D values it configured with
     say("  The engine's source changed: compiling it again (only what changed) ..." if xe and (eng / EXE).exists()
-        and bdir.exists() else "  Compiling the Icarus engine for the GPU (20-40 minutes, once) ...")
+        and bdir.exists() else
+        f"  Compiling the Icarus engine for the GPU{f' for the shape {geometry}' if shaped else ''}"
+        " (20-40 minutes, once) ...")
     # the targets keep upstream's names (CMakeLists.txt); strata-vision is the picture reader
-    cmake_build(ROOT, bdir, ["strata", "strata-device", "strata-image", "strata-vision", "icarus-net-worker"],   # upstream's CMake target names
+    targets = (["strata"] if shaped                     # upstream's CMake target names
+               else ["strata", "strata-device", "strata-image", "strata-vision", "icarus-net-worker"])  # upstream's
+    cmake_build(ROOT, bdir, targets,   # upstream's CMake target names
                 [f"-DCMAKE_CXX_COMPILER={comp['cxx']}", f"-DCMAKE_C_COMPILER={comp['cc']}",
                  f"-DSTRATA_LICENSE={comp['license']}",
                  f"-DSTRATA_CUDA_ARCHS={'auto' if comp['cuda_archs'] else ''}",
@@ -6302,14 +6369,13 @@ def build_engine(llama, comp: dict, data: Path) -> Path:
                  *([f"-DMKL_ROOT={mkl_root()}"] if comp["onemkl"] else []), "-DSTRATA_ENABLE_XE=ON",
                  "-DSTRATA_NATIVE_EXPERTS=ON", "-DSTRATA_BUILD_TESTS=OFF", "-DSTRATA_PORTABLE=ON",
                  f"-DSTRATA_GGML_DIR={llama}", *(f"-D{x}" for x in used.get("cmake_args", [])),
-                 *([f"-DSTRATA_CUDNN_ROOT={used['cudnn_root']}"] if "cudnn_root" in used else [])], comp["env"])
-    install_binary(bdir / EXE, eng / EXE)
-    install_binary(bdir / DEVICE_EXE, eng / DEVICE_EXE)
-    install_binary(bdir / IMAGE_EXE, eng / IMAGE_EXE)
-    install_binary(bdir / VISION_EXE, eng / VISION_EXE)
-    install_binary(bdir / WORKER_EXE, eng / WORKER_EXE)
+                 *([f"-DSTRATA_CUDNN_ROOT={used['cudnn_root']}"] if "cudnn_root" in used else []),
+                 *([f"-DSTRATA_GEOMETRY={geometry}"] if shaped else [])], comp["env"])
+    for x in parts:
+        install_binary(bdir / x, eng / x)
     stamp.write_text(json.dumps({"source": "local", "backend": "xe", "version": source_version(), "compiler": used,
-                                 "lib_dirs": comp["lib_dirs"], "src": src}, indent=1))
+                                 "lib_dirs": comp["lib_dirs"], "src": src,
+                                 **({"geometry": geometry} if shaped else {})}, indent=1))
     ok(f"engine compiled: {eng / EXE}")
     return eng
 
@@ -6367,6 +6433,15 @@ def update_installed_engine() -> None:
             fail(f"the installed engine is not the Xe build of this version and compiling it failed{why}",
                  "run ./setup.sh --setup")
         warn(f"could not compile the updated engine{why}: starting the installed one")
+    # the engines compiled for another model shape (engine-<geometry>/), with the same compiler
+    for shaped in sorted(ROOT.glob("engine-*/BUILD.json")):
+        try:
+            geo = json.loads(shaped.read_text()).get("geometry")
+            if geo and (GEOMETRY_DIR / f"{geo}.hpp").exists():
+                build_engine(get_llama_cpp(), recorded_compiler(meta), data_folder_path(None, load_settings()), geo)
+        except (Exception, SystemExit) as e:
+            warn(f"could not compile the updated engine in {shaped.parent.name}"
+                 f"{'' if isinstance(e, SystemExit) else f' ({e})'}: starting the installed one")
 
 
 # ---- image generation: Qwen-Image-2.1-Turbo on XeStrata's own image engine (icarus-image, built with the text
@@ -7016,8 +7091,8 @@ def setup_translate(a, cfg: dict, cfg_path: Path, text_gb: float, on_cpu: bool =
     model keeps (as image_plan's); the image models' are read of `cfg`."""
     saved = saved_translate(cfg_path)
     if a.translate is None:
-        if saved is ...:
-            a.translate = "auto"
+        if saved is ...:                             # a first install: no translation model unless chosen
+            a.translate = "no"
         elif isinstance(saved, dict) and getattr(a, "translate_gpu", None):
             cfg["translate"] = {**saved, "gpu": translate_gpu(a, on_cpu)}
             return
@@ -7853,15 +7928,14 @@ def folder_size(path: Path) -> int:
 def script_guard_setup(a) -> None:
     """The script guard (serve/script_guard.py) for every model, by --script-guard or the question: the language the
     answers are written in (ja, en, ...; the other CJKV languages' characters kept out) or any (off), written to the settings (script_guard); a model's
-    config, the web page and a request's own "script_guard" go over it.  Asked as web search is: interactively, the
-    first time or with --setup.  The answer offered is option_default's: the mode set, else the system's language's
+    config, the web page and a request's own "script_guard" go over it.  Asked as web search is: interactively, with
+    --setup.  The answer offered is option_default's: the mode set, else the system's language's
     (its own mode for Japanese, Korean and Chinese, zh-tw for Taiwan's and Hong Kong's; off for Vietnamese; en for
     any other)."""
-    settings = load_settings()
     want = a.script_guard
     busy = a.update or a.bench or a.bench_verbose or a.bench_original_compat is not None or a.calibrate
     if want is None and not busy and not a.yes and not JSON_OUT and sys.stdin.isatty() and \
-            ("script_guard" not in settings or a.setup):
+            a.setup:
         want = ask_option("script-guard", False)
     if want is None:
         return
@@ -7882,13 +7956,13 @@ def web_search_setup(a) -> None:
     """Web search (serve/search.py) for every model, by --web-search or the question: deepseek and tinyfish take
     DeepSeek's or TinyFish's search API with the user's API key (asked without echo, or the launcher's
     XESTRATA_DEEPSEEK_API_KEY / XESTRATA_TINYFISH_API_KEY; one already set is kept), no takes out what setup set up.
-    Asked only interactively, and only the first time or with --setup; unasked, nothing changes.  A search_url the
+    Asked only interactively, with --setup; unasked, nothing changes.  A search_url the
     user wrote by hand (their own SearXNG) is left as it is."""
     settings = load_settings()
     want = a.web_search
     busy = a.update or a.bench or a.bench_verbose or a.bench_original_compat is not None or a.calibrate
     if want is None and not busy and not a.yes and not JSON_OUT and sys.stdin.isatty() and \
-            ("web_search" not in settings or a.setup):
+            a.setup:
         say()
         say(f"  A SearXNG-compatible server of your own: write its address as search_url in {settings_path()}.")
         want = ask_option("web-search", False)
@@ -9560,6 +9634,10 @@ def prepare_engine(a, gpu: dict) -> tuple[Path, Path, list]:
     # ---- 4. the engine
     step(4, "the Icarus engine")
     if PACKAGED:                                       # the package's: nothing is compiled
+        geo = (getattr(a, "custom", None) or {}).get("geometry", "flash_next")
+        if geo != "flash_next":
+            fail(f"this model has the shape {geo}, and the package's engine is compiled for Qwen3.8-Flash-Next's",
+                 "install Icarus from its source (setup compiles an engine for the shape)")
         llama = ROOT / "third_party" / "main" / "llama.cpp"   # gguf-py, for the tools below
         eng = packaged_engine_dir()
         meta = packaged_engine()
@@ -9585,6 +9663,10 @@ def prepare_engine(a, gpu: dict) -> tuple[Path, Path, list]:
         comp = choose_compiler(a, gpu)
         data = data_folder_path(a.data_dir, load_settings())
         eng = build_engine(llama, comp, data)
+        geo = (getattr(a, "custom", None) or {}).get("geometry", "flash_next")
+        if geo != "flash_next":                        # a qwen4exp model of another shape: its own text engine
+            a.text_engine = build_engine(llama, comp, data, geo) / EXE
+            ok(f"engine for the shape {geo}: {a.text_engine}")
         # the runtime of the compiler the engine was built with (none for the distribution's), and pip's NVIDIA ones
         nvidia_libs = nvidia_lib_dirs(data) if comp["license"] == "contrib" else []
         lib_dirs = list(dict.fromkeys(comp["lib_dirs"] + nvidia_libs))
@@ -9793,7 +9875,7 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
     elif a.vision:
         vision = "none" if a.vision in ("no", "none") else images_encoder(a.vision, gpu)
     else:
-        asked = ask_option("vision", a.yes)
+        asked = ask_option("vision", a.yes or not a.setup)   # on (OPTIONS' default) unless asked with --setup
         vision = "none" if asked == "no" else images_encoder(asked, gpu)
     if fam.get("mmproj") and not on_cpu:
         ok("images: " + {"none": "off", "gpu": "on (encoder on the GPU, the CPU encoder as fallback)",
@@ -10076,9 +10158,9 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
     if on_cpu and a.images:
         warn("image generation is not available without a GPU: no image models")
         a.images = None
-    elif a.images is None and not a.yes and not JSON_OUT and not on_cpu:   # as for Qwen3.8-Flash-Next: asked only
-        a.images = ask_images(CONF / f"xestrata-{tag.lower()}.json")    # interactively
-    if a.translate is None and not a.yes and not JSON_OUT:
+    elif a.images is None and a.setup and not a.yes and not JSON_OUT and not on_cpu:   # as for Qwen3.8-Flash-Next:
+        a.images = ask_images(CONF / f"xestrata-{tag.lower()}.json")    # asked only interactively, with --setup
+    if a.translate is None and a.setup and not a.yes and not JSON_OUT:
         a.translate = ask_translate(CONF / f"xestrata-{tag.lower()}.json")
     if a.images:   # only when given: else an earlier "images" is carried over
         # the RAM the chat model keeps, as --describe estimates it (a dense model's DENSE_RAM_GB, the others' file and
@@ -10192,7 +10274,8 @@ def _option(name: str, label: str, help: str, kind: str = "choice", place: str =
 
 
 OPTIONS = [
-    # ---- the install page: setup's questions of step 2
+    # ---- the install page: setup's questions of step 2 (a first install asks the model, its size and its context;
+    # the others are asked with --setup)
     _option("data-dir", "Data folder: where the model files go (tens of GB)",
             "where the model files go (~70-120 GB): default XeStrata-data next to this folder, remembered for every "
             "Icarus folder on this PC", kind="path", pick="folder"),
@@ -10214,6 +10297,7 @@ OPTIONS = [
             "KV cache precision above 8K context: int8 (default), q4_0 (half the memory, a little less precise), "
             "k8v4 (8-bit keys and 4-bit values: about three quarters of the memory) or fp16 (16-bit, twice the "
             "memory of int8)",
+            place="advanced",
             choices=[["int8", "8-bit (recommended)"],
                      ["q4_0", "4-bit: half the memory, a little less precise on long documents"],
                      ["k8v4", "8-bit keys and 4-bit values: about three quarters of the memory"],
@@ -10230,6 +10314,7 @@ OPTIONS = [
     _option("experimental-speed-projection", "EXPERIMENTAL - speed projection (off unless you choose it)",
             "EXPERIMENTAL, off by default: the control vector in third_party/nonfree/experimental-speed-projection "
             "(or another GGUF) as a projection on layers 4-44; see docs/DETAILS.md",
+            place="advanced",
             choices=[["off", "Off"], ["on", "On"], ["file", "On, with another control vector (a GGUF file)"]],
             default="off", when=["speed_projection"], path_choice="file", pick="file",
             hint="another control vector, a GGUF file",
@@ -10244,7 +10329,8 @@ OPTIONS = [
             "DeepSeek's search API with your API key (asked without echo; billed by DeepSeek per search); tinyfish "
             "TinyFish's search API with your API key (asked without echo; free up to a daily allowance); no takes "
             "either out. A SearXNG-compatible server of your own is its address as search_url in settings.json. "
-            "Without it setup asks the first time, and with --setup",
+            "Without it setup asks with --setup",
+            place="advanced",
             choices=[[OV.SEARCH_OFF, "Off"],
                      [OV.SEARCH_DEEPSEEK, "DeepSeek's search API: your API key, billed by DeepSeek per search "
                       "(USD 0.75 per "
@@ -10253,11 +10339,11 @@ OPTIONS = [
                       "searches, 1,000 pages read); the search words and the pages found go to TinyFish"]],
             default="no", question="Use web search?"),
     _option("deepseek-api-key", "DeepSeek API key (kept in your settings, never shown)",
-            "the DeepSeek API key of web search", kind="password", env="XESTRATA_DEEPSEEK_API_KEY",
+            "the DeepSeek API key of web search", kind="password", place="advanced", env="XESTRATA_DEEPSEEK_API_KEY",
             when=["web-search=deepseek"], hint="your DeepSeek API key",
             needed="Web search with DeepSeek needs your DeepSeek API key."),
     _option("tinyfish-api-key", "TinyFish API key (kept in your settings, never shown)",
-            "the TinyFish API key of web search", kind="password", env="XESTRATA_TINYFISH_API_KEY",
+            "the TinyFish API key of web search", kind="password", place="advanced", env="XESTRATA_TINYFISH_API_KEY",
             when=["web-search=tinyfish"], hint="your TinyFish API key",
             needed="Web search with TinyFish needs your TinyFish API key."),
     # ---- the install page's Advanced: what setup takes without asking
@@ -10418,13 +10504,13 @@ OPTIONS = [
     _option("translate", "Translation: a model of its own for the translation APIs and the web page's Translate tab "
             "(PLaMo 3 Translate, under the PLaMo Community License)",
             "the translation model (PLaMo 3 Translate, under the PLaMo Community License, not free software: its "
-            "full text in the web app's About > Model terms): auto (default: the 2B where the RAM the text and image "
-            "models leave holds it, else the 0.8B, else none), 2b, 0.8b, 8b, or no; not given, the earlier choice is "
-            "kept",
+            "full text in the web app's About > Model terms): auto (the 2B where the RAM the text and image models "
+            "leave holds it, else the 0.8B, else none), 2b, 0.8b, 8b, or no (default); not given, the earlier choice "
+            "is kept",
             choices=[["auto", "Auto: the 2B, the 0.8B where the RAM is short"],
                      ["2b", "PLaMo 3 Translate 2B (1.8 GB)"], ["0.8b", "PLaMo 3 Translate 0.8B (0.6 GB)"],
                      ["8b", "PLaMo 3 Translate 8B (5.3 GB)"], ["no", "No translation model"]],
-            default="auto", question="Which translation model?"),
+            default="no", question="Which translation model?"),
     _option("translate-gpu", "The GPU that translates",
             "the translation model's GPU (default auto: the image jobs' GPU where there are image models, else the "
             "text model's); same: the text model's GPU; cpu: the CPU; a PCI address as --check lists it: that GPU",
@@ -10491,7 +10577,7 @@ OPTIONS = [
             "or another language without CJK characters) every CJK character and Vietnamese letters, ko kana and "
             "non-Korean Han characters, zh-cn and zh-tw kana, Hangul, Japanese-only forms and the other Chinese "
             "script; off lets the model answer in any language. The web page and a request's own \"script_guard\" "
-            "go over it. Without it setup asks the first time, and with --setup",
+            "go over it. Without it setup asks with --setup",
             place="start",
             choices=[[OV.GUARD_OFF, "Any language: as the model writes"],
                      [OV.GUARD_LANGS[0], "Japanese"],
@@ -10510,6 +10596,16 @@ OPTIONS = [
                      ["ram", "The whole table in RAM (faster new prompts, ~29 GB more RAM)"],
                      ["direct", "Read from the SSD as needed"]],
             default=""),
+    # another n-gram (PLE) table for the model: the same table at another precision, as Unsloth's engram files of
+    # Qwen4-35B-A3B hold it (BF16, Q8_0, Q5_1, IQ4_NL; a quant's own table is one of them): a more precise table for
+    # little RAM, or a smaller one.  The table is read from the file a few rows a token, never in VRAM, so only the
+    # RAM (or the disk) it takes changes; a network helper holds no part of it.  Default: the model's own.
+    _option("ple-table", "Another n-gram table file for the model (Qwen4-35B-A3B's engram files)",
+            "a GGUF file holding the model's n-gram (PLE) table, per_layer_token_embd.weight, at another precision "
+            "(Unsloth's engram/*.gguf_file of Qwen4-35B-A3B: BF16, Q8_0, Q5_1 or IQ4_NL) read instead of the "
+            "model's own; the model's own file stays. Default: the model's own table",
+            kind="path", pick="file", place="advanced", hint="(the model's own) a .gguf or .gguf_file with the table",
+            takes="a GGUF file holding per_layer_token_embd.weight", cli={"metavar": "FILE"}),
     # the route tail skip (XESTRATA_ROUTE_TAIL_SKIP, the config's route_tail_skip_default): off by default (upstream
     # 9624759956, owner 11-19; Q6 2026-11-23 on the RX 9060 XT: rank 7 moved the answers by KL 0.078 against a 0.019
     # floor for +12% decode); the choice of upstream 98ebfb3e1c kept: auto (rank 7 where the engine's rule allows),
@@ -11745,7 +11841,7 @@ def main() -> int:
     # Up to 8K the engine's 16-bit unless --kv names another (upstream #6354 made 8-bit the default there on small
     # cards; here it is a choice only, as it changes the answers: OUT, 2026-11-23)
     kv = (a.kv or "fp16") if ctx <= 8192 else (a.kv or "int8")
-    if ctx > 8192 and not a.kv and not a.yes:
+    if ctx > 8192 and not a.kv and not a.yes and a.setup:   # else int8 (OPTIONS' default)
         kv = ask_option("kv", a.yes)
     if ctx > 8192 or kv != "fp16":
         ok("KV cache: " + {"int8": "8-bit", "q4_0": "4-bit (Hadamard-rotated)",
@@ -11761,18 +11857,20 @@ def main() -> int:
     else:
         # upstream 91baead75: pictures on by default wherever the model reads them, on every make of card (the reader
         # follows images_encoder: the CPU under 24 GB of VRAM, the GPU from 24 GB)
-        if 0 < gpu_expert_vram(gpu) < IMAGES_GPU_ENCODER_MIN_VRAM_GB and not a.yes:
+        if 0 < gpu_expert_vram(gpu) < IMAGES_GPU_ENCODER_MIN_VRAM_GB and not a.yes and a.setup:
             say()
             say("  On a card under 24 GB the picture reader runs on the CPU (a few seconds per picture, nothing taken")
             say("  from the GPU): the GPU encoder keeps ~1.4 GB of VRAM free, which cost 3-5% of text speed on 16 GB")
             say("  cards. Choose gpu if you want pictures in under a second.")
-        asked = ask_option("vision", a.yes)
+        asked = ask_option("vision", a.yes or not a.setup)   # on (OPTIONS' default) unless asked with --setup
         vision = "none" if asked == "no" else images_encoder(asked, gpu)
     ok("images: " + {"none": "off", "gpu": "on (encoder on the GPU, the CPU encoder as fallback)",
                      "cpu": "on (encoder on the CPU)"}[vision])
-    if a.images is None and not a.yes and not JSON_OUT:   # asked here only interactively: --images says it, and the
-        a.images = ask_images(CONF / f"xestrata-{tag.lower()}.json")   # launcher (--json) passes it
-    if a.translate is None and not a.yes and not JSON_OUT:
+    # the extras (image generation, translation) are asked only with --setup: a first install asks the model, its
+    # size and its context alone, and takes the rest as OPTIONS' defaults; their options set them at any time
+    if a.images is None and a.setup and not a.yes and not JSON_OUT:   # --images says it, and the launcher (--json)
+        a.images = ask_images(CONF / f"xestrata-{tag.lower()}.json")   # passes it
+    if a.translate is None and a.setup and not a.yes and not JSON_OUT:
         a.translate = ask_translate(CONF / f"xestrata-{tag.lower()}.json")
     # The low-RAM mode's two variants.  resident: the experts the GPU's cache does not hold are copied from the model
     # files into RAM once (--resident-experts; the engine keeps what fits the RAM it finds free and reads the rest
@@ -11804,7 +11902,7 @@ def main() -> int:
     esp_choice = (a.experimental_speed_projection or "").strip()
     if family in SPEED_PROJECTION_FAMILIES:
         if not esp_choice:
-            esp_choice = ask_option("experimental-speed-projection", a.yes)
+            esp_choice = ask_option("experimental-speed-projection", a.yes or not a.setup)   # off unless --setup
             if esp_choice == "on" and not a.yes:
                 say("  Its details: " + (esp_release_url("README.md") if PACKAGED else
                                          "third_party/nonfree/experimental-speed-projection/README.md"))
@@ -11885,7 +11983,7 @@ def main() -> int:
 
     llama, eng, lib_dirs = prepare_engine(a, gpu)
     if a.custom:                                       # the engine's verdict before anything is made
-        check_model(eng / EXE, lib_dirs, shards[0])
+        check_model(getattr(a, "text_engine", None) or eng / EXE, lib_dirs, shards[0])
         ok(f"the engine runs {shards[0].name}")
     # #24: a package takes the picture reader only where it carries one
     if PACKAGED and vision != "none" and not (eng / VISION_EXE).exists():
@@ -11992,12 +12090,31 @@ def main() -> int:
                  *fam.get("pack_args", [])], env=env)
             (pack / "source.json").write_text(json.dumps(src, indent=1), encoding="utf-8")
     ok(f"model prepared: {pack}")
+    # a model of another shape (Qwen4-35B-A3B): Flash-Next's draft layer and DFlash2 drafter are not its own.  Its
+    # draft layer is its file's last block (nextn), made into the drafter's files beside its pack (tools/mtp_rt.py
+    # --nextn: seconds to minutes); a file without one runs without drafting.
+    shaped = (a.custom or {}).get("geometry", "flash_next") != "flash_next"
+    own_mtp = shaped and int((a.custom or {}).get("nextn", 0)) == 1
     mtp = (find_in(roots, "mtp/rt/experts.bin") or data / "mtp/rt/experts.bin").parent.parent
-    rt = mtp / "rt"
-    corrupt = (rt / "experts.bin").exists() and mtp_corrupt(mtp, env)
+    rt = pack / "mtp-rt" if own_mtp else mtp / "rt"
+    if own_mtp:
+        stamp = rt / "source.json"
+        src_rt = [{"name": s.name, "size": s.stat().st_size, "mtime": int(s.stat().st_mtime)} for s in shards]
+        try:
+            made_rt = json.loads(stamp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            made_rt = None
+        if made_rt != src_rt or not (rt / "experts.bin").exists() or not (rt / "dense.txt").exists():
+            say("  The model's own draft layer (speculative decoding) is made into the drafter's files.")
+            stamp.unlink(missing_ok=True)
+            run([sys.executable, str(ROOT / "tools" / "mtp_rt.py"), "--nextn", str(shards[0]), "--out", str(rt)],
+                env=env)
+            stamp.write_text(json.dumps(src_rt, indent=1), encoding="utf-8")
+        ok(f"MTP draft layer (the model's own): {rt}")
+    corrupt = not shaped and (rt / "experts.bin").exists() and mtp_corrupt(mtp, env)
     if corrupt:
         say("  The MTP tensors differ from the pinned checkpoint; fetching and rebuilding them.")
-    if corrupt or not (rt / "experts.bin").exists():
+    if not shaped and (corrupt or not (rt / "experts.bin").exists()):
         say("  The MTP draft layer (speculative decoding, ~2x faster output) comes from the original Qwen checkpoint:")
         say("  only its ~5 GB of MTP tensors are downloaded.")
         fetch_mtp(mtp, env)
@@ -12007,16 +12124,23 @@ def main() -> int:
             env=env)
     # a setup run again without --draft-vocab keeps the subset this model's config chose before
     draft_vocab = a.draft_vocab or saved_draft_vocab(CONF / f"xestrata-{tag.lower()}.json")
-    refresh_draft_vocab(rt, draft_vocab or "cjk")
-    ok(f"MTP draft layer: {rt}")
-    for line in draft_vocab_note(gpu_expert_vram(gpu), draft_vocab):   # #474: a recommendation, nothing changes
-        say("  " + line)
+    if not shaped:
+        refresh_draft_vocab(rt, draft_vocab or "cjk")
+        ok(f"MTP draft layer: {rt}")
+        for line in draft_vocab_note(gpu_expert_vram(gpu), draft_vocab):   # #474: a recommendation, nothing changes
+            say("  " + line)
 
     # the DFlash2 block drafter: a pinned download packed on this PC (tools/dflash2_fetch.py), fetched for auto (the
     # default) and dflash2. With auto the engine measures the MTP, DFlash2 and no drafter at its start and keeps the
     # fastest, releasing the others (strata/spec/draft_probe.hpp): where the MTP wins (the B70 and the RTX 4070) the
     # engine is as it is without the pack. A failed download leaves the MTP (auto measures it against no drafter).
     drafting = getattr(a, "drafting", None) or saved_drafting(CONF / f"xestrata-{tag.lower()}.json") or "auto"
+    if shaped and not own_mtp and drafting != "off":
+        ok("drafting: off (the draft layers setup has are Qwen3.8-Flash-Next's; "
+           f"this model's shape is {a.custom['geometry']})")
+        drafting = "off"
+    elif shaped and drafting in ("auto", "dflash2"):   # the DFlash2 drafter is Flash-Next's: the model's own MTP
+        drafting = "mtp"
     df2_dir = data / "dflash2"
     df2_pack = df2_dir / "qwen3.8-flash-next-dflash2.q4_0-selq4.pack"
     if drafting in ("auto", "dflash2"):
@@ -12043,9 +12167,25 @@ def main() -> int:
     ple = next((s for s in shards if any(t.name == "per_layer_token_embd.weight" for t in GGUFFile(s).tensors)), None)
     if ple is None:
         fail("the model has no per_layer_token_embd tensor (is this a Qwen3.8-Flash-Next GGUF?)")
+    if getattr(a, "ple_table", None):                  # --ple-table: antable_file file's table, of the same shape
+        def table_shape(path: Path):
+            return next((list(t.shape) for t in GGUFFile(path).tensors if t.name == "per_layer_token_embd.weight"),
+                        None)
+        table_file = Path(a.ple_table).expanduser()
+        try:
+            got = table_shape(table_file)
+        except (OSError, ValueError, struct.error) as e:
+            fail(f"--ple-table: cannot read {table_file} as a GGUF file ({e})")
+        if got is None or got != table_shape(ple):
+            fail(f"--ple-table: {table_file} holds no n-gram table of this model's shape",
+                 "give one of the model's engram files (the table at antable_file precision)")
+        ple = table_file
+        ok(f"n-gram table: {table_file.name} (instead of the model's own)")
+    profile = (a.custom or {}).get("profile") if shaped else fam.get("profile", "expert-profile.bin")
     args = ["--pack", str(pack), "--native", str(shards[0]), "--ple-gguf", str(ple),
-            "--expert-profile", str(ROOT / "data" / fam.get("profile", "expert-profile.bin")), "--expert-cache", "auto",
-            "--prefill", "auto", "--spec", "auto", "--spec-min-p", "0.5", "--mtp", str(rt),
+            *(["--expert-profile", str(ROOT / "data" / profile)] if profile else []), "--expert-cache", "auto",
+            "--prefill", "auto", "--spec", "auto", "--spec-min-p", "0.5",
+            *([] if shaped and not own_mtp else ["--mtp", str(rt)]),
             "--max-context", str(ctx)]
     df2_use = df2_pack if df2_pack.exists() else df2_dir / "qwen3.8-flash-next-dflash2.q4_0.pack"
     if drafting == "off":
@@ -12141,7 +12281,7 @@ def main() -> int:
         # the package's profile, with llama.cpp's flags (the engine takes the same ones)
         args += ["--control-vector-scaled", f"{esp}:1.0", "--control-vector-layer-range", "4", "44",
                  "--cvec-mode", "project", "--cvec-dir", "per-layer"]
-    cfg: dict[str, Any] = {"exe": str(eng / EXE), "args": args, "cwd": str(STATE),
+    cfg: dict[str, Any] = {"exe": str(getattr(a, "text_engine", None) or eng / EXE), "args": args, "cwd": str(STATE),
                            "tokenizer": str(pack / "tokenizer"),
                            "model_name": served_name(family, model), "family": family,
                            "log": str(STATE / f"xestrata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port}

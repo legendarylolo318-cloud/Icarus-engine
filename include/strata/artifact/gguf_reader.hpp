@@ -392,6 +392,8 @@ public:
     GgufFile& operator=(const GgufFile&) = delete;
 
     const std::vector<TensorInfo>& tensors() const { return tensors_; }
+    /// The tensors the file's directory names (tensors() lists a fused tensor's parts in its place: split_fused).
+    uint64_t directory_count() const { return directory_count_; }
     const std::map<std::string, MetaValue>& metadata() const { return meta_; }
     uint32_t version() const { return version_; }
     uint64_t data_start() const { return data_start_; }
@@ -473,6 +475,7 @@ private:
         if (version_ != 3)
             throw std::runtime_error("GGUF v" + std::to_string(version_) + ", this reader handles v3");
         const uint64_t n_tensors = c.read<uint64_t>();
+        directory_count_ = n_tensors;
         const uint64_t n_kv = c.read<uint64_t>();
 
         for (uint64_t i = 0; i < n_kv; ++i) {
@@ -497,6 +500,7 @@ private:
             t.offset = c.read<uint64_t>();
             tensors_.push_back(std::move(t));
         }
+        split_fused();
         uint64_t align = 32;
         if (const MetaValue* a = get("general.alignment"))
             if (a->u) align = a->u;
@@ -512,9 +516,87 @@ private:
         }
     }
 
+    // Qwen4-35B-A3B's GGUFs (upstream llama.cpp's qwen4exp `create_merged`) store three pairs of projections as one
+    // tensor each, a concatenation of the two matrices' rows along the output dimension:
+    //   blk.N.attn_qkv_gate.weight       [n_embd, qkv + v]   = attn_qkv rows (2 * key + value), then attn_gate (value)
+    //   blk.N.ssm_beta_alpha.weight      [n_embd, 2 * hv]    = ssm_beta rows (hv), then ssm_alpha (hv)
+    //   blk.N.hc_{attn,ffn}_down_inject  [hc_dim, lr + hc]   = hc_*_down rows (lr), then hc_*_inject (hc)
+    // A quantized row is whole blocks, so each part is a row range of the one payload: the directory lists the parts
+    // under Flash-Next's names (a part's offset is the fused tensor's plus its first row's bytes) and drops the fused
+    // name, so every reader sees the tensors it knows.  The value width is ssm.inner_size where the shard carries the
+    // metadata; a later shard has none, and the key width is then 128 x 16 (state x group count, which this layer
+    // design holds fixed: core/geometry_checks.hpp).  The hyper-connection count is the metadata's, else 4.
+    void split_fused() {
+        struct Part { const char* suffix; uint64_t rows; };
+        const auto meta_u = [&](const char* key, uint64_t dflt) {
+            const MetaValue* v = get(key);
+            return v != nullptr && v->is_num() ? v->u : dflt;
+        };
+        std::vector<TensorInfo> out;
+        bool any = false;
+        for (const TensorInfo& t : tensors_) {
+            const auto ends = [&](const char* sfx) {
+                const size_t n = std::strlen(sfx);
+                return t.name.size() > n && t.name.compare(t.name.size() - n, n, sfx) == 0;
+            };
+            const char* fused = ends(".attn_qkv_gate.weight") ? ".attn_qkv_gate.weight"
+                              : ends(".ssm_beta_alpha.weight") ? ".ssm_beta_alpha.weight"
+                              : ends(".hc_attn_down_inject.weight") ? ".hc_attn_down_inject.weight"
+                              : ends(".hc_ffn_down_inject.weight") ? ".hc_ffn_down_inject.weight" : nullptr;
+            if (fused == nullptr || t.name.rfind("blk.", 0) != 0) {
+                out.push_back(t);
+                continue;
+            }
+            int be = 0, bb = 0;
+            if (t.shape.size() != 2 || !block_geometry(t.type, be, bb) || t.shape[0] % (uint64_t) be)
+                throw std::runtime_error("GGUF: fused tensor " + t.name + " is not a matrix of whole blocks");
+            const uint64_t rows = t.shape[1], row_bytes = t.shape[0] / (uint64_t) be * (uint64_t) bb;
+            const std::string stem = t.name.substr(0, t.name.size() - std::strlen(fused));
+            Part parts[2];
+            if (std::strcmp(fused, ".attn_qkv_gate.weight") == 0) {
+                const uint64_t key = meta_u("qwen4exp.ssm.state_size", 128) * meta_u("qwen4exp.ssm.group_count", 16);
+                const uint64_t value = get("qwen4exp.ssm.inner_size") != nullptr
+                                           ? meta_u("qwen4exp.ssm.inner_size", 0)
+                                           : (rows > 2 * key ? (rows - 2 * key) / 2 : 0);
+                if (value == 0 || 2 * key + 2 * value != rows)
+                    throw std::runtime_error("GGUF: " + t.name + " has " + std::to_string(rows) +
+                                             " rows, not 2 x key + 2 x value");
+                parts[0] = {".attn_qkv.weight", 2 * key + value};
+                parts[1] = {".attn_gate.weight", value};
+            } else if (std::strcmp(fused, ".ssm_beta_alpha.weight") == 0) {
+                if (rows % 2) throw std::runtime_error("GGUF: " + t.name + " has an odd row count");
+                parts[0] = {".ssm_beta.weight", rows / 2};
+                parts[1] = {".ssm_alpha.weight", rows / 2};
+            } else {
+                const uint64_t hc = meta_u("qwen4exp.hyper_connection.count", 4);
+                if (rows <= hc) throw std::runtime_error("GGUF: " + t.name + " has no down rows");
+                const bool attn = std::strcmp(fused, ".hc_attn_down_inject.weight") == 0;
+                parts[0] = {attn ? ".hc_attn_down.weight" : ".hc_ffn_down.weight", rows - hc};
+                parts[1] = {attn ? ".hc_attn_inject.weight" : ".hc_ffn_inject.weight", hc};
+            }
+            uint64_t first = 0;
+            for (const Part& part : parts) {
+                TensorInfo v;
+                v.name = stem + part.suffix;
+                v.shape = {t.shape[0], part.rows};
+                v.type = t.type;
+                v.offset = t.offset + first * row_bytes;
+                first += part.rows;
+                out.push_back(std::move(v));
+            }
+            any = true;
+        }
+        if (!any) return;
+        std::set<std::string> names;
+        for (const TensorInfo& t : out)
+            if (!names.insert(t.name).second)
+                throw std::runtime_error("GGUF: tensor '" + t.name + "' is both fused and on its own in " + path_);
+        tensors_ = std::move(out);
+    }
+
     std::string path_;
     const uint8_t* base_ = nullptr;
-    uint64_t size_ = 0, data_start_ = 0, alignment_ = 32;
+    uint64_t size_ = 0, data_start_ = 0, alignment_ = 32, directory_count_ = 0;
     uint32_t version_ = 0;
     platform::MappedFile file_;
     std::vector<TensorInfo> tensors_;
@@ -641,7 +723,7 @@ private:
                 throw std::runtime_error("GGUF: " + g.path() + " does not declare itself shard " + std::to_string(i + 1) +
                                          " of " + std::to_string(n) + " of this model (split.count / split.no / "
                                          "split.tensors.count)");
-            tensors += g.tensors().size();
+            tensors += g.directory_count();
         }
         if (total && tensors != total->u)
             throw std::runtime_error("GGUF: the " + std::to_string(n) + " shards hold " + std::to_string(tensors) +

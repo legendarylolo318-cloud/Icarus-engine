@@ -2,12 +2,14 @@
 // SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 // SPDX-FileCopyrightText: 2026 hiruhiru2005
 // SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
+#include "strata/core/layout.hpp"
 #include "strata/core/native_head.hpp"
 #include "strata/core/native_dense.hpp"
 #include "strata/core/run_manifest.hpp"
 #include "strata/core/on_device.hpp"
 #include "strata/core/runtime.hpp"
 #include "strata/artifact/gguf_reader.hpp"
+#include "strata/kernels/fused_gr.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/platform/memory.hpp"
@@ -39,12 +41,16 @@ bool NativeHead::load(const std::string& path, int64_t n_in, int64_t n_out, std:
         // holds it (shard 2 of Unsloth's UD-Q4_K_XL, whose shard 1 holds no tensor; upstream 02cfe36).  GgufModel
         // refuses a missing shard and a duplicate across shards.
         const strata::GgufModel model = strata::GgufModel::open(path);
-        err = strata::check_architecture(model.meta());
+        err = strata::check_architecture(model.meta(), strata::core::compiled_arch_guard());
         if (!err.empty()) return false;
         size_t at = 0;
         const strata::TensorInfo* tensor = model.find("output.weight", &at);
         const strata::GgufFile& gguf = model.shard(at);
-        if (!tensor || !strata::kernels::native_mmvq_supported((int) tensor->type) || tensor->shape.size() != 2 ||
+        // A BF16 head (the BF16 model files) is quantized to Q8_0 on the GPU at load, as native_dense serves the pack's
+        // BF16 projections (#4741): the verify window, the MTP drafter's head and DFlash2 read the head's rows through
+        // native_mmvq, which takes quantized rows.
+        const bool bf16 = tensor && tensor->type == 30;
+        if (!tensor || !(bf16 || strata::kernels::native_mmvq_supported((int) tensor->type)) || tensor->shape.size() != 2 ||
             tensor->shape[0] != (uint64_t) n_in || tensor->shape[1] != (uint64_t) n_out) {
             err = "native head: expected a natively supported output.weight with the canonical head dimensions";
             return false;
@@ -52,10 +58,11 @@ bool NativeHead::load(const std::string& path, int64_t n_in, int64_t n_out, std:
         const DenseNqEntry* nq = dense_nq_find("output.weight");
         std::vector<uint8_t> nq_data;
         if (nq && !dense_nq_read("output.weight", n_in, n_out, nq_data, err)) return false;
-        const int source_type = nq ? nq->type : (int) tensor->type;
+        const int source_type = nq ? nq->type : bf16 ? 8 : (int) tensor->type;
         const uint64_t bytes = strata::kernels::native_mmvq_weight_bytes(source_type, (int) n_in, (int) n_out);
+        const uint64_t file_bytes = !nq && bf16 ? (uint64_t) n_in * (uint64_t) n_out * 2 : bytes;
         const uint64_t payload = gguf.file_size() - gguf.data_start();
-        if (!nq && (tensor->offset > payload || bytes > payload - tensor->offset)) {
+        if (!nq && (tensor->offset > payload || file_bytes > payload - tensor->offset)) {
             err = "native head: truncated output.weight payload";
             return false;
         }
@@ -64,9 +71,21 @@ bool NativeHead::load(const std::string& path, int64_t n_in, int64_t n_out, std:
         bool status = strata::gpu::alloc_device(&weights, bytes);
         if (status)
             status = strata::gpu::alloc_device(&scratch, strata::kernels::native_q8_1_bytes((int) n_in, 1));
-        if (!nq) strata::platform::advise_willneed(gguf.tensor_data(*tensor), bytes);
-        if (status)
+        if (!nq) strata::platform::advise_willneed(gguf.tensor_data(*tensor), file_bytes);
+        if (status && !nq && bf16) {   // the BF16 rows through a staging buffer, quantized into `weights`
+            void* staging = nullptr;
+            status = strata::gpu::alloc_device(&staging, file_bytes) &&
+                     strata::gpu::copy(staging, gguf.tensor_data(*tensor), file_bytes);
+            if (status) {
+                sycl::queue& q = strata::core::Runtime::get().compute();
+                strata::kernels::fused_gr_quantize_q8_0(static_cast<const uint16_t*>(staging), static_cast<uint8_t*>(weights),
+                                                        (int64_t) (bytes / 34), &q);
+                q.wait();
+            }
+            if (staging) strata::gpu::free(staging);
+        } else if (status) {
             status = strata::gpu::copy(weights, nq ? nq_data.data() : gguf.tensor_data(*tensor), bytes);
+        }
         if (!status) {
             if (scratch) strata::gpu::free(scratch);
             if (weights) strata::gpu::free(weights);

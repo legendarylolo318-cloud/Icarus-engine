@@ -31,16 +31,19 @@
 #include <cstdint>
 #include <cstddef>
 
+#include "strata/core/layout.hpp"
+
 namespace strata::kernels::cpu {
 
-// ---- geometry, all of it fixed by the artifact (tools/verify_q2_0_geometry.py: 202/202 tensors at QK=64) ----
-inline constexpr int H = 2560;      // n_embd
-inline constexpr int FF = 640;      // expert intermediate width
-inline constexpr int NE = 512;      // routed experts per layer
+// ---- geometry: the compiled model shape (core/layout.hpp's kCompiledGeometry; Flash-Next 2560 / 640 / 512, the Strata Q2_0
+// artifact's: tools/verify_q2_0_geometry.py, 202/202 tensors at QK=64) ----
+inline constexpr int H = (int) strata::core::kCompiledGeometry.n_embd;      // n_embd
+inline constexpr int FF = (int) strata::core::kCompiledGeometry.n_ff;       // expert intermediate width
+inline constexpr int NE = (int) strata::core::kCompiledGeometry.n_expert;   // routed experts per layer
 inline constexpr int QK = 64;       // QK2_0: weights per fp16 scale
 inline constexpr int QKA = 32;      // QK8_1/QK8_0: ACTIVATION elements per scale
 inline constexpr int BB = 18;       // bytes per 64-weight Q2_0 block: 2 fp16-scale + 16 codes
-inline constexpr int MAXC = H / QKA;             // 80 activation chunks across the widest reduction
+inline constexpr int MAXC = H / QKA;             // 80 activation chunks across the widest reduction (Flash-Next)
 inline constexpr int ROW_GU = H * 2 / 8;         // 640 B of codes per gate/up row
 inline constexpr int ROW_D = FF * 2 / 8;         // 160 B of codes per down row
 inline constexpr int SC_GU = H / QK;             // 40 weight blocks per gate/up row

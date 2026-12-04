@@ -11,6 +11,7 @@
 #include "strata/kernels/verify_kernels.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/core/runtime.hpp"
+#include "strata/core/layout.hpp"
 #include "device_target.hpp"
 #include "strata/kernels/q8_act.hpp"
 #define STRATA_DEVICE_ARCH_TAG_TU xe_fused_gr
@@ -26,10 +27,11 @@
 namespace strata::kernels {
 namespace {
 
-constexpr int N = 2560;         // n_embd
-constexpr int HC = 4;           // streams
-constexpr int D = N * HC;       // 10240
-constexpr int LR = 320;         // hc_lr
+// the compiled model shape (core/layout.hpp's kCompiledGeometry); Flash-Next's values in the comments
+constexpr int N = (int) core::kCompiledGeometry.n_embd;    // n_embd: 2560
+constexpr int HC = (int) core::kCompiledGeometry.hc;       // streams: 4
+constexpr int D = N * HC;                                  // 10240
+constexpr int LR = (int) core::kCompiledGeometry.hc_lr;    // hc_lr: 320
 constexpr int THREADS = 256;
 constexpr int WARPS = THREADS / 32;
 constexpr int WARP = 32;
@@ -44,9 +46,10 @@ constexpr int UPM_BLOCKS = N / UPM_COLS;         // 160
 // kNativeQ8Rows' (each row's int8 values, then its fp16 scales): every load aligned.
 constexpr int Q8_RPW = 4;                          // down rows per sub-group
 constexpr int Q8_RG = LR / (WARPS * Q8_RPW);       // 10 row groups (+1: the inject rows)
-constexpr int Q8_KC = 640, Q8_NKC = D / Q8_KC;     // 16 chunks, 4 per stream
+constexpr int Q8_KC = N / 4, Q8_NKC = D / Q8_KC;   // 16 chunks of 640, 4 per stream
 constexpr int Q8_CPS = N / Q8_KC;                  // chunks per stream
 constexpr int Q8_SPB = Q8_KC / 128;                // 5 steps of 4 Q8_0 blocks (8 lanes x 4 values each)
+static_assert(Q8_KC % 128 == 0 && Q8_RG * WARPS * Q8_RPW == LR, "fused_gr: the Q8 read's chunks and row groups");
 constexpr int PR = LR + HC;                        // partial rows: the down rows, then the inject rows
 constexpr size_t Q8_ROW_D = (size_t) D / 32 * 34;  // a down row: D int8, then D / 32 scales
 constexpr size_t Q8_ROW_U = (size_t) LR / 32 * 34; // an up row: LR int8, then LR / 32 scales
@@ -401,7 +404,9 @@ sycl::event gr_read_q8(sycl::queue& q, const GrMulti& m, float* part, unsigned l
 // its own adds in the tree's order, stages 4, 2 and 1 are shuffles inside the 8 - bitwise the same sum.  A
 // work-group's 64 rows are 2 passes of 32 groups of 8, their weights and epilogue inputs loaded before the dots.
 sycl::event gr_up_fast(sycl::queue& q, const GrMulti& m) {
-    static_assert(LR == 40 * 8 && HC * UPM_COLS == 64 && THREADS == 256, "the kernel's geometry");
+    // LR / 8 chunks of 8: lane j holds chunks j, j + 8, j + 16, j + 24 and, where LR / 8 > 32 (Flash-Next's 40), 32 + j
+    static_assert(LR % 8 == 0 && LR / 8 >= 32 && LR / 8 <= 40 && HC * UPM_COLS == 64 && THREADS == 256, "the kernel's geometry");
+    constexpr int XTRA = LR / 8 - 32;   // the lanes with a fifth chunk: 8 for Flash-Next, 0 for hc_lr 256
     return q.submit([&](sycl::handler& h) {
         sycl::local_accessor<sycl::float4, 1> lo(sycl::range<1>(kFusedGrMaxT * LR / 4), h);
         sycl::local_accessor<float, 1> g(sycl::range<1>((size_t) kFusedGrMaxT * HC * UPM_COLS), h);
@@ -423,7 +428,7 @@ sycl::event gr_up_fast(sycl::queue& q, const GrMulti& m) {
                 const uint16_t* wrow = m.a[0].w_up + (size_t) i * LR;
 #pragma unroll
                 for (int qq = 0; qq < 4; ++qq) w[p][qq] = load_u4(wrow, (size_t) j + 8 * (size_t) qq);
-                w[p][4] = load_u4(wrow, 32 + (size_t) j);
+                w[p][4] = j < XTRA ? load_u4(wrow, 32 + (size_t) j) : uint4(0, 0, 0, 0);
                 if (j < T) {
                     rv[p] = my.R[i];
                     wn[p] = my.w_norm[i];
@@ -452,7 +457,7 @@ sycl::event gr_up_fast(sycl::queue& q, const GrMulti& m) {
 #pragma unroll
                 for (int k = 0; k < kFusedGrMaxT; ++k) {
                     if (k >= T) break;
-                    const float p0 = dot(w[p][0], k, j) + dot(w[p][4], k, 32 + j);
+                    const float p0 = j < XTRA ? dot(w[p][0], k, j) + dot(w[p][4], k, 32 + j) : dot(w[p][0], k, j);
                     const float p1 = dot(w[p][1], k, j + 8);
                     const float p2 = dot(w[p][2], k, j + 16);
                     const float p3 = dot(w[p][3], k, j + 24);
