@@ -3027,9 +3027,9 @@ uint64_t PlainModel::kv_host_bytes() const {
     return per * layers;
 }
 
-// Does the whole context's K/V fit the VRAM beside this stage's own weights (the dense part and the head; the
-// expert tier is elastic, its partial residency normal)?  The auto rule's VRAM half (resolve_kv_resident): the
-// weights from the metadata, nothing allocated yet, the same reserve auto_gpu_layers takes.
+// Does the whole context's K/V fit the VRAM left when resolve_kv_resident runs?  This stage's dense weights, head,
+// MTP layer and recurrent states are on the GPU by then (mem_info's free memory counts them); only the elastic expert
+// tier and the prompt's scratch come after.  The same reserve auto_gpu_layers takes.
 bool PlainModel::kv_resident_fits_vram() const {
     size_t f = 0, t = 0;
     {
@@ -3037,23 +3037,6 @@ bool PlainModel::kv_resident_fits_vram() const {
         if (!strata::gpu::mem_info(&f, &t)) return true;   // unknown: the RAM rule alone decides
     }
     const uint64_t free_b = counted_free(f, f, opt_.vram_free_mib);
-    const ModelSpec& s = spec_;
-    const bool last = le_ == s.n_layer;
-    uint64_t weights = 0;
-    for (size_t i = 0; i < model_->size(); ++i)
-        for (const TensorInfo& ti : model_->shard(i).tensors()) {
-            if (ti.name.rfind("blk.", 0) == 0) {
-                if (ti.name.find("_exps.") != std::string::npos) continue;   // the expert tier: elastic
-                const int64_t l = std::strtoll(ti.name.c_str() + 4, nullptr, 10);
-                if ((l >= lb_ && l < le_) || (has_mtp_ && l == s.n_layer)) weights += uploaded_bytes(ti);
-            } else if (last && (ti.name == head_name() || ti.name == "output_norm.weight")) {
-                weights += uploaded_bytes(ti);
-            }
-        }
-    for (int64_t l = lb_; l < le_; ++l)
-        if (s.recurrent[(size_t) l])
-            weights += (uint64_t) (s.ssm_d_state * s.ssm_dt_rank * s.ssm_d_state +
-                                   (2 * s.ssm_n_group * s.ssm_d_state + s.ssm_d_inner) * 3) * 4;
     const uint64_t reserve = opt_.reserve_mib >= 0
                                  ? (uint64_t) opt_.reserve_mib << 20
                                  : core::vram_room(t, /*parts*/ 1, kTierRoomLeast) + (1ull << 30);
@@ -3069,7 +3052,7 @@ bool PlainModel::kv_resident_fits_vram() const {
     for (int64_t l = lb_; l < le_; ++l)
         if (blocks_[(size_t) l].attn >= 0 && !attn_swa_[(size_t) blocks_[(size_t) l].attn]) kv += one;
     if (has_mtp_ && !attn_swa_[(size_t) mtp_.attn]) kv += one;
-    return weights + reserve + kv <= free_b;
+    return reserve + kv <= free_b;
 }
 
 bool PlainModel::resolve_kv_resident(std::string& err) {
