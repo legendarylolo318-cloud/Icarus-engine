@@ -53,10 +53,10 @@ Each slot takes VRAM from the expert cache, so one request alone gets a little s
 
 ## Speed
 
-Qwen4-35B-A3B UD-Q3_K_XL on a Radeon RX 9070 XT 16 GB with 31 GB of RAM (no helper PC), MTP drafting, two slots,
-warm, 600-token answers:
+Qwen4-35B-A3B on a Radeon RX 9070 XT 16 GB with 31 GB of RAM (no helper PC), MTP drafting, two slots, warm,
+600-token answers. "Each" is one agent's own speed, "together" both agents' tokens over the time they ran.
 
-| | Each answer | Together |
-| --- | ---: | ---: |
-| One request alone | 81 to 88 tokens/s | 81 to 88 tokens/s |
-| Two agents at once | 59 to 63 tokens/s | 118 to 120 tokens/s |
+| Size | One request alone | Two agents: each | Two agents: together |
+| --- | ---: | ---: | ---: |
+| UD-Q3_K_XL | 81 to 88 tokens/s | 59 to 63 tokens/s | 118 to 120 tokens/s |
+| UD-Q4_K_XL | 78 to 79 tokens/s | 50 to 52 tokens/s | 92 to 101 tokens/s |
