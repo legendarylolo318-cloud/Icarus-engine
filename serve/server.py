@@ -81,7 +81,7 @@ from serve import places  # noqa: E402
 from serve import downgrades  # noqa: E402
 from serve import model_terms  # noqa: E402
 from serve import notices  # noqa: E402
-from serve import envvars, inkling_kind  # noqa: E402
+from serve import conversation_cache_size, envvars, inkling_kind  # noqa: E402
 from serve import autotune  # noqa: E402
 from serve import search as search_api  # noqa: E402
 from serve import skills as skills_api  # noqa: E402
@@ -4172,13 +4172,34 @@ def conversation_cache_args(cfg: dict, args: list[str]) -> list[str]:
     same in both engines (core's auto_conversation_cache_mib), which knows what the load left.  An engine argument of
     the config's own wins."""
     v = cfg.get("conversation_cache_mib")
-    if v is None or v == autotune.AUTO or "--conversation-cache-mib" in args[:-1]:
+    if "--conversation-cache-mib" in args[:-1]:
         return args
+    if v is None or v == autotune.AUTO:
+        return conversation_cache_budget_args(cfg, args)
     if isinstance(v, bool) or not isinstance(v, int) or v < 0:
         print(f'[icarus] "conversation_cache_mib" must be a number of MiB (0 turns it off) or "auto", not {v!r}: the '
               "engine sizes it", flush=True)
         return args
     return args + ["--conversation-cache-mib", str(v)]
+
+
+_CACHE_BUDGET_SAID: set = set()
+
+
+def conversation_cache_budget_args(cfg: dict, args: list[str]) -> list[str]:
+    """Upstream #7044 (6c3f3fbb4): on a PC with a lot of RAM the automatic conversation cache is sized from it instead of
+    stopping at the engines' own 8 GiB (serve/conversation_cache_size.py), through the engine's own
+    --conversation-cache-mib; only for an engine program that has the option, and only when the budget is above 8 GiB.
+    XESTRATA_NO_AUTO_CONVERSATION_CACHE=1 leaves it to the engine."""
+    exe = cfg.get("exe")
+    if not exe or inkling_kind.is_inkling(cfg) or engine_has_text(exe, b"--conversation-cache-mib") is not True:
+        return args
+
+    def say(text: str) -> None:
+        if text not in _CACHE_BUDGET_SAID:              # engine_args runs more than once a start
+            _CACHE_BUDGET_SAID.add(text)
+            print(f"[icarus] {text}", flush=True)
+    return conversation_cache_size.args_with_budget(args, say=say)
 
 
 PARALLEL_MAX = 16     # the engine's batch window holds at most 16 rows (kWindowMaxT); --batch-mtp waves more through it

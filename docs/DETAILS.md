@@ -825,7 +825,12 @@ The app has three tabs:
   the parked conversations and their memory, and how many were parked, restored and evicted (upstream #596; the same
   is under `"conversation_cache"` in `/metrics`).  `--conversation-cache-mib` can also be written as the config's
   `"conversation_cache_mib"` (MiB; 0 turns it off); without it the engine sizes it from the RAM free once the model is
-  loaded, the same rule in both engines.
+  loaded, the same rule in both engines, at most 8 GiB.  On a PC with more RAM the server lifts that cap: at each start
+  it passes the engine's `--conversation-cache-mib` itself, 40% of (the free RAM minus the model's files, 4 GiB and the
+  engine's RAM floor), at most a quarter of the PC's RAM and 128 GiB, and only when that is above 8 GiB (a PC of 32 GiB
+  or less is left to the engine).  The server's log says what it set; the config's own value (0 included),
+  `--prompt-cache 0`, `--conversation-cache-slots 0` and `XESTRATA_NO_AUTO_CONVERSATION_CACHE=1` keep the engine's
+  sizing.
 - **About**: the model and engine settings, and the addresses to connect other apps.
 
 `http://127.0.0.1:8095/?q=your question` opens it with a new chat already asking.
