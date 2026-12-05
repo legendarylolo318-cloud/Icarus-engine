@@ -3,10 +3,11 @@
 // `icarus-image --net-image-serve`: this PC as another PC's image helper (include/strata/image/net_image.hpp).
 //
 //   icarus-image --net-image-serve [--port 5557] [--bind ADDR] [--allow ADDR[,ADDR...]] [--cache DIR|off]
-//                                  [--cache-gib G] [--insecure]
+//                                  [--cache-gib G] [--vram-mib M] [--insecure]
 //   icarus-image --net-image-serve --pair     shows a code that pairs one host within 10 minutes, and ends
 //
-// It needs no model files: the paired host sends the shards of the layers it is to hold, once, and they are kept in
+// It runs HunyuanImage 3.0's layers [K, N) (hunyuanimage3_net.hpp).  It needs no model files: the paired host sends
+// the shards of the layers it is to hold, once, and they are kept in
 // the cache (~/.cache/xestrata/image; Windows: %LOCALAPPDATA%\xestrata\cache\image) for the next time.  The pairing is
 // the machine's (net_tls.hpp): a host paired with this PC's expert helper is paired with this one too.
 #include "strata/core/conversation_memory.hpp"
@@ -14,8 +15,10 @@
 #include "strata/core/gpu.hpp"
 #include "strata/core/machine_stats.hpp"
 #include "strata/core/net_experts.hpp"
+#include "strata/core/runtime.hpp"
+#include "strata/image/hunyuanimage3_net.hpp"
 #include "strata/image/net_image.hpp"
-#include "strata/image/safetensors.hpp"
+#include "strata/prefill/gemm.hpp"
 #include "strata/platform/env.hpp"
 #include <atomic>
 #include <csignal>
@@ -34,8 +37,9 @@ void on_signal(int) { g_stop = true; }
 void usage() {
     std::fprintf(stderr,
                  "usage: icarus-image --net-image-serve [--port %u] [--bind ADDR] [--allow ADDR[,ADDR...]] [--cache DIR|off]\n"
-                 "                                      [--cache-gib G] [--insecure]\n"
+                 "                                      [--cache-gib G] [--vram-mib M] [--insecure]\n"
                  "       icarus-image --net-image-serve --pair   shows a code that pairs one host within 10 minutes\n"
+                 "--vram-mib: the most of this GPU's memory the helper takes (default: what is free)\n"
                  "--insecure: no encryption and no pairing (not recommended); it then needs --allow\n",
                  (unsigned) inet::kDefaultPort);
 }
@@ -54,7 +58,7 @@ std::vector<std::string> split(const std::string& s) {
 int net_image_serve_main(int argc, char** argv) {
     std::string bind, allow, cache;
     int port = inet::kDefaultPort;
-    double cache_gib = 64;
+    double cache_gib = 64, vram_mib = 0;
     bool pair = false, insecure = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
@@ -64,13 +68,14 @@ int net_image_serve_main(int argc, char** argv) {
         else if (a == "--allow" && has) allow = argv[++i];
         else if (a == "--cache" && has) cache = argv[++i];
         else if (a == "--cache-gib" && has) cache_gib = std::atof(argv[++i]);
+        else if (a == "--vram-mib" && has) vram_mib = std::atof(argv[++i]);
         else if (a == "--pair") pair = true;
         else if (a == "--insecure") insecure = true;
         else { usage(); return 2; }
     }
     const char* plain = strata::env_get("NET_INSECURE");
     insecure = insecure || (plain != nullptr && std::strcmp(plain, "1") == 0);
-    if (port <= 0 || port > 65535 || cache_gib < 0 || (insecure && !pair && (allow.empty() || allow == "any"))) {
+    if (port <= 0 || port > 65535 || cache_gib < 0 || vram_mib < 0 || (insecure && !pair && (allow.empty() || allow == "any"))) {
         usage();
         return 2;
     }
@@ -113,21 +118,21 @@ int net_image_serve_main(int argc, char** argv) {
     };
     const std::string pci = dev.pci, name = dev.name;
     cfg.stats = [pci, name] { return strata::core::machine_stats_json(pci, name); };
-    // what a Load builds: the shards checked (each one a safetensors file of its own); the layers' engines come with
-    // the stages that compute them
-    cfg.load = [](const inet::LoadSpec& spec, const std::vector<std::filesystem::path>& files, inet::Loaded&, std::string& why) {
-        try {
-            for (const auto& f : files) strata::image::SafeTensors st(f.string());
-        } catch (const std::exception& e) {
-            why = e.what();
-            return false;
-        }
-        std::printf("icarus-image: image helper: layers %u to %u of model kind %u ready (%zu shards)\n", spec.layer_begin,
-                    spec.layer_end, spec.kind, files.size());
+    // what a Load builds: the model's layer range on this PC's GPU, from its shards; a Run walks it
+    strata::prefill::Gemm::prepare();
+    strata::image::HunyuanImage3NetStageRunner stage(strata::core::Runtime::get().create_stream(),
+                                                     (uint64_t) (vram_mib * 1048576.0));
+    cfg.load = [&](const inet::LoadSpec& spec, const std::vector<std::filesystem::path>& files, inet::Loaded& out,
+                   std::string& why) {
+        if (!stage.load(spec, files, out, why)) return false;
+        std::printf("icarus-image: image helper: layers %u to %u loaded (%zu shards, %.1f GB of VRAM)\n",
+                    spec.layer_begin, spec.layer_end - 1, files.size(), (double) out.vram_used / 1e9);
         std::fflush(stdout);
         return true;
     };
-    cfg.release = [] {};
+    cfg.run = [&](uint32_t st, const std::vector<uint8_t>& meta, const std::vector<float>& in, std::vector<float>& out,
+                  std::string& why) { return stage.run(st, meta, in, out, why); };
+    cfg.release = [&] { stage.release(); };
     cn::Listener listener("image helper");
     if (!listener.listen(bind, (uint16_t) port, err)) { std::fprintf(stderr, "icarus-image: listen: %s\n", err.c_str()); return 1; }
     listener.set_tls(tls);

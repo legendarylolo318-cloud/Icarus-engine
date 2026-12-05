@@ -74,6 +74,10 @@ public:
     /// Reads the header and maps the file.  `header_only`: the tensors' offsets are not checked against the file's
     /// size (a file fetched by HTTP range requests for its header alone).
     bool open(const std::string& path, std::string& err, bool header_only = false);
+    /// More files of the same model, after `open`: their tensors are read as the first file's are, the first file
+    /// searched first.  An image helper's layer shards (net_image.hpp's ShardedFile: each a safetensors file of its
+    /// own, holding some layers' tensors under their own names).  False with `err`.
+    bool add(const std::string& path, std::string& err);
 
     /// A metadata value of the header (`config`: the model's config JSON, `format`: "hunyuan_image_3_quantized"),
     /// or "" when the file has none.
@@ -119,9 +123,26 @@ public:
     const std::string& path() const { return path_; }
 
 private:
+    /// A tensor by name in the first file or the added ones, with the file it lies in.
+    struct Found {
+        const SafeTensor* t = nullptr;
+        const SafeTensors* st = nullptr;
+        const platform::MappedFile* file = nullptr;
+        const std::string* path = nullptr;
+    };
+    Found find(const std::string& name) const;
+    /// Its bytes, checked against its file (throws on a shape that does not match them or offsets past the end).
+    static const uint8_t* checked(const Found& f, uint64_t bytes, const std::string& name);
+
     std::string path_;
     std::unique_ptr<SafeTensors> st_;
     std::unique_ptr<platform::MappedFile> file_;
+    struct More {
+        std::string path;
+        std::unique_ptr<SafeTensors> st;
+        std::unique_ptr<platform::MappedFile> file;
+    };
+    std::vector<More> more_;
     std::string err_;
 
     static bool low_first_default_;

@@ -2183,6 +2183,7 @@ int upscale_main(int argc, char** argv) {
 }  // namespace
 
 #if defined(STRATA_NET_IMAGE)
+#include "strata/image/hunyuanimage3_net.hpp"
 int net_image_serve_main(int argc, char** argv);   // net_image_serve.cpp: this PC as another's image helper
 #endif
 
@@ -2248,6 +2249,9 @@ int main(int argc, char** argv) {
         std::string edit_dit;
         int dit_q8 = -1;   // Mage-Flow: by the budget
         bool serving = false, dit_keep = true, ratio = false;
+#if defined(STRATA_NET_IMAGE)
+        si::NetImageOptions net;   // --net-image-helper: another PC runs the DiT's last layers (hunyuanimage3_net.hpp)
+#endif
         for (int i = 1; i < argc; ++i) {
             const std::string a = argv[i];
             auto val = [&]() -> std::string {
@@ -2279,6 +2283,17 @@ int main(int argc, char** argv) {
             }
             else if (a == "--edit-dit") edit_dit = val();
             else if (a == "--dit-keep") dit_keep = val() != "0";
+#if defined(STRATA_NET_IMAGE)
+            else if (a == "--net-image-helper") net.helper = val();
+            else if (a == "--net-image-split") {
+                const std::string v = val();
+                net.split = v == "auto" ? 0 : std::atoll(v.c_str());
+                if (v != "auto" && net.split <= 0) throw std::invalid_argument("--net-image-split auto|K (K >= 1)");
+            } else if (a == "--net-image-wire") {
+                if (!strata::core::net::parse_wire(val(), net.wire))
+                    throw std::invalid_argument("--net-image-wire fp16|bf16|fp32");
+            }
+#endif
             else {   // the rest are the IMG line's words: --steps 8 reads as the word STEPS:8, one reading of both
                 std::string word;
                 if (!cli_word(a, word) || !read_word(word + val(), words))
@@ -2294,6 +2309,10 @@ int main(int argc, char** argv) {
         const bool anima = safetensors && !hunyuanimage3 && !moss && si::anima_is_dit(dit);
         const bool mage = safetensors && !hunyuanimage3 && !moss && !anima;
         const bool need_text = !hunyuanimage3;
+#if defined(STRATA_NET_IMAGE)
+        if (!net.helper.empty() && !hunyuanimage3)
+            throw std::invalid_argument("--net-image-helper: only HunyuanImage 3.0 is split across PCs so far");
+#endif
         if (dit.empty() || vae.empty() || (need_text && text.empty()) ||
             (!serving && ((out.empty() && !ratio) || (ids.empty() && r.te_rows == 0)))) {
             std::fprintf(stderr, "usage: %s --dit F --vae F --text F [--vision F] [--budget-mib M] (--ids 1,2,3 "
@@ -2327,7 +2346,20 @@ int main(int argc, char** argv) {
         std::string err;
         if (hunyuanimage3) {
             auto h = std::make_unique<si::HunyuanImage3Pipeline>();
-            if (!h->open(dit, vae, err, 0, vision, ratio_head)) throw std::runtime_error(err);
+            int64_t keep = 0;   // the layers this PC runs (0: all of them)
+#if defined(STRATA_NET_IMAGE)
+            if (!net.helper.empty()) {
+                auto remote = std::make_shared<si::HunyuanImage3NetHost>();
+                if (!remote->open(net, dit, err, [](const std::string& line) {
+                        std::fprintf(stderr, "icarus-image: %s\n", line.c_str());
+                        std::fflush(stderr);
+                    }))
+                    throw std::runtime_error(err);
+                keep = remote->split();
+                h->set_remote(remote);
+            }
+#endif
+            if (!h->open(dit, vae, err, keep, vision, ratio_head)) throw std::runtime_error(err);
             pipe = std::move(h);
         } else if (moss) {
             auto m = std::make_unique<si::MossPipeline>();

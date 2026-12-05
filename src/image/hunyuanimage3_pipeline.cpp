@@ -575,10 +575,14 @@ int HunyuanImage3Pipeline::choose_ratio(const QiRequest& r, double* seconds) {
     text_rows(r, ids, T, blocks, hidden, hid.data(), cached);
     // the sequence as text: no image block (every row before it is causal, a reference's span sees itself)
     plan(T, 0, 0);
-    if (!dit_->set_sequence(T, 0, y.data(), x.data(), err, blocks.empty() ? nullptr : key_lim.data()))
+    if (!dit_->set_sequence(T, 0, y.data(), x.data(), err, blocks.empty() ? nullptr : key_lim.data()) ||
+        (remote_ && !remote_->sequence(T, 0, y.data(), x.data(), blocks.empty() ? nullptr : key_lim.data(), err)))
         throw std::runtime_error("image engine: " + err);
     if (!dit_->forward(hid.data(), hid.data(), dit_->layers(), {}, err))
         throw std::runtime_error("image engine: the DiT: " + err);
+    // the image helper's layers: the last row is all that is read
+    if (remote_ && !remote_->step(hid.data(), T, hidden, 0, T - 1, err))
+        throw std::runtime_error("image engine: the image helper: " + err);
     dit_->drop_sequence();
     // the last row through ln_f (an RMS norm, the layers' eps) and the 37 rows of lm_head: the largest logit
     const float* h = hid.data() + (size_t) ((T - 1) * hidden);
@@ -641,7 +645,9 @@ std::vector<uint8_t> HunyuanImage3Pipeline::generate(const QiRequest& r, QiTimes
     if (base != nullptr) z0 = base_latent(*base, tw, th);
     QiPlan p = plan(T, r.height / kDownsample, r.width / kDownsample);
     p.text_cached = cached;
-    if (!dit_->set_sequence(T, (T - start), y.data(), x.data(), err, blocks.size() > 1 ? key_lim.data() : nullptr))
+    if (!dit_->set_sequence(T, (T - start), y.data(), x.data(), err, blocks.size() > 1 ? key_lim.data() : nullptr) ||
+        (remote_ && !remote_->sequence(T, T - start, y.data(), x.data(), blocks.size() > 1 ? key_lim.data() : nullptr,
+                                       err)))
         throw std::runtime_error("image engine: " + err);
     auto restore_text_rows = [&] {
         std::copy(text_rows_.begin(), text_rows_.end(), hid.begin());
@@ -710,6 +716,11 @@ std::vector<uint8_t> HunyuanImage3Pipeline::generate(const QiRequest& r, QiTimes
                 throw std::runtime_error("image engine: " + err);
             if (!dit_->forward(hid.data(), hid.data(), dit_->layers(), {}, err))
                 throw std::runtime_error("image engine: the DiT: " + err);
+            // the image helper's layers: the rows before the block's meta rows (the text and the references'
+            // spans, which see nothing after them) are the same at every step and cross once; the block's rows
+            // come back
+            if (remote_ && !remote_->step(hid.data(), T, hidden, s == 0 ? 0 : gen.boi, start, err))
+                throw std::runtime_error("image engine: the image helper: " + err);
             if (host_final ? !hunyuanimage3_final_layer_host(*dit_->file(), img, th, tw, t, vel.data(), err)
                            : !around_->final_layer(img, th, tw, t, vel.data(), err))
                 throw std::runtime_error("image engine: " + err);

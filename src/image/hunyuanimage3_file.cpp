@@ -47,15 +47,17 @@ std::string json_str(const std::string& j, const char* key) {
     return j.substr(b, i - b);
 }
 
-// A tensor's bytes, checked against the file before a pointer is handed out: the engine reads whatever the file says,
-// and a wrong offset here is a fault inside a kernel rather than an error at start.
-const uint8_t* checked(const st::SafeTensors& s, const platform::MappedFile& f, const st::SafeTensor& t, uint64_t bytes,
-                       const std::string& path, const std::string& name) {
-    if (t.end < t.begin || bytes > t.end - t.begin)
-        throw std::runtime_error(path + ": " + name + ": its shape does not match its bytes");
-    const uint64_t at = s.data_base() + t.begin;
-    if (at + bytes > f.size()) throw std::runtime_error(path + ": " + name + ": data_offsets past the file's end");
-    return f.data() + at;
+// Every tensor's offsets inside the file.
+bool inside(const st::SafeTensors& sts, const platform::MappedFile& f, const std::string& path, std::string& err) {
+    const uint64_t base = sts.data_base();
+    for (const auto& kv : sts.tensors()) {
+        const st::SafeTensor& t = kv.second;
+        if (t.end < t.begin || base > f.size() || t.end > f.size() - base) {
+            err = path + ": " + kv.first + ": data_offsets outside the file";
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace
@@ -88,17 +90,51 @@ bool HunyuanImage3File::open(const std::string& path, std::string& err, bool hea
         err = e.what();
         return false;
     }
-    if (!header_only) {
-        const uint64_t base = st_->data_base();
-        for (const auto& kv : st_->tensors()) {
-            const st::SafeTensor& t = kv.second;
-            if (t.end < t.begin || base > file_->size() || t.end > file_->size() - base) {
-                err = path + ": " + kv.first + ": data_offsets outside the file";
-                return false;
-            }
-        }
+    return header_only || inside(*st_, *file_, path, err);
+}
+
+bool HunyuanImage3File::add(const std::string& path, std::string& err) {
+    if (!st_) {
+        err = "HunyuanImage3File: add() before open()";
+        return false;
     }
+    More m;
+    m.path = path;
+    try {
+        m.st = std::make_unique<st::SafeTensors>(path);
+        m.file = std::make_unique<platform::MappedFile>(path);
+    } catch (const std::exception& e) {
+        err = e.what();
+        return false;
+    }
+    if (!inside(*m.st, *m.file, path, err)) return false;
+    more_.push_back(std::move(m));
     return true;
+}
+
+HunyuanImage3File::Found HunyuanImage3File::find(const std::string& name) const {
+    Found f;
+    if ((f.t = st_->find(name)) != nullptr) {
+        f.st = st_.get(), f.file = file_.get(), f.path = &path_;
+        return f;
+    }
+    for (const More& m : more_)
+        if ((f.t = m.st->find(name)) != nullptr) {
+            f.st = m.st.get(), f.file = m.file.get(), f.path = &m.path;
+            return f;
+        }
+    return f;
+}
+
+// A tensor's bytes, checked against the file before a pointer is handed out: the engine reads whatever the file says,
+// and a wrong offset here is a fault inside a kernel rather than an error at start.
+const uint8_t* HunyuanImage3File::checked(const Found& f, uint64_t bytes, const std::string& name) {
+    const st::SafeTensor& t = *f.t;
+    if (t.end < t.begin || bytes > t.end - t.begin)
+        throw std::runtime_error(*f.path + ": " + name + ": its shape does not match its bytes");
+    const uint64_t at = f.st->data_base() + t.begin;
+    if (at + bytes > f.file->size()) throw std::runtime_error(*f.path + ": " + name + ": data_offsets past the file's end");
+    return f.file->data() + at;
 }
 
 const std::string& HunyuanImage3File::meta(const std::string& key) const {
@@ -115,13 +151,15 @@ bool HunyuanImage3File::quantized() const {
 }
 
 bool HunyuanImage3File::matrix(const std::string& name, HunyuanImage3Matrix& m, std::string& err) const {
-    const st::SafeTensor* t = st_->find(name);
+    const Found ft = find(name);
+    const st::SafeTensor* t = ft.t;
     if (t == nullptr) {
         err = path_ + ": no tensor " + name;
         return false;
     }
     const std::string prefix = name.size() > 7 ? name.substr(0, name.size() - 7) : name;  // without ".weight"
-    const st::SafeTensor* q = st_->find(prefix + ".comfy_quant");
+    const Found fq = find(prefix + ".comfy_quant");
+    const st::SafeTensor* q = fq.t;
     if (q == nullptr) {
         err = path_ + ": " + name + ": no comfy_quant (not a quantized matrix)";
         return false;
@@ -132,7 +170,7 @@ bool HunyuanImage3File::matrix(const std::string& name, HunyuanImage3Matrix& m, 
     }
     std::string json;
     try {
-        const uint8_t* p = checked(*st_, *file_, *q, q->elements(), path_, prefix + ".comfy_quant");
+        const uint8_t* p = checked(fq, q->elements(), prefix + ".comfy_quant");
         json.assign(reinterpret_cast<const char*>(p), (size_t) q->elements());
     } catch (const std::exception& e) {
         err = e.what();
@@ -157,29 +195,29 @@ bool HunyuanImage3File::matrix(const std::string& name, HunyuanImage3Matrix& m, 
         out.quant = HunyuanImage3Quant::int8_rotated;
         out.k = stored_k;
         out.rotate = convrot ? std::max<int64_t>(convrot_group, 1) : 0;
-        const st::SafeTensor* s = st_->find(prefix + ".weight_scale");
-        if (s == nullptr) {
+        const Found fs = find(prefix + ".weight_scale");
+        if (fs.t == nullptr) {
             err = path_ + ": " + name + ": no weight_scale";
             return false;
         }
-        out.row_scale = reinterpret_cast<const float*>(checked(*st_, *file_, *s, (uint64_t) out.experts * out.n * 4,
-                                                              path_, prefix + ".weight_scale"));
+        out.row_scale = reinterpret_cast<const float*>(checked(fs, (uint64_t) out.experts * out.n * 4,
+                                                              prefix + ".weight_scale"));
     } else if (format == "asym_w4a8_int8") {
         out.quant = HunyuanImage3Quant::w4a8;
         out.k = 2 * stored_k;
         out.group = json_int(json, "group_size") > 0 ? json_int(json, "group_size") : 16;
         out.rotate = convrot ? std::max<int64_t>(convrot_group, 1) : 0;
-        const st::SafeTensor* sr = st_->find(prefix + ".weight_s_rel");
-        const st::SafeTensor* sc = st_->find(prefix + ".weight_s_channel");
-        const st::SafeTensor* cb = st_->find(prefix + ".weight_codebook");
+        const Found fsr = find(prefix + ".weight_s_rel"), fsc = find(prefix + ".weight_s_channel"),
+                    fcb = find(prefix + ".weight_codebook");
+        const st::SafeTensor *sr = fsr.t, *sc = fsc.t, *cb = fcb.t;
         if (sr == nullptr || sc == nullptr || cb == nullptr) {
             err = path_ + ": " + name + ": no weight_s_rel, weight_s_channel or weight_codebook";
             return false;
         }
         const uint64_t rows = (uint64_t) out.experts * (uint64_t) out.n;
-        out.s_rel = checked(*st_, *file_, *sr, rows * (uint64_t) (out.k / out.group), path_, prefix + ".weight_s_rel");
+        out.s_rel = checked(fsr, rows * (uint64_t) (out.k / out.group), prefix + ".weight_s_rel");
         out.s_channel = reinterpret_cast<const float*>(
-            checked(*st_, *file_, *sc, rows * 4u, path_, prefix + ".weight_s_channel"));
+            checked(fsc, rows * 4u, prefix + ".weight_s_channel"));
         // a bank holds one table an expert ([E][16]), a matrix one ([16]).  The files were measured to give every
         // expert the same sixteen levels (CALIB-2026-10-23.md), but a row is read with its own expert's table.
         if (cb->shape.empty() || cb->shape.back() != 16 || cb->elements() < (int64_t) out.experts * 16) {
@@ -189,7 +227,7 @@ bool HunyuanImage3File::matrix(const std::string& name, HunyuanImage3Matrix& m, 
         }
         out.codebook_rows = cb->elements() / 16;
         out.codebook = reinterpret_cast<const float*>(
-            checked(*st_, *file_, *cb, (uint64_t) out.codebook_rows * 16 * 4, path_, prefix + ".weight_codebook"));
+            checked(fcb, (uint64_t) out.codebook_rows * 16 * 4, prefix + ".weight_codebook"));
         if (out.k % out.group != 0 || (out.rotate != 0 && out.k % out.rotate != 0)) {
             err = path_ + ": " + name + ": K " + std::to_string(out.k) + " is not a multiple of its groups";
             return false;
@@ -200,7 +238,7 @@ bool HunyuanImage3File::matrix(const std::string& name, HunyuanImage3Matrix& m, 
     }
     const uint64_t want = (uint64_t) out.experts * (uint64_t) out.n * (uint64_t) (out.quant == HunyuanImage3Quant::w4a8 ? out.k / 2 : out.k);
     try {
-        out.weight = reinterpret_cast<const int8_t*>(checked(*st_, *file_, *t, want, path_, name));
+        out.weight = reinterpret_cast<const int8_t*>(checked(ft, want, name));
     } catch (const std::exception& e) {
         err = e.what();
         return false;
@@ -236,7 +274,8 @@ uint64_t element_bytes(const std::string& dtype) {
 }  // namespace
 
 bool HunyuanImage3File::raw(const std::string& name, const uint8_t*& out, uint64_t& bytes, std::string& err) const {
-    const st::SafeTensor* t = st_->find(name);
+    const Found ft = find(name);
+    const st::SafeTensor* t = ft.t;
     if (t == nullptr) {
         err = path_ + ": no tensor " + name;
         return false;
@@ -247,7 +286,7 @@ bool HunyuanImage3File::raw(const std::string& name, const uint8_t*& out, uint64
         return false;
     }
     try {
-        out = checked(*st_, *file_, *t, es * (uint64_t) t->elements(), path_, name);
+        out = checked(ft, es * (uint64_t) t->elements(), name);
     } catch (const std::exception& e) {
         err = e.what();
         return false;
@@ -263,13 +302,14 @@ int64_t HunyuanImage3File::layer_count() const {
 }
 
 bool HunyuanImage3File::bf16(const std::string& name, float* out) const {
-    const st::SafeTensor* t = st_->find(name);
+    const Found ft = find(name);
+    const st::SafeTensor* t = ft.t;
     if (t == nullptr) {
         throw std::runtime_error(path_ + ": no tensor " + name);
     }
     if (t->dtype != "BF16") throw std::runtime_error(path_ + ": " + name + ": dtype " + t->dtype + ", not BF16");
     const uint64_t bytes = (uint64_t) t->elements() * 2;
-    const uint8_t* p = checked(*st_, *file_, *t, bytes, path_, name);
+    const uint8_t* p = checked(ft, bytes, name);
     for (int64_t i = 0; i < t->elements(); ++i) {
         const uint32_t bits = (uint32_t) p[(size_t) (2 * i)] | ((uint32_t) p[(size_t) (2 * i + 1)] << 8);
         const uint32_t wide = bits << 16;

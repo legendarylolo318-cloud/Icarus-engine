@@ -56,7 +56,7 @@ struct LoadSpec {
     uint32_t kind = 0;                ///< the model (ModelKind)
     uint32_t layer_begin = 0, layer_end = 0;
     uint64_t vram_budget = 0, ram_budget = 0;   ///< what the helper may take (0: what it has free)
-    std::vector<Shard> shards;        ///< in order: the shared shard (index 0), then one a layer of the range
+    std::vector<Shard> shards;        ///< in order: the files the share is built from (a layer range: one a layer)
 };
 enum class ModelKind : uint32_t { test = 0, hunyuanimage3 = 1 };
 

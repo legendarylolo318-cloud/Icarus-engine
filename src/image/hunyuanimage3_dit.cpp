@@ -311,12 +311,12 @@ uint64_t HunyuanImage3Dit::bank_offset(int layer, int span) const {
 }
 
 bool HunyuanImage3Dit::add_bank(int64_t l, Bank& b, std::vector<LayerStream::Span>& spans, std::string& err) {
-    const std::string p = "model.layers." + std::to_string(l) + ".mlp.";
+    const std::string p = "model.layers." + std::to_string(first_ + l) + ".mlp.";
     if (!f_->matrix(p + "experts_gate_up_proj.weight", b.egu, err) ||
         !f_->matrix(p + "experts_down_proj.weight", b.edn, err))
         return false;
     if (b.egu.experts != dims_.experts || b.edn.experts != dims_.experts) {
-        err = "model.layers." + std::to_string(l) + ": the bank holds " + std::to_string(b.egu.experts) +
+        err = "model.layers." + std::to_string(first_ + l) + ": the bank holds " + std::to_string(b.egu.experts) +
               " experts, not " + std::to_string(dims_.experts);
         return false;
     }
@@ -351,7 +351,7 @@ bool HunyuanImage3Dit::add_bank(int64_t l, Bank& b, std::vector<LayerStream::Spa
 }
 
 bool HunyuanImage3Dit::upload_dense(int64_t l, Dense& d, std::string& err) {
-    const std::string p = "model.layers." + std::to_string(l) + ".";
+    const std::string p = "model.layers." + std::to_string(first_ + l) + ".";
     const char* names[] = {"self_attn.qkv_proj.weight", "self_attn.o_proj.weight",
                            "mlp.shared_mlp.gate_and_up_proj.weight", "mlp.shared_mlp.down_proj.weight"};
     HunyuanImage3Matrix m[4];
@@ -455,28 +455,51 @@ bool HunyuanImage3Dit::upload_dense(int64_t l, Dense& d, std::string& err) {
 }
 
 bool HunyuanImage3Dit::open(const std::string& path, void* stream, std::string& err, int64_t max_layers, bool dry) {
+    return open_range({path}, 0, max_layers, stream, err, dry);
+}
+
+bool HunyuanImage3Dit::open_range(const std::vector<std::string>& files, int64_t begin, int64_t end, void* stream,
+                                  std::string& err, bool dry) {
     s_ = stream;
     dry_ = dry;
     f_ = std::make_unique<HunyuanImage3File>();
+    if (files.empty()) {
+        err = "HunyuanImage 3.0 (GPU DiT): no file";
+        return false;
+    }
+    const std::string& path = files[0];
     if (!f_->open(path, err)) return false;
+    for (size_t i = 1; i < files.size(); ++i)
+        if (!f_->add(files[i], err)) return false;
     if (!f_->quantized()) {
         err = path + ": not a HunyuanImage 3.0 quantized file";
         return false;
     }
+    // the whole file's layers count from 0; a helper's shards hold a range, which its caller names
     const int64_t all = f_->layer_count();
-    if (all == 0) {
-        err = path + ": no model.layers.N tensors";
+    if (end <= 0) end = all;
+    else if (begin == 0 && all > 0) end = std::min(all, end);
+    auto has = [&](int64_t l) {
+        const uint8_t* p = nullptr;
+        uint64_t n = 0;
+        std::string why;
+        return f_->raw("model.layers." + std::to_string(l) + ".self_attn.qkv_proj.weight", p, n, why);
+    };
+    if (begin < 0 || end <= begin || !has(begin) || !has(end - 1)) {
+        err = path + ": no model.layers.N tensors for layers " + std::to_string(begin) + " to " + std::to_string(end);
         return false;
     }
-    n_layers_ = max_layers > 0 ? std::min(all, max_layers) : all;
+    first_ = begin;
+    n_layers_ = end - begin;
 
     // the model's shapes, as its first layer states them
     HunyuanImage3Matrix qkv, sgu, sdn, egu, edn;
-    if (!f_->matrix("model.layers.0.self_attn.qkv_proj.weight", qkv, err) ||
-        !f_->matrix("model.layers.0.mlp.shared_mlp.gate_and_up_proj.weight", sgu, err) ||
-        !f_->matrix("model.layers.0.mlp.shared_mlp.down_proj.weight", sdn, err) ||
-        !f_->matrix("model.layers.0.mlp.experts_gate_up_proj.weight", egu, err) ||
-        !f_->matrix("model.layers.0.mlp.experts_down_proj.weight", edn, err))
+    const std::string l0 = "model.layers." + std::to_string(first_) + ".";
+    if (!f_->matrix(l0 + "self_attn.qkv_proj.weight", qkv, err) ||
+        !f_->matrix(l0 + "mlp.shared_mlp.gate_and_up_proj.weight", sgu, err) ||
+        !f_->matrix(l0 + "mlp.shared_mlp.down_proj.weight", sdn, err) ||
+        !f_->matrix(l0 + "mlp.experts_gate_up_proj.weight", egu, err) ||
+        !f_->matrix(l0 + "mlp.experts_down_proj.weight", edn, err))
         return false;
     dims_.hidden = qkv.k;
     dims_.inter = sgu.n / 2;
@@ -529,7 +552,7 @@ bool HunyuanImage3Dit::open(const std::string& path, void* stream, std::string& 
 // The four dense products' shapes, which is all a budget is planned with: the same tensors `upload_dense` turns
 // into FP16 on the card, read out of the header here.
 bool HunyuanImage3Dit::dense_shapes(int64_t l, Dense& d, std::string& err) {
-    const std::string p = "model.layers." + std::to_string(l) + ".";
+    const std::string p = "model.layers." + std::to_string(first_ + l) + ".";
     const char* names[] = {"self_attn.qkv_proj.weight", "self_attn.o_proj.weight",
                            "mlp.shared_mlp.gate_and_up_proj.weight", "mlp.shared_mlp.down_proj.weight"};
     int64_t Dense::*field[4][2] = {

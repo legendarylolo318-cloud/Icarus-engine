@@ -106,6 +106,13 @@ public:
     /// fewer than the file holds (a smaller run for a check).  `dry`: the sizes only, nothing on the GPU - such a
     /// part cannot run.  False with `err`.
     bool open(const std::string& path, void* stream, std::string& err, int64_t max_layers = 0, bool dry = false);
+    /// Layers [begin, end) of the model (end 0: to the last) out of `files`: the model's file, or an image helper's
+    /// shards of those layers (the first file's header is read as the model's, the rest are added to it).  The
+    /// part's layers count from 0 (`forward`, `layer`, `bank_bytes`); the model's own numbers are `first_layer() + l`.
+    bool open_range(const std::vector<std::string>& files, int64_t begin, int64_t end, void* stream, std::string& err,
+                    bool dry = false);
+    /// The model's number of the part's layer 0.
+    int64_t first_layer() const { return first_; }
 
     const HunyuanImage3Dims& dims() const { return dims_; }
     int64_t layers() const { return n_layers_; }
@@ -200,7 +207,7 @@ private:
     void* s_ = nullptr;
     prefill::Gemm gemm_;
     HunyuanImage3Dims dims_;
-    int64_t n_layers_ = 0;
+    int64_t first_ = 0, n_layers_ = 0;
     bool dry_ = false;
     uint64_t dense_bytes_ = 0;
     std::vector<Dense> dense_;

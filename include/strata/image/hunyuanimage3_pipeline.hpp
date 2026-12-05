@@ -57,6 +57,21 @@
 
 namespace strata::image {
 
+/// The decoder's layers past this PC's own, on another PC (an image helper, hunyuanimage3_net.hpp): the walk hands
+/// its hidden rows over at its last layer and takes the model's last layer's rows back.
+class HunyuanImage3Remote {
+public:
+    virtual ~HunyuanImage3Remote() = default;
+    /// The sequence the next steps run on: `T` tokens, the last `n_img` of them the image block, its rope positions
+    /// and key limits (host [T]; `key_lim` null: none) as HunyuanImage3Dit::set_sequence takes them.
+    virtual bool sequence(int64_t T, int64_t n_img, const int32_t* pos_y, const int32_t* pos_x, const int32_t* key_lim,
+                          std::string& err) = 0;
+    /// One walk through the remote layers, in place: `hid` ([T][hidden], host) holds this PC's last layer's rows;
+    /// rows [`row0`, T) go (the first walk of a sequence sends them all: the rows before `row0` are the same at every
+    /// step, and the helper keeps them), and rows [`out_row0`, T) come back as the model's last layer gives them.
+    virtual bool step(float* hid, int64_t T, int64_t hidden, int64_t row0, int64_t out_row0, std::string& err) = 0;
+};
+
 /// HunyuanImage 3.0 Instruct-Distil on the GPU, from its quantized safetensors and the VAE's fp16 ones: no GGUF,
 /// no conversion, no text encoder.
 class HunyuanImage3Pipeline : public ImagePipeline {
@@ -72,6 +87,9 @@ public:
     /// refused.
     bool open(const std::string& dit, const std::string& vae, std::string& err, int64_t max_layers = 0,
               const std::string& vision = std::string(), const std::string& ratio_head = std::string());
+    /// The layers from `max_layers` on run on an image helper (null: none, the default).  Set it before the first
+    /// request, with `open`'s `max_layers` the layers this PC keeps.
+    void set_remote(std::shared_ptr<HunyuanImage3Remote> remote) { remote_ = std::move(remote); }
     /// Whether the pipeline takes reference images (a vision file was given).
     bool edits() const { return !vision_path_.empty(); }
 
@@ -161,6 +179,7 @@ private:
     std::vector<double> ratio_logits_;
     std::unique_ptr<HunyuanImage3Vision> vision_, vision_size_;
     int64_t max_layers_ = 0;
+    std::shared_ptr<HunyuanImage3Remote> remote_;
     std::unique_ptr<HunyuanImage3Dit> dit_;
     std::unique_ptr<HunyuanImage3Vae> vae_;
     std::unique_ptr<HunyuanImage3EntryExit> around_;
