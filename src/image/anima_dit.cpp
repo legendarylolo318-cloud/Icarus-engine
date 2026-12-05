@@ -302,9 +302,14 @@ bool AnimaDit::open(const std::string& path, void* stream, std::string& err, boo
                 const uint64_t bytes = w->row_bytes * (uint64_t) w->n + (w->type == kTypeW8 ? (uint64_t) w->n * 4 : 0);
                 if (q8_) {
                     if (!dry_ && !reused) {
-                        std::vector<uint16_t> tmp;
-                        quantize_matrix(f.bf16(p + name + ".weight", tmp), w->n, w->k, host.data() + at,
-                                        w->type == kTypeW8);
+                        float scale = 1.f;
+                        if (const uint8_t* fp8 = f.fp8(p + name + ".weight", scale); fp8 != nullptr) {
+                            quantize_matrix_fp8(fp8, w->n, w->k, scale, host.data() + at, w->type == kTypeW8);
+                        } else {
+                            std::vector<uint16_t> tmp;
+                            quantize_matrix(f.bf16(p + name + ".weight", tmp), w->n, w->k, host.data() + at,
+                                            w->type == kTypeW8);
+                        }
                         f.drop_cache(p + name + ".weight");
                     }
                     spans.push_back({host.data() + at, bytes, 0});

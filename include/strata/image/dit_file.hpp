@@ -70,6 +70,8 @@ public:
     const uint8_t* raw(const SafeTensor& t) const { return map_.data() + st_.data_base() + t.begin; }
     /// A tensor's values as bf16: the mapping itself for a BF16 one, else converted into tmp
     const uint16_t* bf16(const std::string& name, std::vector<uint16_t>& tmp);
+    /// If the tensor is F8 E4M3, returns its mapped bytes and sets `scale` (its scale_weight, else 1); else nullptr
+    const uint8_t* fp8(const std::string& name, float& scale);
     std::vector<float> f32(const std::string& name);
     /// A matrix's rows as FP16 bits (BF16, F16 or F32 in the file), its first `cols` columns (0: every one), `name`
     /// without its ".weight"; N and K the file's shape
@@ -99,6 +101,8 @@ public:
     std::vector<float> f32(const std::string& name);
     /// A matrix's values as bf16 (the mapping itself for a BF16 one, else converted into tmp)
     const uint16_t* bf16(const std::string& name, std::vector<uint16_t>& tmp);
+    /// If the tensor is F8 E4M3, returns its mapped bytes and sets `scale` (its scale_weight, else 1); else nullptr
+    const uint8_t* fp8(const std::string& name, float& scale);
     void drop_cache(const std::string& name) const;
     /// A tensor's bytes in the mapped file (an embedding's rows gathered as a prompt needs them, a blob it carries)
     const uint8_t* bytes(const std::string& name) const { return raw(get(name)); }

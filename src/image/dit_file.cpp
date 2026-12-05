@@ -153,17 +153,24 @@ const uint16_t* AnimaFile::bf16(const std::string& name, std::vector<uint16_t>& 
     return tmp.data();
 }
 
-std::vector<float> AnimaFile::f32(const std::string& name) {
+const uint8_t* AnimaFile::fp8(const std::string& name, float& scale) {
     const SafeTensor& t = get(name);
-    if (t.dtype != "F8_E4M3") return st_.f32(pre_ + name);
-    // scaled fp8: the weight times its scale_weight (one value), where the file has one
-    float scale = 1.f;
+    if (t.dtype != "F8_E4M3") return nullptr;
+    scale = 1.f;
     const std::string base = name.size() > 7 && name.compare(name.size() - 7, 7, ".weight") == 0
                                  ? name.substr(0, name.size() - 7) : name;
     if (find(base + ".scale_weight") != nullptr) scale = st_.f32(pre_ + base + ".scale_weight").at(0);
-    const uint8_t* p = raw(t);
-    std::vector<float> out((size_t) t.elements());
-    for (size_t i = 0; i < out.size(); ++i) out[i] = anima_dit_detail::e4m3(p[i]) * scale;
+    return raw(t);
+}
+
+std::vector<float> AnimaFile::f32(const std::string& name) {
+    float scale = 1.f;
+    const uint8_t* p = fp8(name, scale);
+    if (p == nullptr) return st_.f32(pre_ + name);
+    float lut[256];
+    for (int b = 0; b < 256; ++b) lut[b] = anima_dit_detail::e4m3((uint8_t) b) * scale;
+    std::vector<float> out((size_t) get(name).elements());
+    for (size_t i = 0; i < out.size(); ++i) out[i] = lut[p[i]];
     return out;
 }
 
@@ -227,11 +234,11 @@ const SafeTensor& WanFile::get(const std::string& name) const {
     return *t;
 }
 
-std::vector<float> WanFile::f32(const std::string& name) {
+const uint8_t* WanFile::fp8(const std::string& name, float& scale) {
     const SafeTensor& t = get(name);
-    if (t.dtype != "F8_E4M3") return st_.f32(pre_ + name);
+    if (t.dtype != "F8_E4M3") return nullptr;
     // ComfyUI's scaled FP8: the weight times its weight_scale (or the older scale_weight), one value a matrix
-    float scale = 1.f;
+    scale = 1.f;
     const std::string base = name.size() > 7 && name.compare(name.size() - 7, 7, ".weight") == 0
                                  ? name.substr(0, name.size() - 7) : name;
     for (const char* s : {".weight_scale", ".scale_weight"})
@@ -239,9 +246,17 @@ std::vector<float> WanFile::f32(const std::string& name) {
             scale = st_.f32(pre_ + base + s).at(0);
             break;
         }
-    const uint8_t* p = raw(t);
-    std::vector<float> out((size_t) t.elements());
-    for (size_t i = 0; i < out.size(); ++i) out[i] = anima_dit_detail::e4m3(p[i]) * scale;
+    return raw(t);
+}
+
+std::vector<float> WanFile::f32(const std::string& name) {
+    float scale = 1.f;
+    const uint8_t* p = fp8(name, scale);
+    if (p == nullptr) return st_.f32(pre_ + name);
+    float lut[256];
+    for (int b = 0; b < 256; ++b) lut[b] = anima_dit_detail::e4m3((uint8_t) b) * scale;
+    std::vector<float> out((size_t) get(name).elements());
+    for (size_t i = 0; i < out.size(); ++i) out[i] = lut[p[i]];
     return out;
 }
 

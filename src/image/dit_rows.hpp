@@ -98,12 +98,12 @@ inline void quantize_row(const uint16_t* src, int64_t K, uint8_t* dst) {
 }
 
 // row of K bf16 values -> int8 values and their scale as kernels::rows_i8 makes them: each group of kQiRotate times the
-// normalized Hadamard matrix (Sylvester's, the same butterflies), then one scale for the row
-inline void quantize_row_w8(const uint16_t* src, int64_t K, int8_t* dst, float* scale) {
-    std::vector<float> v((size_t) K);
+// normalized Hadamard matrix (Sylvester's, the same butterflies), then one scale for the row.  `v` is K floats of
+// scratch supplied by the caller so a matrix's rows do not allocate per row.
+inline void quantize_row_w8_with(const uint16_t* src, int64_t K, int8_t* dst, float* scale, float* v) {
     float amax = 0.f;
     for (int64_t g = 0; g < K; g += kQiRotate) {
-        float* x = v.data() + g;
+        float* x = v + g;
         for (int64_t j = 0; j < kQiRotate; ++j) x[j] = bf16_value(src[g + j]);
         for (int64_t m = 1; m < kQiRotate; m <<= 1)
             for (int64_t i = 0; i < kQiRotate; i += 2 * m)
@@ -118,8 +118,13 @@ inline void quantize_row_w8(const uint16_t* src, int64_t K, int8_t* dst, float* 
         }
     }
     const float d = kernels::q8act::Mul::scale(amax), id = kernels::q8act::Mul::inv(d);
-    for (int64_t j = 0; j < K; ++j) dst[j] = kernels::q8act::Mul::value(v[(size_t) j], d, id, amax);
+    for (int64_t j = 0; j < K; ++j) dst[j] = kernels::q8act::Mul::value(v[j], d, id, amax);
     *scale = d;
+}
+
+inline void quantize_row_w8(const uint16_t* src, int64_t K, int8_t* dst, float* scale) {
+    std::vector<float> v((size_t) K);
+    quantize_row_w8_with(src, K, dst, scale, v.data());
 }
 
 // the rows of a [n][k] bf16 matrix quantized on the host's threads: Q8_0, or with w8 as quantize_row_w8 (the n rows'
@@ -127,14 +132,80 @@ inline void quantize_row_w8(const uint16_t* src, int64_t K, int8_t* dst, float* 
 inline void quantize_matrix(const uint16_t* src, int64_t n, int64_t k, uint8_t* dst, bool w8) {
     const uint64_t row = w8 ? (uint64_t) k : (uint64_t) (k / 32 * 34);
     auto* scales = reinterpret_cast<float*>(dst + (uint64_t) n * row);
-    const int nt = (int) std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    const int64_t nt = std::max<int64_t>(1, std::min<int64_t>(n, (int64_t) std::thread::hardware_concurrency()));
     std::vector<std::thread> th;
     th.reserve((size_t) nt);
-    for (int t = 0; t < nt; ++t)
+    for (int64_t t = 0; t < nt; ++t)
         th.emplace_back([=] {
+            std::vector<float> scratch(w8 ? (size_t) k : 0);
             for (int64_t r = t; r < n; r += nt) {
-                if (w8) quantize_row_w8(src + r * k, k, reinterpret_cast<int8_t*>(dst + r * row), scales + r);
+                if (w8)
+                    quantize_row_w8_with(src + r * k, k, reinterpret_cast<int8_t*>(dst + r * row), scales + r,
+                                         scratch.data());
                 else quantize_row(src + r * k, k, dst + r * row);
+            }
+        });
+    for (auto& x : th) x.join();
+}
+
+// the rows of a [n][k] scaled F8 E4M3 matrix quantized directly on the host's threads via a 256-entry lookup table
+// (e4m3(b) * scale), avoiding single-threaded f32/bf16 staging buffers
+inline void quantize_matrix_fp8(const uint8_t* src, int64_t n, int64_t k, float scale, uint8_t* dst, bool w8) {
+    float lut[256];
+    for (int b = 0; b < 256; ++b) {
+        const int s = b >> 7, e = (b >> 3) & 15, m = b & 7;
+        float v = e == 0 ? (float) m / 8.f * std::ldexp(1.f, -6) : (1.f + (float) m / 8.f) * std::ldexp(1.f, e - 7);
+        if (e == 15 && m == 7) v = NAN;
+        lut[b] = (s ? -v : v) * scale;
+    }
+    const uint64_t row = w8 ? (uint64_t) k : (uint64_t) (k / 32 * 34);
+    auto* scales = reinterpret_cast<float*>(dst + (uint64_t) n * row);
+    const int64_t nt = std::max<int64_t>(1, std::min<int64_t>(n, (int64_t) std::thread::hardware_concurrency()));
+    std::vector<std::thread> th;
+    th.reserve((size_t) nt);
+    for (int64_t t = 0; t < nt; ++t)
+        th.emplace_back([=] {
+            std::vector<float> scratch(w8 ? (size_t) k : 0);
+            for (int64_t r = t; r < n; r += nt) {
+                const uint8_t* srow = src + r * k;
+                if (w8) {
+                    float* v = scratch.data();
+                    float amax = 0.f;
+                    for (int64_t g = 0; g < k; g += kQiRotate) {
+                        float* x = v + g;
+                        for (int64_t j = 0; j < kQiRotate; ++j) x[j] = lut[srow[g + j]];
+                        for (int64_t m = 1; m < kQiRotate; m <<= 1)
+                            for (int64_t i = 0; i < kQiRotate; i += 2 * m)
+                                for (int64_t j = i; j < i + m; ++j) {
+                                    const float a = x[j], b = x[j + m];
+                                    x[j] = a + b;
+                                    x[j + m] = a - b;
+                                }
+                        for (int64_t j = 0; j < kQiRotate; ++j) {
+                            x[j] *= 1.f / 16.f;
+                            amax = std::max(amax, std::fabs(x[j]));
+                        }
+                    }
+                    const float d = kernels::q8act::Mul::scale(amax), id = kernels::q8act::Mul::inv(d);
+                    auto* qdst = reinterpret_cast<int8_t*>(dst + r * row);
+                    for (int64_t j = 0; j < k; ++j) qdst[j] = kernels::q8act::Mul::value(v[j], d, id, amax);
+                    scales[r] = d;
+                } else {
+                    uint8_t* drow = dst + r * row;
+                    const int64_t nb = k / 32;
+                    for (int64_t b = 0; b < nb; ++b) {
+                        float v[32], amax = 0.f;
+                        for (int j = 0; j < 32; ++j) {
+                            v[j] = lut[srow[b * 32 + j]];
+                            amax = std::max(amax, std::fabs(v[j]));
+                        }
+                        const float d = kernels::q8act::Mul::scale(amax), id = kernels::q8act::Mul::inv(d);
+                        const uint16_t dh = f16_from_f32(d);
+                        auto* qs = reinterpret_cast<int8_t*>(drow + b * 34 + 2);
+                        for (int j = 0; j < 32; ++j) qs[j] = kernels::q8act::Mul::value(v[j], d, id, amax);
+                        std::memcpy(drow + b * 34, &dh, 2);
+                    }
+                }
             }
         });
     for (auto& x : th) x.join();
