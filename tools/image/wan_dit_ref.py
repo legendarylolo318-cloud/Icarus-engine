@@ -51,14 +51,14 @@ def e4m3_table() -> np.ndarray:
 class File:
     """A safetensors file's tensors as FP32 (an FP8 matrix times its weight_scale), its prefix found by `marker`."""
 
-    def __init__(self, path: str, marker: str = "patch_embedding.weight"):
+    def __init__(self, path: str, marker: str = "patch_embedding.weight",
+                 prefixes: tuple = ("model.diffusion_model.", "diffusion_model.", "")):
         self.f = open(path, "rb")
         n = int.from_bytes(self.f.read(8), "little")
         self.h = json.loads(self.f.read(n))
         self.base = 8 + n
         self.m = mmap.mmap(self.f.fileno(), 0, access=mmap.ACCESS_READ)
-        self.pre = next(p for p in ("model.diffusion_model.", "diffusion_model.", "")
-                        if p + marker in self.h)
+        self.pre = next(p for p in prefixes if p + marker in self.h)
         self.lut = e4m3_table()
 
     def has(self, name: str) -> bool:

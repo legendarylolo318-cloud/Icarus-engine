@@ -994,7 +994,7 @@ if(STRATA_ENABLE_XE)
                            src/image/mf_pipeline.cpp src/image/text_encoder.cpp src/image/moss_dit.cpp
                            src/image/moss_pipeline.cpp
                            src/image/anima_dit.cpp src/image/anima_pipeline.cpp src/image/flow_sampler.cpp
-                           src/image/wan_dit.cpp src/image/umt5_encoder.cpp
+                           src/image/wan_dit.cpp src/image/umt5_encoder.cpp src/image/wan_video_vae.cpp
                            src/image/guidance.cpp
                            src/image/qi_stream.cpp src/image/qi_image_io.cpp
                            src/image/hunyuanimage3_file.cpp
@@ -1535,6 +1535,16 @@ if(STRATA_ENABLE_XE)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/image/umt5_ref.py
              --probe $<TARGET_FILE:strata-image-umt5-probe> --dir ${CMAKE_CURRENT_BINARY_DIR}/umt5 --blocks 2)
     set_tests_properties(umt5_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS slow)
+  endif()
+  # Wan 2.1's VAE for video (decode and encode) against tools/image/wan_video_vae_ref.py's NumPy port of Wan's vae2_1.py
+  # (77 without a model: XESTRATA_PARITY_WAN_VIDEO_VAE)
+  add_executable(strata-image-wan-video-vae-probe src/image/wan_video_vae_probe.cpp)
+  target_link_libraries(strata-image-wan-video-vae-probe PRIVATE strata_image)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME wan_video_vae_parity
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/image/wan_video_vae_ref.py
+             --probe $<TARGET_FILE:strata-image-wan-video-vae-probe> --dir ${CMAKE_CURRENT_BINARY_DIR}/wan-video-vae)
+    set_tests_properties(wan_video_vae_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS slow)
   endif()
   add_executable(moss_dit_parity src/image/moss_dit_parity.cpp)
   target_link_libraries(moss_dit_parity PRIVATE strata_image)

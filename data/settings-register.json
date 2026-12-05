@@ -1423,6 +1423,11 @@
     "tools/image/wan_dit_ref.py:209"
    ]
   },
+  "PARITY_WAN_VIDEO_VAE": {
+   "reads": [
+    "tools/image/wan_video_vae_ref.py:240"
+   ]
+  },
   "PARK_ASYNC": {
    "reads": [
     "src/core/conversation_snapshot.cpp:236",
