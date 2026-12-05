@@ -13,6 +13,27 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
 <link rel="stylesheet" href="web/app.css">
+<link rel="stylesheet" href="web/wizard.css">
+<style>
+  /* Part F (shell, UI_CONTRACT §2): the wordmark's gold→amber gradient, clipped to the text, with a thin
+     offset outline; the tagline sits beside it and yields on a narrow header. */
+  .st-header__brand {
+    background: linear-gradient(90deg, #FFD23A, #D08A2A);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    text-shadow: 0 0 1px var(--st-accent-outline, #C87F2A);
+  }
+  .st-header__tagline {
+    margin-left: 8px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--st-ink-muted);
+    white-space: nowrap;
+  }
+  @media (max-width: 900px) { .st-header__tagline { display: none; } }
+</style>
 <script>
   // the theme before the first paint: the saved choice, else the system's
   try {
@@ -28,6 +49,9 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 <body>
 <header class="st-header">
   <span class="st-header__brand">Icarus</span>
+  <span class="st-header__tagline" data-i18n="brand.tagline">Big models on two PCs</span>
+  <!-- the update dot left the About tab with it (UI_CONTRACT §3); app.js still toggles #update-dot, here now -->
+  <span class="tab-dot" id="update-dot" hidden></span>
   <!-- the model on the GPU, when the host swaps models (config model_switcher); hidden otherwise -->
   <label class="model-switch" id="model-switch" hidden title="Which model is loaded. Only one fits on the GPU at a time: switching unloads this one and loads the other (about 2 minutes)."
          data-i18n-title="switch.title">
@@ -37,6 +61,8 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
   <nav class="st-tabs" role="tablist" aria-label="Views" data-i18n-label="tab.views">
     <button class="st-tab" role="tab" id="tab-btn-chat" aria-controls="view-chat" aria-selected="true" data-tab="chat" aria-label="Chat" title="Chat" data-i18n-label="tab.chat" data-i18n-title="tab.chat">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-chat"/></svg><span data-i18n="tab.chat">Chat</span></button>
+    <button class="st-tab" role="tab" id="tab-btn-models" aria-controls="view-models" aria-selected="false" data-tab="models" aria-label="Models" title="Models" data-i18n-label="tab.models" data-i18n-title="tab.models">
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-layers"/></svg><span data-i18n="tab.models">Models</span></button>
     <button class="st-tab" role="tab" id="tab-btn-images" aria-controls="view-images" aria-selected="false" data-tab="images" aria-label="Images" title="Images" data-i18n-label="tab.images" data-i18n-title="tab.images" hidden>
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-image"/></svg><span data-i18n="tab.images">Images</span></button>
     <button class="st-tab" role="tab" id="tab-btn-tools" aria-controls="view-tools" aria-selected="false" data-tab="tools" aria-label="Tools" title="Tools" data-i18n-label="tab.tools" data-i18n-title="tab.tools" hidden>
@@ -47,8 +73,6 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
       <svg class="st-icon st-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h10M8 3v2M5.5 5c.8 3.5 3.5 6.5 7 8M10.5 5c-.8 3.5-3.5 6.5-7 8M12.5 21l4.25-9 4.25 9M14 18h5.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="tab.translate">Translate</span></button>
     <button class="st-tab" role="tab" id="tab-btn-monitor" aria-controls="view-monitor" aria-selected="false" data-tab="monitor" aria-label="Monitor" title="Monitor" data-i18n-label="tab.monitor" data-i18n-title="tab.monitor">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-activity"/></svg><span data-i18n="tab.monitor">Monitor</span></button>
-    <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about" aria-label="About" title="About" data-i18n-label="tab.about" data-i18n-title="tab.about">
-      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-info"/></svg><span data-i18n="tab.about">About</span><span class="tab-dot" id="update-dot" hidden></span></button>
   </nav>
   <span class="st-header__spacer"></span>
   <!-- what runs: a mark and a number for each (the text model's turn, the requests waiting, an image job); a tap lists
@@ -138,6 +162,10 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
       </div>
     </div>
   </section>
+
+  <!-- ============================ Models ============================ -->
+  <!-- Part B (models-view.js) renders into this section; the shell only provides the container (UI_CONTRACT §3) -->
+  <section class="view" id="view-models" role="tabpanel" aria-labelledby="tab-btn-models" hidden></section>
 
   <!-- ============================ Images ============================ -->
   <section class="view view--images" id="view-images" role="tabpanel" aria-labelledby="tab-btn-images" hidden>
@@ -739,6 +767,12 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
         </div>
       </div>
 
+      <!-- Part C (monitor-extras.js) renders into these three and unhides them when it has something to show
+           (UI_CONTRACT §3); the shell leaves them present and hidden -->
+      <div id="mon-role" hidden></div>
+      <div id="mon-lb" hidden></div>
+      <div id="mon-slots" hidden></div>
+
       <!-- a model on several cards, or the images on a card of their own: the GPU cards below show the one chosen here -->
       <div class="st-tabs gpu-tabs" id="gpu-tabs" role="tablist" aria-label="GPUs" data-i18n-label="gpu.tabs" hidden></div>
 
@@ -1015,6 +1049,9 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 </aside>
 <div class="scrim" id="scrim" hidden></div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
+<!-- Part D / E overlay roots (UI_CONTRACT §3): wizard.js renders into #wizard-root, modals.js into #modal-root -->
+<div id="wizard-root" hidden></div>
+<div id="modal-root" hidden></div>
 <script src="web/i18n.js"></script>
 <script src="web/preview.js"></script>
 <script src="web/math.js"></script>
@@ -1025,5 +1062,10 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 <script src="web/segments.js"></script>
 <script src="web/chats-ui.js"></script>
 <script src="web/app.js"></script>
+<!-- Part F (shell): the remake's view modules, in the contract's order (UI_CONTRACT §3) -->
+<script src="web/models-view.js"></script>
+<script src="web/monitor-extras.js"></script>
+<script src="web/wizard.js"></script>
+<script src="web/modals.js"></script>
 </body>
 </html>

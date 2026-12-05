@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Niko1221 and the Strata contributors */
 /* SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors */
 /* SPDX-License-Identifier: LGPL-3.0-or-later AND MIT */
-/* Strata UI — tokens. Derived from the Gainsty design system.
+/* Strata UI — tokens. Derived from the Gainsty design system; color values from the banner.jpg gold/amber palette.
    Light is default; dark via <html data-theme="dark">.
    Values marked (derived) are not in the Gainsty source and were added for the app. */
 
@@ -33,26 +33,29 @@
   --st-ease:cubic-bezier(.2,.7,.2,1); --st-dur:160ms;
 
   /* color — light */
-  --st-bg:#f9fafb;
-  --st-surface:#ffffff;
-  --st-surface-2:#f7f7f7;
-  --st-line:#dee5ee;
-  --st-line-soft:#eeeeee;
-  --st-ink:#221e1f;
-  --st-ink-soft:#303030;
-  --st-ink-muted:#6f6f6f;        /* Gainsty #7a7a7a darkened slightly for 4.5:1 on white */
-  --st-icon:#2F384C;             /* Anron default */
+  --st-bg:#faf7f0;
+  --st-surface:#fffdf8;
+  --st-surface-2:#f4efe3;
+  --st-line:#e3dccb;
+  --st-line-soft:#ece6d8;
+  --st-ink:#26221a;
+  --st-ink-soft:#3b352a;
+  --st-ink-muted:#6b6353;        /* warm gray; 4.5:1+ on --st-surface */
+  --st-icon:#4a4232;             /* warm dark (banner palette) */
 
-  --st-accent:#10b981;
-  --st-accent-hover:#0c8a60;
-  --st-accent-ink:#ffffff;
-  --st-accent-tint:#ecfdf5;
-  --st-accent-text:#0c8a60;      /* accent used as text on light */
-  --st-focus:#405de6;
+  --st-accent:#B8860B;
+  --st-accent-hover:#96700b;
+  --st-accent-ink:#1a1206;
+  --st-accent-tint:#f6ecd3;
+  --st-accent-text:#8a6508;      /* accent as text on light; 4.5:1+ on --st-surface */
+  --st-focus:#B8860B;
 
-  --st-info:#0f97ff;     --st-info-tint:#e8f4ff;    --st-info-text:#0668c2;
-  --st-warn:#e39b0b;     --st-warn-tint:#fff6e0;    --st-warn-text:#8a5a00;   /* (derived) */
-  --st-danger:#e0283f;   --st-danger-tint:#fdecee;  --st-danger-text:#b01a2e; /* (derived) */
+  --st-info:#a07d1e;     --st-info-tint:#f7f0da;    --st-info-text:#7a6018;   /* ochre (banner) */
+  --st-warn:#d4a017;     --st-warn-tint:#fbf3d5;    --st-warn-text:#8a5a00;   /* (derived) */
+  --st-danger:#a8483a;   --st-danger-tint:#f6e7e3;  --st-danger-text:#8f3a2c; /* crimson (banner) */
+
+  /* status — banner palette (same values in both themes) */
+  --st-ready:#3FB950; --st-loading:#F5C81A; --st-ochre:#D2B058; --st-accent-outline:#C87F2A;
 
   --st-code-bg:#1b1f23;  --st-code-ink:#e6e9ec;  /* code blocks stay dark in both themes (derived) */
 
@@ -64,26 +67,29 @@
 
 /* color — dark (all derived) */
 [data-theme="dark"]{
-  --st-bg:#0e1113;
-  --st-surface:#161a1d;
-  --st-surface-2:#1d2226;
-  --st-line:#2a3036;
-  --st-line-soft:#22272c;
-  --st-ink:#eef1f3;
-  --st-ink-soft:#c7cdd3;
-  --st-ink-muted:#8e979f;
-  --st-icon:#c7cdd3;
+  --st-bg:#0D0A07;
+  --st-surface:#161209;
+  --st-surface-2:#1C1710;
+  --st-line:#2A2114;
+  --st-line-soft:#221B10;
+  --st-ink:#F2EFE9;
+  --st-ink-soft:#D8D2C4;
+  --st-ink-muted:#8C8778;        /* 4.5:1+ on --st-surface and --st-surface-2 */
+  --st-icon:#C8BFA8;
 
-  --st-accent:#34d399;
-  --st-accent-hover:#4ade80;
-  --st-accent-ink:#052e20;
-  --st-accent-tint:rgba(52,211,153,.12);
-  --st-accent-text:#4ade80;
-  --st-focus:#7b93ff;
+  --st-accent:#FFD23A;
+  --st-accent-hover:#D08A2A;
+  --st-accent-ink:#1A1206;
+  --st-accent-tint:rgba(255,210,58,.12);
+  --st-accent-text:#FFD23A;
+  --st-focus:#D08A2A;
 
-  --st-info:#3aa9ff;     --st-info-tint:rgba(58,169,255,.12);  --st-info-text:#7cc4ff;
-  --st-warn:#f5b53d;     --st-warn-tint:rgba(245,181,61,.12);  --st-warn-text:#f8c96a;
-  --st-danger:#ff5a6e;   --st-danger-tint:rgba(255,90,110,.12);--st-danger-text:#ff8a98;
+  --st-info:#D2B058;     --st-info-tint:rgba(210,176,88,.12);  --st-info-text:#D2B058;
+  --st-warn:#F5C81A;     --st-warn-tint:rgba(245,200,26,.12);  --st-warn-text:#F5C81A;
+  --st-danger:#A8483A;   --st-danger-tint:rgba(168,72,58,.12); --st-danger-text:#C86A56;
+
+  /* status — banner palette (same values in both themes) */
+  --st-ready:#3FB950; --st-loading:#F5C81A; --st-ochre:#D2B058; --st-accent-outline:#C87F2A;
 
   --st-code-bg:#0a0c0e;  --st-code-ink:#e6e9ec;
 

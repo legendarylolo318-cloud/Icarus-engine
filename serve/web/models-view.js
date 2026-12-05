@@ -1,0 +1,454 @@
+// SPDX-FileCopyrightText: 2026 Niko1221 and the Strata contributors
+// SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
+// SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
+// serve/web/models-view.js - the Models tab: every model on the server's registry (GET /models/registry) as one row —
+// name, quant, context, whether it fits this machine and why, the tok/s it is predicted to reach alone and with
+// helpers, and a status square — with Load / Unload / Switch / Flags per model, and install from a GGUF file or a
+// Hugging Face repo with progress. The registry endpoints are new: everything is parsed with defaults, every fetch
+// is guarded, and a server that does not answer (yet) shows a calm "unavailable" card instead of breaking the page.
+//
+// Registered as IcarusViews.models ({init, refresh}) for the shell; index.html loads this file after app.js, so $,
+// tr, esc, toast, headers, icon, fmt and ctxfmt are the app's own. It renders into #view-models, which the shell
+// provides (with no such container it stays idle). The few styles it needs are injected here, scoped to
+// #view-models, from tokens.css's --st-* custom properties (with fallbacks), so no other file is touched.
+/* global tr, $, esc, toast, headers, icon, fmt, ctxfmt */
+"use strict";
+(() => {
+  const V = (window.IcarusViews = window.IcarusViews || {});
+  const STATUSES = ["loaded", "loading", "unloaded", "unavailable"];
+  const TERMINAL = ["done", "error"];
+  const state = {
+    built: false,        // the DOM skeleton is in #view-models
+    loaded: false,       // at least one registry fetch succeeded
+    error: "",           // the last fetch error's text ("" = none)
+    fails: 0,            // consecutive fetch failures: a flaky poll must not flicker the error card
+    active: null,        // the registry's active model id
+    models: [],          // the registry's models (objects only)
+    query: "",           // the search box, lowercased
+    pending: new Set(),  // model ids with a load/unload POST in flight
+    jobs: [],            // install jobs: {id, source, st, progress, gb, speed, error, notified}
+    fetching: false,     // a registry GET is in flight
+    sig: "",             // the table's last-rendered signature (a poll must not rebuild it needlessly)
+    jobSig: "",
+  };
+  let pollTimer = null, jobTimer = null, jobsFetching = false;
+
+  const has = (o) => o != null && typeof o === "object" && !Array.isArray(o);
+  const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
+  const errText = (e) => String((e && e.message) || e || "error");
+
+  // ------------------------------------------------------------------ server access (every call guarded)
+  async function api(path, opts) {
+    const r = await fetch(path, opts);
+    let data = null;
+    try { data = await r.json(); } catch (e) { data = null; }   // an empty or non-JSON body is fine
+    if (!r.ok) { const err = new Error((has(data) && data.error) || "HTTP " + r.status); err.status = r.status; throw err; }
+    return has(data) ? data : {};
+  }
+  // a POST with the app's auth headers; {ok:false} bodies (the contract's error shape) become throws
+  async function post(path, body) {
+    const data = await api(path, {method: "POST", headers: headers(true), body: JSON.stringify(body || {})});
+    if (data && data.ok === false) throw new Error(String(data.error || tr("models.action.failed", "Action failed")));
+    return data;
+  }
+
+  async function refresh() {
+    if (!ensure() || state.fetching || document.hidden) return;
+    state.fetching = true;
+    try {
+      const r = await api("models/registry", {headers: headers()});
+      state.models = Array.isArray(r.models) ? r.models.filter(has) : [];
+      state.active = r.active == null ? null : r.active;
+      state.loaded = true; state.error = ""; state.fails = 0;
+    } catch (e) {
+      state.fails += 1;
+      state.error = errText(e);
+      if (!state.loaded) state.models = [];
+    } finally { state.fetching = false; }
+    render();
+  }
+
+  // the container may appear after this file runs: build lazily the first time it is there
+  function ensure() {
+    if (state.built) return !!$("view-models");
+    if ($("view-models")) init();
+    return state.built;
+  }
+
+  function init() {
+    const el = $("view-models");
+    if (!el || state.built) return;
+    state.built = true;
+    injectCss();
+    el.appendChild(buildDom());
+    wire();
+    if (!pollTimer) pollTimer = setInterval(() => refresh(), 5000);   // the shell also calls refresh(); this is the fallback
+    refresh();
+  }
+
+  // ------------------------------------------------------------------ the styles it needs (scoped, --st-* tokens)
+  const CSS = `
+#view-models .mv{display:flex;flex-direction:column;gap:var(--st-s-4,16px);flex:1 1 auto;min-height:0;overflow-y:auto;box-sizing:border-box;padding:var(--st-s-5,20px)}
+#view-models .mv-head{display:flex;align-items:center;gap:var(--st-s-3,12px);flex-wrap:wrap}
+#view-models .mv-spacer{flex:1 1 auto}
+#view-models .mv-search{width:240px;max-width:100%;height:38px}
+#view-models .mv-install{display:flex;flex-direction:column;gap:var(--st-s-3,12px)}
+#view-models .mv-install__row{display:flex;align-items:center;gap:var(--st-s-3,12px);flex-wrap:wrap}
+#view-models .mv-install__in{flex:1 1 220px;min-width:0;height:40px}
+#view-models .mv-jobs{display:flex;flex-direction:column;gap:var(--st-s-3,12px)}
+#view-models .mv-job{background:var(--st-surface);border:1px solid var(--st-line);border-radius:var(--st-r-md,14px);padding:var(--st-s-3,12px) var(--st-s-4,16px);display:flex;flex-direction:column;gap:var(--st-s-2,8px)}
+#view-models .mv-job--done{border-color:var(--st-ready,#3FB950)}
+#view-models .mv-job__row{display:flex;align-items:center;gap:var(--st-s-3,12px)}
+#view-models .mv-job__name{font-weight:600;color:var(--st-ink);max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#view-models .mv-job__detail{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--st-fs-sm)}
+#view-models .mv-sq{display:inline-block;width:12px;height:12px;border-radius:3px;background:var(--st-ink-muted)}
+#view-models .mv-sq[data-status="loaded"]{background:var(--st-ready,#3FB950)}
+#view-models .mv-sq[data-status="loading"]{background:var(--st-loading,#F5C81A);animation:mv-pulse 1.2s ease-in-out infinite}
+#view-models .mv-sq[data-status="unavailable"]{background:var(--st-danger,#A8483A)}
+@keyframes mv-pulse{50%{opacity:.35}}
+#view-models .st-table{min-width:880px}
+#view-models tr.mv-active td{background:var(--st-accent-tint,rgba(255,210,58,.12))}
+#view-models .mv-active-badge{height:20px;padding:0 8px;background:var(--st-accent-tint,rgba(255,210,58,.12));color:var(--st-accent-text,#FFD23A);border-color:transparent}
+#view-models .mv-fit-ok{background:color-mix(in srgb,var(--st-ready,#3FB950) 14%,transparent);color:var(--st-ready,#3FB950);border-color:transparent}
+#view-models .mv-fit-no{background:var(--st-danger-tint,rgba(168,72,58,.14));color:var(--st-danger-text,#C86A56);border-color:transparent}
+#view-models .mv-why{font-size:var(--st-fs-xs);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#view-models .mv-sub{font-size:var(--st-fs-xs);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#view-models .mv-name{display:flex;align-items:center;gap:var(--st-s-2,8px);font-weight:600;color:var(--st-ink)}
+#view-models .mv-btn{height:30px;padding:0 10px;font-size:var(--st-fs-sm);border-radius:var(--st-r-sm,8px);font-weight:600}
+#view-models .mv-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#view-models .mv-install-btn{height:38px}
+`;
+  function injectCss() {
+    if (document.getElementById("models-view-css")) return;
+    const st = document.createElement("style");
+    st.id = "models-view-css";
+    st.textContent = CSS;
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  // ------------------------------------------------------------------ the skeleton (built once; refresh only updates it)
+  function buildDom() {
+    const root = document.createElement("div");
+    root.className = "mv";
+    root.innerHTML =
+      `<div class="mv-head">` +
+      `<span class="card-title" data-i18n="models.title">${esc(tr("models.title", "Models"))}</span>` +
+      `<span class="muted" id="models-count"></span>` +
+      `<span class="mv-spacer"></span>` +
+      `<input class="st-input mv-search" id="models-search" type="search" autocomplete="off"` +
+      ` placeholder="${esc(tr("models.search", "Search models"))}" aria-label="${esc(tr("models.search", "Search models"))}" data-i18n-placeholder="models.search">` +
+      `<button type="button" class="st-btn st-btn--secondary mv-install-btn" id="models-install-btn" aria-expanded="false" aria-controls="models-install">` +
+      `${icon("download", "st-icon")}<span data-i18n="models.install">${esc(tr("models.install", "Install"))}</span></button>` +
+      `</div>` +
+      `<div class="st-card mv-install" id="models-install" hidden>` +
+      `<div class="mv-install__row">` +
+      `<input class="st-input mv-install__in" id="models-install-gguf" type="text" spellcheck="false"` +
+      ` placeholder="${esc(tr("models.install.gguf", "GGUF file path (/path/to/model.gguf)"))}" aria-label="${esc(tr("models.install.gguf", "GGUF file path"))}" data-i18n-placeholder="models.install.gguf">` +
+      `<span class="muted">${esc(tr("models.install.or", "or"))}</span>` +
+      `<input class="st-input mv-install__in" id="models-install-hf" type="text" spellcheck="false"` +
+      ` placeholder="${esc(tr("models.install.hf", "Hugging Face repo (org/model)"))}" aria-label="${esc(tr("models.install.hf", "Hugging Face repository"))}" data-i18n-placeholder="models.install.hf">` +
+      `<button type="button" class="st-btn st-btn--primary mv-btn" id="models-install-go">${esc(tr("models.install", "Install"))}</button>` +
+      `</div>` +
+      `<div class="muted" data-i18n="models.install.hint">${esc(tr("models.install.hint", "Install a model from a local GGUF file or a Hugging Face repository."))}</div>` +
+      `</div>` +
+      `<div class="mv-jobs" id="models-jobs"></div>` +
+      `<div class="muted" id="models-state-loading" hidden>${esc(tr("models.loading", "Loading models…"))}</div>` +
+      `<div class="st-card" id="models-state-error" hidden>` +
+      `${icon("warning", "st-icon")}<span id="models-error-text"></span>` +
+      `<button type="button" class="st-btn st-btn--secondary mv-btn" id="models-retry">${esc(tr("models.retry", "Retry"))}</button></div>` +
+      `<div class="st-card" id="models-state-empty" hidden>` +
+      `<span>${esc(tr("models.empty", "No models installed"))}</span>` +
+      `<span class="muted">${esc(tr("models.empty.hint", "Install a model from a GGUF file or a Hugging Face repository."))}</span>` +
+      `<button type="button" class="st-btn st-btn--primary mv-btn" id="models-empty-install">${esc(tr("models.empty.install", "Install a model"))}</button></div>` +
+      `<div class="table-wrap" id="models-tablewrap" hidden>` +
+      `<table class="st-table">` +
+      `<thead><tr>` +
+      `<th data-i18n="models.col.status">${esc(tr("models.col.status", "Status"))}</th>` +
+      `<th data-i18n="models.col.model">${esc(tr("models.col.model", "Model"))}</th>` +
+      `<th data-i18n="models.col.quant">${esc(tr("models.col.quant", "Quant"))}</th>` +
+      `<th class="num" data-i18n="models.col.context">${esc(tr("models.col.context", "Context"))}</th>` +
+      `<th data-i18n="models.col.fits">${esc(tr("models.col.fits", "Fits"))}</th>` +
+      `<th class="num" title="${esc(tr("models.col.tpsSolo.tip", "Predicted tokens per second on this PC alone"))}" data-i18n="models.col.tpsSolo">${esc(tr("models.col.tpsSolo", "tok/s solo"))}</th>` +
+      `<th class="num" title="${esc(tr("models.col.tpsHelper.tip", "Predicted tokens per second with the helper PCs"))}" data-i18n="models.col.tpsHelper">${esc(tr("models.col.tpsHelper", "tok/s helper"))}</th>` +
+      `<th data-i18n="models.col.actions">${esc(tr("models.col.actions", "Actions"))}</th>` +
+      `</tr></thead>` +
+      `<tbody id="models-tbody"></tbody>` +
+      `</table></div>`;
+    return root;
+  }
+
+  function wire() {
+    $("models-search").oninput = (e) => { state.query = String(e.target.value || "").trim().toLowerCase(); render(); };
+    $("models-install-btn").onclick = () => toggleInstall();
+    $("models-install-go").onclick = submitInstall;
+    for (const id of ["models-install-gguf", "models-install-hf"]) {
+      $(id).onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); submitInstall(); } };
+    }
+    $("models-retry").onclick = () => refresh();
+    $("models-empty-install").onclick = () => toggleInstall(true);
+    $("models-tbody").onclick = (e) => {
+      const b = e.target.closest("button[data-act]");
+      if (b && !b.disabled) doAction(b.dataset.act, b.dataset.id);
+    };
+    $("models-jobs").onclick = (e) => {
+      const b = e.target.closest("button[data-dismiss]");
+      if (!b) return;
+      state.jobs = state.jobs.filter((j) => j.id !== b.dataset.dismiss);
+      renderJobs();
+    };
+  }
+
+  function toggleInstall(show) {
+    const panel = $("models-install"), btn = $("models-install-btn");
+    const open = show == null ? panel.hidden : !!show;
+    panel.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    if (open) $("models-install-gguf").focus();
+  }
+
+  // ------------------------------------------------------------------ rendering
+  function render() {
+    if (!$("view-models")) return;
+    renderNotes();
+    renderTable();
+    renderJobs();
+  }
+
+  function filtered() {
+    const q = state.query;
+    if (!q) return state.models;
+    return state.models.filter((m) =>
+      [m.id, m.title, m.family, m.quant].filter((x) => x != null && x !== "").join(" ").toLowerCase().includes(q));
+  }
+
+  function renderNotes() {
+    // the error card only for a registry that never loaded, or after repeated failures: a flaky poll must not flicker
+    const showErr = !!state.error && (!state.loaded || state.fails >= 3);
+    const showEmpty = state.loaded && !showErr && state.models.length === 0;
+    $("models-state-loading").hidden = state.loaded || !!state.error;
+    $("models-state-error").hidden = !showErr;
+    $("models-state-empty").hidden = !showEmpty;
+    $("models-tablewrap").hidden = !(state.loaded && !showErr && state.models.length > 0);
+    if (showErr) $("models-error-text").textContent = state.error;
+    const n = state.models.length;
+    $("models-count").textContent = state.query
+      ? tr("models.count.shown", "{shown} of {n} shown", {shown: filtered().length, n})
+      : tr("models.count", "{n} installed", {n});
+  }
+
+  const statusLabel = (s) => {
+    const labels = {
+      loaded: tr("models.status.loaded", "Loaded"),
+      loading: tr("models.status.loading", "Loading"),
+      unloaded: tr("models.status.unloaded", "Unloaded"),
+      unavailable: tr("models.status.unavailable", "Unavailable"),
+    };
+    return labels[s] || tr("models.status.unknown", "Unknown");
+  };
+
+  function rowHtml(m) {
+    const id = m.id == null ? "" : String(m.id);
+    const isActive = id !== "" && state.active != null && String(state.active) === id;
+    const status = STATUSES.includes(m.status) ? m.status : "";
+    const fit = has(m.fit) ? m.fit : null;
+    const tpsSolo = num(fit && fit.predicted_tps);
+    const tpsHelper = num(fit && fit.predicted_tps_helper);
+    const busy = state.pending.has(id);
+    const label = esc(statusLabel(m.status));
+
+    let fitCell;
+    if (fit && fit.fits === true) {
+      fitCell = `<span class="st-badge mv-fit-ok">${esc(tr("models.fit", "Fits"))}</span>`;
+    } else if (fit && fit.fits === false) {
+      const why = fit.why == null ? "" : String(fit.why);
+      fitCell = `<span class="st-badge mv-fit-no"${why ? ` title="${esc(why)}"` : ""}>${esc(tr("models.nofit", "Doesn't fit"))}</span>` +
+                (why ? `<div class="muted mv-why" title="${esc(why)}">${esc(why)}</div>` : "");
+    } else {
+      fitCell = `<span class="muted">–</span>`;
+    }
+
+    const sizeParts = [];
+    if (num(m.model_gb) != null) sizeParts.push(`${tr("models.size.model", "model")} ${fmt(m.model_gb, 1)} GB`);
+    if (num(m.experts_gb) != null) sizeParts.push(`${tr("models.size.experts", "experts")} ${fmt(m.experts_gb, 1)} GB`);
+    if (num(m.ram_gb) != null) sizeParts.push(`${tr("models.size.ram", "RAM")} ${fmt(m.ram_gb, 1)} GB`);
+    const sizeMain = num(m.model_gb) != null ? `${fmt(m.model_gb, 1)} GB` : "";
+
+    const subParts = [m.id, m.family].filter((x) => x != null && x !== "").map(String);
+    const nameCell =
+      `<div class="mv-name">${esc(m.title || m.id || "–")}` +
+      (isActive ? ` <span class="st-badge mv-active-badge">${esc(tr("models.active", "Active"))}</span>` : "") +
+      `</div>` +
+      (subParts.length ? `<div class="muted mv-sub" title="${esc(subParts.join(" · "))}">${esc(subParts.join(" · "))}</div>` : "");
+    const quantCell =
+      `<div>${esc(m.quant || "–")}</div>` +
+      (sizeParts.length ? `<div class="muted mv-sub" title="${esc(sizeParts.join(" · "))}">${esc(sizeMain)}</div>` : "");
+
+    const act = (kind, text, tip) =>
+      `<button type="button" class="st-btn st-btn--secondary mv-btn" data-act="${kind}" data-id="${esc(id)}"` +
+      `${busy ? " disabled" : ""} title="${esc(tip)}">${esc(text)}</button>`;
+    const btns = [];
+    if (status !== "loaded" && status !== "loading") btns.push(act("load", tr("models.load", "Load"), tr("models.load.tip", "Load this model into memory")));
+    if (status === "loaded" || status === "loading") btns.push(act("unload", tr("models.unload", "Unload"), tr("models.unload.tip", "Unload the running model")));
+    if (!isActive) btns.push(act("switch", tr("models.switch", "Switch"), tr("models.switch.tip", "Make this the active model")));
+    btns.push(`<button type="button" class="st-btn st-btn--secondary mv-btn" data-act="flags" data-id="${esc(id)}"${busy ? " disabled" : ""}` +
+      ` title="${esc(tr("models.flags.tip", "Model config flags"))}">${icon("settings", "st-icon")}<span>${esc(tr("models.flags", "Flags"))}</span></button>`);
+
+    return (
+      `<tr${isActive ? ' class="mv-active"' : ""}>` +
+      `<td><span class="mv-sq" data-status="${esc(status)}" role="img" aria-label="${label}" title="${label}"></span></td>` +
+      `<td>${nameCell}</td>` +
+      `<td>${quantCell}</td>` +
+      `<td class="num">${m.context == null ? "–" : esc(ctxfmt(m.context))}</td>` +
+      `<td>${fitCell}</td>` +
+      `<td class="num">${tpsSolo == null ? "–" : fmt(tpsSolo, 1)}</td>` +
+      `<td class="num">${tpsHelper == null ? "–" : fmt(tpsHelper, 1)}</td>` +
+      `<td><div class="mv-actions">${btns.join("")}</div></td>` +
+      `</tr>`
+    );
+  }
+
+  function renderTable() {
+    const rows = filtered();
+    // rebuild only when something a row shows actually changed (the shell refreshes about every second)
+    const sig = JSON.stringify([
+      state.active, state.loaded, state.error, state.query,
+      rows.map((m) => [String(m.id), m.status, has(m.fit) ? m.fit.fits : null,
+                       m.fit ? m.fit.predicted_tps : null, m.fit ? m.fit.predicted_tps_helper : null,
+                       state.pending.has(String(m.id))]),
+    ]);
+    if (sig === state.sig) return;
+    state.sig = sig;
+    $("models-tbody").innerHTML = rows.length
+      ? rows.map(rowHtml).join("")
+      : `<tr><td colspan="8" class="muted">${esc(tr("models.noMatch", "No models match your search"))}</td></tr>`;
+  }
+
+  // ------------------------------------------------------------------ install jobs
+  const jobLabel = (s) => {
+    const labels = {
+      downloading: tr("models.job.downloading", "Downloading"),
+      configuring: tr("models.job.configuring", "Configuring"),
+      done: tr("models.job.done", "Done"),
+      error: tr("models.job.error", "Failed"),
+    };
+    return labels[s] || String(s == null ? "" : s);
+  };
+
+  function jobHtml(j) {
+    const pct = Math.max(0, Math.min(100, num(j.progress) == null ? 0 : j.progress));
+    const bits = [jobLabel(j.st)];
+    if (!TERMINAL.includes(j.st)) bits.push(`${Math.round(pct)}%`);
+    if (num(j.gb) != null) bits.push(`${fmt(j.gb, 1)} GB`);
+    if (num(j.speed) != null) bits.push(`${fmt(j.speed, 0)} MB/s`);
+    if (j.st === "error" && j.error) bits.push(String(j.error));
+    const tone = j.st === "error" ? ' data-tone="danger"' : "";
+    return (
+      `<div class="mv-job${j.st === "done" ? " mv-job--done" : ""}">` +
+      `<div class="mv-job__row">` +
+      `<span class="mv-job__name" title="${esc(j.source || j.id)}">${esc(j.source || j.id)}</span>` +
+      `<span class="muted mv-job__detail" title="${esc(bits.join(" · "))}">${esc(bits.join(" · "))}</span>` +
+      `<button type="button" class="st-btn st-btn--icon" data-dismiss="${esc(j.id)}"` +
+      ` aria-label="${esc(tr("models.job.dismiss", "Dismiss"))}" title="${esc(tr("models.job.dismiss", "Dismiss"))}">` +
+      `<svg class="st-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6L18 18M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>` +
+      `</button></div>` +
+      `<div class="st-progress"${tone}><div class="st-progress__bar" style="width:${pct}%"></div></div>` +
+      `</div>`
+    );
+  }
+
+  function renderJobs() {
+    const box = $("models-jobs");
+    if (!box) return;
+    const sig = JSON.stringify(state.jobs.map((j) => [j.id, j.st, j.progress, j.gb, j.speed, j.error]));
+    if (sig === state.jobSig) return;
+    state.jobSig = sig;
+    box.innerHTML = state.jobs.map(jobHtml).join("");
+    if (!state.jobs.some((j) => !TERMINAL.includes(j.st)) && jobTimer) { clearInterval(jobTimer); jobTimer = null; }
+  }
+
+  async function submitInstall() {
+    const gguf = $("models-install-gguf").value.trim();
+    const hf = $("models-install-hf").value.trim();
+    if (!gguf && !hf) { toast("warn", tr("models.install.need", "Enter a GGUF path or a Hugging Face repository")); return; }
+    const source = gguf || hf;
+    const btn = $("models-install-go");
+    btn.disabled = true;
+    try {
+      const r = await post("models/install", gguf ? {gguf} : {hf});
+      const job = r.job == null ? "" : String(r.job);
+      if (!job) throw new Error(tr("models.install.noJob", "The server did not return a job id"));
+      state.jobs.unshift({id: job, source, st: "downloading", progress: 0, gb: null, speed: null, error: "", notified: false});
+      $("models-install-gguf").value = ""; $("models-install-hf").value = "";
+      toggleInstall(false);
+      renderJobs();
+      if (!jobTimer) jobTimer = setInterval(pollJobs, 1200);
+      toast("info", tr("models.install.started", "Installing {name}…", {name: source}));
+    } catch (e) {
+      toast("error", tr("models.install.failed", "Install failed"), errText(e));
+    } finally { btn.disabled = false; }
+  }
+
+  async function pollJobs() {
+    if (jobsFetching) return;
+    const active = state.jobs.filter((j) => !TERMINAL.includes(j.st));
+    if (!active.length) { clearInterval(jobTimer); jobTimer = null; return; }
+    jobsFetching = true;
+    try {
+      for (const j of active) {
+        try {
+          const r = await api(`models/install/${encodeURIComponent(j.id)}`, {headers: headers()});
+          if (typeof r.state === "string" && r.state) j.st = r.state;
+          if (num(r.progress) != null) j.progress = r.progress;
+          if (num(r.gb) != null) j.gb = r.gb;
+          if (num(r.speed_mbps) != null) j.speed = r.speed_mbps;
+          if (typeof r.error === "string" && r.error) j.error = r.error;
+        } catch (e) { /* a flaky poll keeps the last known state; the next tick tries again */ }
+        if (!j.notified && TERMINAL.includes(j.st)) {
+          j.notified = true;
+          if (j.st === "done") {
+            toast("success", tr("models.job.doneToast", "{name} is installed", {name: j.source}));
+            refresh();                                   // the new model belongs in the table
+          } else {
+            toast("error", tr("models.job.failToast", "Install of {name} failed", {name: j.source}), j.error || "");
+          }
+        }
+      }
+    } finally { jobsFetching = false; renderJobs(); }
+  }
+
+  // ------------------------------------------------------------------ per-model actions
+  async function doAction(kind, id) {
+    if (!id || state.pending.has(id)) return;
+    const m = state.models.find((x) => String(x.id) === String(id)) || {};
+    const name = m.title || m.id || id;
+    if (kind === "flags") {
+      const modals = window.IcarusViews && window.IcarusViews.modals;   // Part E; keep the receiver for its method
+      if (modals && typeof modals.openFlags === "function") modals.openFlags(id);
+      else toast("info", tr("models.flags.unavailable", "The flags editor is not available yet"));
+      return;
+    }
+    state.pending.add(id);
+    render();
+    try {
+      if (kind === "unload") {
+        await post("models/unload", {});
+        toast("success", tr("models.unload.done", "{name} unloaded", {name}));
+      } else {   // "load" and "switch" both ask the router to bring this model up (POST /models/load {id})
+        await post("models/load", {id});
+        toast("info", kind === "switch"
+          ? tr("models.switch.started", "Switching to {name}…", {name})
+          : tr("models.load.started", "Loading {name}…", {name}));
+      }
+    } catch (e) {
+      toast("error", tr("models.action.failed", "Action failed"), errText(e));
+    } finally {
+      state.pending.delete(id);
+      refresh();
+    }
+  }
+
+  // ------------------------------------------------------------------ registration (contract §1)
+  V.models = {init, refresh};
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+})();

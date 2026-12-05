@@ -94,11 +94,19 @@ let aboutSub = "overview";   // About's own tabs: overview, terms (the models' t
 let noteShown = false;
 function showTab(name) {
   const [main, sub] = String(name || "").split("/");
-  tab = ["chat", "images", "tools", "video", "translate", "monitor", "about"].includes(main) ? main : "chat";
+  // Part F: About left the tab bar and became a modal (UI_CONTRACT §3). While Part E's module is not on the
+  // page yet, fall through to the old About view so its Settings stay reachable.
+  if (main === "about" && typeof window.IcarusViews?.modals?.openAbout === "function") {
+    window.IcarusViews.modals.openAbout();
+    const back = tab || "chat";
+    if (location.hash.slice(1) !== back) history.replaceState(null, "", back === "chat" ? location.pathname : `#${back}`);
+    return;
+  }
+  tab = ["chat", "models", "images", "tools", "video", "translate", "monitor", "about"].includes(main) ? main : "chat";
   if (tab === "about") aboutSub = ["terms", "licenses"].includes(sub) ? sub : "overview";
   for (const b of document.querySelectorAll(".st-header .st-tab")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
   fitHeader();                                       // on a phone the open tab shows its name: the row's room changes
-  for (const v of ["chat", "images", "tools", "video", "translate", "monitor", "about"]) $(`view-${v}`).hidden = v !== tab;
+  for (const v of ["chat", "models", "images", "tools", "video", "translate", "monitor", "about"]) $(`view-${v}`).hidden = v !== tab;
   if (tab === "images") {
     $("img-prompt").focus();
     if (health.image_note && !noteShown) {   // once a page load: setup lowered the image model's size for the RAM
@@ -114,9 +122,21 @@ function showTab(name) {
   if (tab === "video") vidJobs();
   if (tab === "translate") { trnLoad(); $("trn-input").focus(); }
   if (lastMetrics) render(lastMetrics);
+  refreshParts();                                        // Part F: the remake's modules re-render on a tab switch
 }
 for (const b of document.querySelectorAll(".st-header .st-tab")) b.onclick = () => showTab(b.dataset.tab);
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+
+// Part F (shell): the remake's modules (models-view.js, monitor-extras.js, wizard.js, modals.js — loaded after
+// this file) register on window.IcarusViews (UI_CONTRACT §3). Refresh them defensively on boot, on a tab switch
+// and after metrics; the optional chaining means a module that is missing or half-loaded never throws here.
+function refreshParts() {
+  const V = window.IcarusViews || {};
+  V.models?.refresh?.();
+  V.monitorExtras?.refresh?.();
+  V.wizard?.refresh?.();
+  V.modals?.refresh?.();
+}
 
 // ------------------------------------------------------------------ server access
 let apiKey = store.get("apikey", "");
@@ -371,6 +391,7 @@ async function poll() {
       lastMetrics = m;
       metricsFailures = 0;
       render(lastMetrics);
+      refreshParts();                                    // Part F: the remake's modules follow the metrics
       const loading = (m.live && m.live.loading) || null;
       if (loading !== modelLoading) { modelLoading = loading; if (busy) setBusy(true); }
     } else {
@@ -3389,6 +3410,7 @@ async function start() {
   loadHealth().then(() => resumeReplies()).then(loadSwitcher).then(loadMcp).then(loadSkills).then(() => loadUpdate()).then(() => {
     // upstream #4221: the question is filled in and the box focused; nothing is sent until the person presses Send
     if (startQuestion) { $("input").value = startQuestion; $("input").focus(); }
+    refreshParts();                                      // Part F: the remake's modules get their first refresh once /health answered
   });
   showTab(location.hash.slice(1) || "chat");
   poll();
