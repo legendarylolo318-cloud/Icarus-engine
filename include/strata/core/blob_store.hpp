@@ -9,6 +9,7 @@
 #include "strata/platform/sha256.hpp"
 
 #include <atomic>
+#include <cstdio>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -18,9 +19,13 @@ namespace strata::core {
 
 class BlobStore {
 public:
+    /// `ext`: the blobs' file suffix, which prune() takes as its own (".expert": an expert worker's; another store in
+    /// another folder, the image helper's layer shards, has its own).
+    explicit BlobStore(std::string ext = ".expert") : ext_(std::move(ext)) {}
     /// The folder for this user's cached experts: $XDG_CACHE_HOME or ~/.cache, xestrata/experts in it (Windows:
-    /// %LOCALAPPDATA%\xestrata\cache\experts).  Empty when the environment names no home.
-    static std::filesystem::path default_dir();
+    /// %LOCALAPPDATA%\xestrata\cache\experts).  Empty when the environment names no home.  `kind`: another folder
+    /// beside it (xestrata/<kind>).
+    static std::filesystem::path default_dir(const char* kind = "experts");
 
     /// Makes `dir` (only its user may read it) and uses it.  `max_bytes`: what prune() keeps at most.  `min_free`: the
     /// free space the disk keeps: prune() makes it, and write() stores nothing that would take it.
@@ -34,6 +39,36 @@ public:
     /// Keeps `n` bytes as `id` (the caller has compared them).  False when they were not stored: the disk is short, or an
     /// error.  Safe from several threads, for different blobs.
     bool write(const platform::Sha256Digest& id, const uint8_t* data, size_t n);
+    /// The file of `id` when it is here (not compared with its name: a caller that maps it compares what it reads), else
+    /// empty.  It marks it used.
+    std::filesystem::path path(const platform::Sha256Digest& id);
+    /// A blob too large to hold in RAM at once, written as its bytes arrive and compared with its name as they pass: a
+    /// blob that does not match is not kept.
+    class Writer {
+    public:
+        Writer() = default;
+        Writer(const Writer&) = delete;
+        Writer& operator=(const Writer&) = delete;
+        ~Writer() { abandon(); }
+        /// The next bytes, in order.  False once anything failed (the rest is then ignored).
+        bool append(const void* data, size_t n);
+        /// All `n` bytes given and their SHA-256 `id`'s: the blob is kept.  False when it was not (`mismatch`: the bytes
+        /// were whole and are another blob's).
+        bool finish(bool* mismatch = nullptr);
+        /// Nothing kept.
+        void abandon();
+        bool ok() const { return f_ != nullptr; }
+
+    private:
+        friend class BlobStore;
+        std::FILE* f_ = nullptr;
+        std::filesystem::path tmp_, path_;
+        platform::Sha256 h_;
+        platform::Sha256Digest id_{};
+        uint64_t n_ = 0, done_ = 0;
+    };
+    /// Starts `w` for `n` bytes of `id`.  False when they cannot be stored (the disk is short, an error).
+    bool begin_write(const platform::Sha256Digest& id, uint64_t n, Writer& w);
     /// Deletes the blobs used longest ago, down to `max_bytes` and until the disk has `min_free`, never one used since
     /// open() or the last mark(); and what an interrupted write left.  Returns the bytes deleted.
     uint64_t prune();
@@ -44,6 +79,7 @@ public:
 
 private:
     std::filesystem::path path_of(const platform::Sha256Digest& id) const;
+    std::string ext_;
     std::filesystem::path dir_;
     uint64_t max_bytes_ = 0, min_free_ = 0;
     std::filesystem::file_time_type mark_{};

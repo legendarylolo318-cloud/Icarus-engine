@@ -13,6 +13,7 @@
 // architecture (an Apple device) can speak it.  One request is in flight per window and layer: begin() sends,
 // finish() receives, and the host's own expert work runs in between.
 
+#include "strata/core/net_link.hpp"
 #include "strata/core/net_tls.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
 #include "strata/kernels/cpu/pool.hpp"
@@ -99,9 +100,6 @@ struct HoldServer {
     /// Optional: `done` of about `planned` experts are loaded there, `sent` bytes went over the link so far.
     std::function<void(uint32_t done, uint32_t planned, uint64_t sent)> progress;
 };
-
-/// The host's measure of the link (Client::measure).
-struct LinkSpeed { double rtt_ms = 0, mb_s = 0; };
 
 /// What a worker says of itself before any model is named (setup's question, --net-info).
 struct MachineInfo {

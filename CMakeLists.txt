@@ -1962,8 +1962,12 @@ if(STRATA_NATIVE_EXPERTS)
   target_compile_definitions(strata_kernels_cpu PUBLIC STRATA_NATIVE_EXPERTS=1)
   # Routed experts on another machine over TCP (docs: NETWORK_MOE_RECON.md): the worker, the host's client, and a
   # two-machine bench with synthetic experts.  CPU only: the worker computes with the pool's native path.
-  add_library(strata_net_experts STATIC src/core/net_experts.cpp src/core/blob_store.cpp src/core/net_tls.cpp)
+  add_library(strata_net_experts STATIC src/core/net_experts.cpp src/core/blob_store.cpp src/core/net_tls.cpp
+                                        src/core/net_frame.cpp src/core/net_listener.cpp)
   target_link_libraries(strata_net_experts PUBLIC strata_kernels_cpu strata_platform)
+  # the LAN links' array chunks may go zstd-compressed (net_frame.cpp; libzstd, free)
+  find_library(STRATA_ZSTD_LIB zstd REQUIRED)
+  target_link_libraries(strata_net_experts PRIVATE ${STRATA_ZSTD_LIB})
   # the link's TLS and pairing (src/core/net_tls.cpp): without OpenSSL the link runs only with XESTRATA_NET_INSECURE=1
   find_package(OpenSSL 3.0)
   if(OPENSSL_FOUND)
@@ -1978,6 +1982,15 @@ if(STRATA_NATIVE_EXPERTS)
     add_executable(icarus-net-worker src/core/net_worker_main.cpp)
     target_link_libraries(icarus-net-worker PRIVATE strata_engine strata_net_experts strata_artifact)
   endif()
+  # the image link (include/strata/image/net_image.hpp): its protocol, host-side; the image engine's helper mode
+  # (icarus-image --net-image-serve) and, from the image engine's side, its client
+  add_library(strata_net_image STATIC src/image/net_image.cpp)
+  target_link_libraries(strata_net_image PUBLIC strata_net_experts)
+  if(TARGET strata-image)
+    target_sources(strata-image PRIVATE src/image/net_image_serve.cpp)
+    target_link_libraries(strata-image PRIVATE strata_net_image)
+    target_compile_definitions(strata-image PRIVATE STRATA_NET_IMAGE=1)
+  endif()
   add_executable(icarus-net-bench src/core/net_experts_bench.cpp)
   target_link_libraries(icarus-net-bench PRIVATE strata_net_experts)
   target_include_directories(icarus-net-bench PRIVATE src/core)
@@ -1987,6 +2000,12 @@ if(STRATA_NATIVE_EXPERTS)
     target_include_directories(net_experts_test PRIVATE src/core)
     add_test(NAME net_experts_test COMMAND net_experts_test)
     set_tests_properties(net_experts_test PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    # the LAN links' frames, arrays (precisions, zstd, chunks), the shard cache's streamed writes, the image link's
+    # session and its shards over loopback, plain and TLS: no GPU, no model
+    add_executable(net_image_test src/image/net_image_test.cpp)
+    target_link_libraries(net_image_test PRIVATE strata_net_image)
+    add_test(NAME net_image_test COMMAND net_image_test)
+    set_tests_properties(net_image_test PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
   endif()
   if(STRATA_BUILD_TESTS)
     # the Q5_1 block dequantizer (a Q5_1 PLE table, upstream #651) against ggml's, synthetic blocks: no model, no GPU

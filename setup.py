@@ -2587,8 +2587,10 @@ def helper_action(a) -> int:
         for line in (r.stdout or r.stderr).strip().splitlines():
             say(line)
         return r.returncode
+    image_exe = eng / IMAGE_EXE   # the image engine's helper beside it, where this PC has the image engine
     if a.helper == "on":
-        why = net_helper.turn_on(exe, lib_dirs, net_helper.worker_args(allow=a.helper_allow or ""))
+        image = (image_exe, net_helper.image_args(allow=a.helper_allow or "")) if image_exe.exists() else None
+        why = net_helper.turn_on(exe, lib_dirs, net_helper.worker_args(allow=a.helper_allow or ""), image)
         if why:
             fail(f"the helper service could not be started: {why}")
         time.sleep(3)
@@ -2599,16 +2601,20 @@ def helper_action(a) -> int:
         if text := net_helper.log():
             say(text)
         return 1 if a.helper == "on" else 0
+    image_on = net_helper.image_is_on()
     for x in net_helper.addresses():
         say(f"  Its address for the other PC:  {x}:{net_helper.PORT}")
+        if image_on:
+            say(f"  Its image helper's address:    {x}:{net_helper.IMAGE_PORT}")
     if not WIN and not net_helper.starts_before_login():
         say("  To have it start before anyone logs in:  loginctl enable-linger")
-    if WIN and (cmds := net_helper.firewall_note()):
+    ports = [net_helper.PORT] + ([net_helper.IMAGE_PORT] if image_on else [])
+    if WIN and (cmds := [c for p in ports for c in net_helper.firewall_note(p)]):
         say("  If the other PC cannot reach this one, allow the port in Windows Defender Firewall, in a Command Prompt")
         say("  run as administrator (on a private network you trust):")
         for c in cmds:
             say(f"    {c}")
-    elif cmds := net_helper.firewall_note():
+    elif cmds := list(dict.fromkeys(c for p in ports for c in net_helper.firewall_note(p))):
         say("  A firewall is running here.  If the other PC cannot reach this one, open the port (on a network you trust):")
         for c in cmds:
             say(f"    {c}")

@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """This PC as another PC's helper (setup's --helper): icarus-net-worker as a service of this user that starts by
-itself, the pairing code, and what the firewall needs.  Nothing here runs sudo or changes the firewall: it says the
+itself (and beside it the image engine's helper, `icarus-image --net-image-serve` on its own port, where this PC has
+the image engine), the pairing code, and what the firewall needs.  Nothing here runs sudo or changes the firewall: it says the
 command.  docs/NET_EXPERTS.md is the user's guide.  Linux with systemd, and Windows: there an entry in the user's
 login programs (HKCU's Run key, no administrator rights) starts this file's runner (pythonw, no window), which starts
 the worker and starts it again when it fails.
@@ -26,11 +27,13 @@ RUN_NAME = "Icarus helper"
 LOG_MAX = 4 << 20                      # Windows: the runner's log starts again above this
 OLD_UNIT = "xestrata-helper.service"   # the project's earlier name
 PORT = 5555
+IMAGE_UNIT = "icarus-image-helper.service"   # the image helper (include/strata/image/net_image.hpp)
+IMAGE_PORT = 5557
 
 
-def unit_path() -> Path:
+def unit_path(unit: str = UNIT) -> Path:
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / "systemd" / "user" / UNIT
+    return Path(base) / "systemd" / "user" / unit
 
 
 def quote(s: str) -> str:
@@ -47,10 +50,15 @@ def worker_args(port: int = PORT, allow: str = "", model: str = "", mtp: bool = 
     return args
 
 
-def unit_text(exe: Path, lib_dirs: list[str], args: list[str]) -> str:
+def image_args(port: int = IMAGE_PORT, allow: str = "") -> list[str]:
+    """The image helper's arguments (icarus-image --net-image-serve)."""
+    return ["--net-image-serve", "--port", str(port)] + (["--allow", allow] if allow else [])
+
+
+def unit_text(exe: Path, lib_dirs: list[str], args: list[str], name: str = "Icarus helper") -> str:
     env = f'Environment={quote("LD_LIBRARY_PATH=" + os.pathsep.join(lib_dirs))}\n' if lib_dirs else ""
     return ("# written by Icarus's setup (--helper on): this PC computes a part of another PC's model\n"
-            "[Unit]\nDescription=Icarus helper\nAfter=network.target\n\n"
+            f"[Unit]\nDescription={name}\nAfter=network.target\n\n"
             f"[Service]\n{env}ExecStart={' '.join(quote(x) for x in [str(exe), *args])}\n"
             "Restart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n")
 
@@ -112,13 +120,16 @@ def win_runner_pid() -> int:
         return 0
 
 
-def win_turn_on(exe: Path, lib_dirs: list[str], args: list[str]) -> str:
+def win_turn_on(exe: Path, lib_dirs: list[str], args: list[str], image: tuple[Path, list[str]] | None = None) -> str:
     why = win_turn_off()
     if why:
         return why
     d = win_dir()
     d.mkdir(parents=True, exist_ok=True)
-    (d / "helper.json").write_text(json.dumps({"exe": str(exe), "lib_dirs": lib_dirs, "args": args}), encoding="utf-8")
+    cfg = {"exe": str(exe), "lib_dirs": lib_dirs, "args": args}
+    if image is not None:
+        cfg["image"] = {"exe": str(image[0]), "args": image[1]}
+    (d / "helper.json").write_text(json.dumps(cfg), encoding="utf-8")
     runner = win_runner()
     try:
         win_set_run(subprocess.list2cmdline(runner))
@@ -140,7 +151,7 @@ def win_turn_off() -> str:
         import psutil
         try:
             p = psutil.Process(pid)
-            for c in p.children(recursive=True):   # the worker
+            for c in p.children(recursive=True):   # the worker and the image helper
                 c.kill()
             p.kill()
         except psutil.Error as e:
@@ -151,48 +162,76 @@ def win_turn_off() -> str:
 
 def run_helper() -> int:
     """Windows: the runner the login entry starts.  Runs the worker with the settings win_turn_on wrote, its output in
-    helper.log, and starts it again five seconds after it fails; a worker that ends well (exit 0) ends the runner."""
+    helper.log, and starts it again five seconds after it fails; a worker that ends well (exit 0) ends the runner.  The
+    image helper, where the settings have one, runs beside it the same way (image-helper.log)."""
     d = win_dir()
     cfg = json.loads((d / "helper.json").read_text(encoding="utf-8"))
     env = dict(os.environ)
     env["PATH"] = os.pathsep.join([*cfg.get("lib_dirs", []), env.get("PATH", "")])
     (d / "helper.pid").write_text(str(os.getpid()), encoding="utf-8")
-    log_path = d / "helper.log"
     no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    try:
+
+    def keep(exe: str, args: list[str], log_path: Path) -> int:
         while True:
             if log_path.exists() and log_path.stat().st_size > LOG_MAX:
                 log_path.unlink()
             with open(log_path, "a", encoding="utf-8", errors="replace") as out:
-                r = subprocess.run([cfg["exe"], *cfg["args"]], env=env, stdin=subprocess.DEVNULL, stdout=out,
+                r = subprocess.run([exe, *args], env=env, stdin=subprocess.DEVNULL, stdout=out,
                                    stderr=subprocess.STDOUT, creationflags=no_window)
             if r.returncode == 0:
                 return 0
             time.sleep(5)
+
+    try:
+        if img := cfg.get("image"):
+            import threading
+            threading.Thread(target=keep, args=(img["exe"], img["args"], d / "image-helper.log"), daemon=True).start()
+        return keep(cfg["exe"], cfg["args"], d / "helper.log")
     finally:
         (d / "helper.pid").unlink(missing_ok=True)
 
 
-def turn_on(exe: Path, lib_dirs: list[str], args: list[str]) -> str:
-    """Writes the service, starts it and has it start by itself.  "" or why it could not."""
+def turn_on(exe: Path, lib_dirs: list[str], args: list[str], image: tuple[Path, list[str]] | None = None) -> str:
+    """Writes the service, starts it and has it start by itself; with `image` (its program and arguments) the image
+    helper's beside it, else that one is taken out.  "" or why it could not."""
     if WIN:
-        return win_turn_on(exe, lib_dirs, args)
+        return win_turn_on(exe, lib_dirs, args, image)
     drop_old_unit()
     p = unit_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(unit_text(exe, lib_dirs, args), encoding="utf-8")
-    for step in (("daemon-reload",), ("enable", UNIT), ("restart", UNIT)):
+    steps: list[tuple[str, ...]] = [("daemon-reload",), ("enable", UNIT), ("restart", UNIT)]
+    if image is not None:
+        unit_path(IMAGE_UNIT).write_text(unit_text(image[0], lib_dirs, image[1], "Icarus image helper"), encoding="utf-8")
+        steps += [("enable", IMAGE_UNIT), ("restart", IMAGE_UNIT)]
+    elif why := turn_off_image():
+        return why
+    for step in steps:
         r = systemctl(*step)
         if r.returncode != 0:
             return f"systemctl --user {' '.join(step)}: {(r.stderr or r.stdout).strip()}"
     return ""
 
 
+def turn_off_image() -> str:
+    """Linux: stops the image helper's service and takes it out.  "" or why it could not."""
+    if not unit_path(IMAGE_UNIT).exists():
+        return ""
+    r = systemctl("disable", "--now", IMAGE_UNIT)
+    if r.returncode != 0:
+        return (r.stderr or r.stdout).strip()
+    unit_path(IMAGE_UNIT).unlink(missing_ok=True)
+    systemctl("daemon-reload")
+    return ""
+
+
 def turn_off() -> str:
-    """Stops the service and takes it out.  "" or why it could not."""
+    """Stops the service (and the image helper's) and takes it out.  "" or why it could not."""
     if WIN:
         return win_turn_off()
     drop_old_unit()
+    if why := turn_off_image():
+        return why
     if not unit_path().exists():
         return ""
     r = systemctl("disable", "--now", UNIT)
@@ -207,6 +246,16 @@ def is_on() -> bool:
     if WIN:
         return win_runner_pid() != 0
     return systemctl("is-active", UNIT).stdout.strip() == "active"
+
+
+def image_is_on() -> bool:
+    """Whether the image helper runs (Windows: whether the runner's settings have it and the runner runs)."""
+    if WIN:
+        try:
+            return win_runner_pid() != 0 and "image" in json.loads((win_dir() / "helper.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+    return systemctl("is-active", IMAGE_UNIT).stdout.strip() == "active"
 
 
 def log(lines: int = 5) -> str:

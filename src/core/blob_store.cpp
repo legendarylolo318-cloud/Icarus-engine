@@ -37,14 +37,14 @@ void drop_pages(std::FILE* f, bool written) {
 }
 }  // namespace
 
-fs::path BlobStore::default_dir() {
+fs::path BlobStore::default_dir(const char* kind) {
 #if defined(_WIN32)
     const wchar_t* base = _wgetenv(L"LOCALAPPDATA");
-    return base != nullptr && *base != 0 ? fs::path(base) / "xestrata" / "cache" / "experts" : fs::path();
+    return base != nullptr && *base != 0 ? fs::path(base) / "xestrata" / "cache" / kind : fs::path();
 #else
-    if (const char* x = std::getenv("XDG_CACHE_HOME"); x != nullptr && *x == '/') return fs::path(x) / "xestrata" / "experts";
+    if (const char* x = std::getenv("XDG_CACHE_HOME"); x != nullptr && *x == '/') return fs::path(x) / "xestrata" / kind;
     const char* home = std::getenv("HOME");
-    return home != nullptr && *home != 0 ? fs::path(home) / ".cache" / "xestrata" / "experts" : fs::path();
+    return home != nullptr && *home != 0 ? fs::path(home) / ".cache" / "xestrata" / kind : fs::path();
 #endif
 }
 
@@ -68,7 +68,7 @@ fs::path BlobStore::path_of(const platform::Sha256Digest& id) const {
     static const char* digits = "0123456789abcdef";
     std::string hex;
     for (const uint8_t b : id) { hex += digits[b >> 4]; hex += digits[b & 15]; }
-    return dir_ / hex.substr(0, 2) / (hex.substr(2) + ".expert");
+    return dir_ / hex.substr(0, 2) / (hex.substr(2) + ext_);
 }
 
 bool BlobStore::read(const platform::Sha256Digest& id, uint8_t* dst, size_t n) {
@@ -108,6 +108,68 @@ bool BlobStore::write(const platform::Sha256Digest& id, const uint8_t* data, siz
     return true;
 }
 
+fs::path BlobStore::path(const platform::Sha256Digest& id) {
+    if (!is_open()) return {};
+    const fs::path p = path_of(id);
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) return {};
+    fs::last_write_time(p, fs::file_time_type::clock::now(), ec);
+    return p;
+}
+
+bool BlobStore::begin_write(const platform::Sha256Digest& id, uint64_t n, Writer& w) {
+    w.abandon();
+    if (!is_open()) return false;
+    std::error_code ec;
+    const fs::space_info space = fs::space(dir_, ec);
+    if (ec || space.available < min_free_ + n) return false;
+    w.path_ = path_of(id);
+    fs::create_directories(w.path_.parent_path(), ec);
+    w.tmp_ = w.path_.parent_path() / (w.path_.stem().string() + "." + std::to_string(++serial_) + ".part");
+    w.f_ = open_file(w.tmp_, true);
+    w.h_ = platform::Sha256();
+    w.id_ = id;
+    w.n_ = n;
+    w.done_ = 0;
+    return w.f_ != nullptr;
+}
+
+bool BlobStore::Writer::append(const void* data, size_t n) {
+    if (f_ == nullptr) return false;
+    if (n > n_ - done_ || std::fwrite(data, 1, n, f_) != n) { abandon(); return false; }
+    h_.update(data, n);
+    done_ += n;
+    return true;
+}
+
+bool BlobStore::Writer::finish(bool* mismatch) {
+    if (mismatch != nullptr) *mismatch = false;
+    if (f_ == nullptr) return false;
+    if (done_ != n_) { abandon(); return false; }
+    if (h_.finish() != id_) {
+        if (mismatch != nullptr) *mismatch = true;
+        abandon();
+        return false;
+    }
+    bool ok = std::fflush(f_) == 0;
+    if (ok) drop_pages(f_, true);
+    ok = std::fclose(f_) == 0 && ok;
+    f_ = nullptr;
+    std::error_code ec;
+    if (ok) fs::last_write_time(tmp_, fs::file_time_type::clock::now(), ec);
+    if (ok) fs::rename(tmp_, path_, ec);
+    if (!ok || ec) { fs::remove(tmp_, ec); return false; }
+    return true;
+}
+
+void BlobStore::Writer::abandon() {
+    if (f_ == nullptr) return;
+    std::fclose(f_);
+    f_ = nullptr;
+    std::error_code ec;
+    fs::remove(tmp_, ec);
+}
+
 uint64_t BlobStore::prune() {
     if (!is_open()) return 0;
     struct File { fs::path path; uint64_t bytes; fs::file_time_type used; };
@@ -118,7 +180,7 @@ uint64_t BlobStore::prune() {
         std::error_code e2;
         if (!it->is_regular_file(e2) || e2) continue;
         const fs::path ext = it->path().extension();
-        if (ext != ".expert" && ext != ".part") continue;   // nothing else in the folder is ours
+        if (ext != ext_ && ext != ".part") continue;   // nothing else in the folder is ours
         const File f{it->path(), it->file_size(e2), it->last_write_time(e2)};
         if (e2) continue;
         if (ext == ".part") {   // no write runs during a prune: an interrupted one's

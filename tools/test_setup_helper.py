@@ -70,6 +70,29 @@ class Service(unittest.TestCase):
             self.assertFalse(net_helper.unit_path().exists())
             self.assertEqual("", net_helper.turn_off())                    # nothing there: nothing to do
 
+    def test_the_image_helper_beside_it(self):
+        calls: list = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": d}), \
+                mock.patch.object(net_helper, "systemctl", side_effect=lambda *a: calls.append(a) or done(0)):
+            image = (Path("/e/icarus-image"), net_helper.image_args(allow="10.0.0.2"))
+            self.assertEqual("", net_helper.turn_on(Path("/x"), ["/l"], [], image))
+            t = net_helper.unit_path(net_helper.IMAGE_UNIT).read_text(encoding="utf-8")
+            self.assertIn('ExecStart="/e/icarus-image" "--net-image-serve" "--port" "5557" "--allow" "10.0.0.2"\n', t)
+            self.assertIn("Description=Icarus image helper\n", t)
+            self.assertIn('Environment="LD_LIBRARY_PATH=/l"\n', t)
+            self.assertEqual([("daemon-reload",), ("enable", net_helper.UNIT), ("restart", net_helper.UNIT),
+                              ("enable", net_helper.IMAGE_UNIT), ("restart", net_helper.IMAGE_UNIT)], calls)
+            calls.clear()   # a PC without the image engine now: its service is taken out
+            self.assertEqual("", net_helper.turn_on(Path("/x"), [], []))
+            self.assertFalse(net_helper.unit_path(net_helper.IMAGE_UNIT).exists())
+            self.assertIn(("disable", "--now", net_helper.IMAGE_UNIT), calls)
+            self.assertEqual("", net_helper.turn_on(Path("/x"), [], [], image))
+            calls.clear()
+            self.assertEqual("", net_helper.turn_off())
+            self.assertEqual(("disable", "--now", net_helper.IMAGE_UNIT), calls[0])
+            self.assertFalse(net_helper.unit_path(net_helper.IMAGE_UNIT).exists())
+            self.assertFalse(net_helper.unit_path().exists())
+
     def test_a_failed_step_is_said(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": d}), \
                 mock.patch.object(net_helper, "systemctl", return_value=done(1, "", "no bus")):
@@ -117,6 +140,27 @@ class WindowsService(unittest.TestCase):
             self.assertFalse((net_helper.win_dir() / "helper.pid").exists())
             with mock.patch.object(net_helper, "WIN", True):
                 self.assertEqual("worker first\nworker again", net_helper.log())
+
+    def test_the_runner_keeps_the_image_helper_beside_the_worker(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {"LOCALAPPDATA": d}), \
+                mock.patch.object(net_helper, "win_set_run"), mock.patch.object(net_helper, "win_runner_pid", return_value=0), \
+                mock.patch.object(net_helper.subprocess, "Popen"):
+            self.assertEqual("", net_helper.win_turn_on(Path("C:/i/w.exe"), [], ["-p"],
+                                                        (Path("C:/i/icarus-image.exe"), net_helper.image_args())))
+            cfg = json.loads((net_helper.win_dir() / "helper.json").read_text(encoding="utf-8"))
+            self.assertEqual({"exe": str(Path("C:/i/icarus-image.exe")), "args": ["--net-image-serve", "--port", "5557"]},
+                             cfg["image"])
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {"LOCALAPPDATA": d}):
+            net_helper.win_dir().mkdir(parents=True)
+            # the runner: the image helper on its own thread, its own log; the worker's exit ends the runner
+            mark = Path(d) / "image-ran"
+            img = f"import pathlib; pathlib.Path({str(mark)!r}).touch(); print('image helper')"
+            cfg = {"exe": sys.executable, "args": ["-c", "import time; time.sleep(1.5)"],
+                   "image": {"exe": sys.executable, "args": ["-c", img]}}
+            (net_helper.win_dir() / "helper.json").write_text(json.dumps(cfg), encoding="utf-8")
+            self.assertEqual(0, net_helper.run_helper())
+            self.assertTrue(mark.exists())
+            self.assertIn("image helper", (net_helper.win_dir() / "image-helper.log").read_text(encoding="utf-8"))
 
     def test_the_firewall_rule_is_only_said(self):
         with mock.patch.object(net_helper, "WIN", True), mock.patch.object(net_helper.subprocess, "run") as run:

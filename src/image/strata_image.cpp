@@ -2182,7 +2182,14 @@ int upscale_main(int argc, char** argv) {
 
 }  // namespace
 
+#if defined(STRATA_NET_IMAGE)
+int net_image_serve_main(int argc, char** argv);   // net_image_serve.cpp: this PC as another's image helper
+#endif
+
 int main(int argc, char** argv) {
+#if defined(STRATA_NET_IMAGE)
+    if (argc >= 2 && std::string(argv[1]) == "--net-image-serve") return net_image_serve_main(argc, argv);
+#endif
     strata::core::route_stop_signals();   // a stop signal ends the engine after its GPU queues are drained
     // oneMath's rocBLAS backend times hipBLASLt's first algorithms on a shape's first product and keeps the fastest:
     // an image model's few shapes repeat every step (RX 9060 XT: its int8 products 20 to 40% faster), where the text
