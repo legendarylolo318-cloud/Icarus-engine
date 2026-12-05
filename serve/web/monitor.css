@@ -1,0 +1,79 @@
+/* SPDX-FileCopyrightText: 2026 Niko1221 and the Strata contributors */
+/* SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors */
+/* SPDX-License-Identifier: LGPL-3.0-or-later AND MIT */
+/* Icarus Monitor tab (2026-12-05 remake, sketch 10): the two columns — the Loaded Model card + the Usage 2×2 on
+   the left, the Helper PC list + the add-pair row on the right. Colours, type, radii and shadows come only from
+   tokens.css; the cards, badges, progress bars and sparklines are the Strata UI kit's components. */
+
+/* the two columns: the model's side takes the room, the helper column keeps a readable measure */
+.mon-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: var(--st-s-4); align-items: start; }
+.mon-col { display: flex; flex-direction: column; gap: var(--st-s-4); min-width: 0; }
+
+/* a section heading above a panel (Usage, Helper PC) — the card titles' quieter cousin */
+.mon-heading { font-size: var(--st-fs-sm); font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+               color: var(--st-ink-muted); margin-bottom: calc(var(--st-s-2) * -1); }
+
+/* -- the Loaded Model card -------------------------------------------------- */
+.loaded-card { gap: var(--st-s-3); }
+.loaded-card .badges { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.loaded-card__fields { display: flex; flex-wrap: wrap; gap: var(--st-s-2) var(--st-s-5);
+                       padding-top: var(--st-s-3); border-top: 1px solid var(--st-line-soft); }
+.loaded-card__field { display: flex; align-items: baseline; gap: var(--st-s-2); min-width: 0; }
+.loaded-card__value { font-family: var(--st-font-mono); font-size: var(--st-fs-sm); color: var(--st-ink-soft);
+                      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34ch; }
+
+/* -- the Usage 2×2 ----------------------------------------------------------- */
+.usage-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--st-s-3); }
+.usage-cell { display: flex; flex-direction: column; gap: var(--st-s-2); min-width: 0;
+              padding: var(--st-s-3); border: 1px solid var(--st-line-soft); border-radius: var(--st-r-md);
+              background: var(--st-surface); }
+.usage-cell__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--st-s-2); }
+.usage-cell__label { font-size: var(--st-fs-xs); font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+                     color: var(--st-ink-muted); }
+.usage-cell__value { font-family: var(--st-font-mono); font-size: var(--st-fs-sm); font-weight: 500;
+                     color: var(--st-ink); font-variant-numeric: tabular-nums; text-align: right; }
+.usage-cell__sub { font-size: var(--st-fs-xs); color: var(--st-ink-muted); overflow: hidden;
+                   text-overflow: ellipsis; white-space: nowrap; }
+.usage-cell .st-metric__spark { height: 32px; }
+.usage-bar { height: 6px; margin-top: 2px; }
+
+/* -- the Helper PC column ----------------------------------------------------- */
+.helper-panel { display: flex; flex-direction: column; gap: var(--st-s-3); }
+.helper-list { display: flex; flex-direction: column; gap: var(--st-s-3); }
+.helper-row { border: 1px solid var(--st-line-soft); border-radius: var(--st-r-md); background: var(--st-surface);
+              overflow: hidden; }
+.helper-row__head { display: flex; align-items: center; gap: var(--st-s-2); width: 100%; padding: var(--st-s-3);
+                    background: none; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.helper-row__head:hover { background: var(--st-surface-2); }
+.helper-row__head:focus-visible { outline: 2px solid var(--st-focus); outline-offset: -2px; }
+.helper-row__title { font-size: var(--st-fs-md); font-weight: 500; }
+.helper-badge--ok { background: var(--st-ready-tint); color: var(--st-ready-text); border-color: transparent; }
+.helper-row__sub { margin-left: auto; font-family: var(--st-font-mono); font-size: var(--st-fs-xs);
+                   color: var(--st-ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.helper-row__chev { flex: none; color: var(--st-ink-muted); transition: transform var(--st-dur) var(--st-ease); }
+.helper-row__chev--open { transform: rotate(90deg); }
+.helper-row__body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--st-s-3);
+                    padding: 0 var(--st-s-3) var(--st-s-3); }
+.helper-row__gpu { grid-column: 1 / -1; font-size: var(--st-fs-xs); }
+.helper-row__body .usage-cell { background: var(--st-surface-2); }
+
+/* the empty note, and the sketch's add-pair row (IP:PORT + pairing code) below the list */
+.helper-empty, .helper-add { border: 1px dashed var(--st-line); border-radius: var(--st-r-md);
+                             padding: var(--st-s-3); }
+.helper-empty { text-align: center; font-size: var(--st-fs-sm); }
+.helper-add { display: flex; flex-wrap: wrap; align-items: center; gap: var(--st-s-2); }
+.helper-add .st-input { flex: 1 1 120px; min-width: 0; font-family: var(--st-font-mono); font-size: var(--st-fs-sm); }
+.helper-add .st-btn { flex: none; }
+.helper-add__note { flex-basis: 100%; font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
+
+/* Part C (monitor-extras.js) containers keep their own look; a little air above them */
+#mon-role:not([hidden]), #mon-lb:not([hidden]), #mon-slots:not([hidden]) { margin-top: var(--st-s-4); }
+
+/* one column when the window is narrow: the helper list moves under the model's side */
+@media (max-width: 1100px) {
+  .mon-cols { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .usage-panel, .helper-row__body { grid-template-columns: minmax(0, 1fr); }
+  .loaded-card__value { max-width: 22ch; }
+}
