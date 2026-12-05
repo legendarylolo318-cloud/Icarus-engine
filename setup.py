@@ -6856,6 +6856,8 @@ def setup_images(a, gpu: dict, models_dir: Path, eng: Path, text_gb: float | Non
     QI = _qimage()
     exe = eng / IMAGE_EXE
     if not exe.exists():
+        exe = packaged_engine_dir() / IMAGE_EXE
+    if not exe.exists():
         fail(f"the image engine is missing ({exe})", "run setup again to compile the engine (it builds both)")
     choices = QI.parse_choices(a.images)
     training = getattr(a, "image_lora_training", None)
