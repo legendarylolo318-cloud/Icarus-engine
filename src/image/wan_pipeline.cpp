@@ -14,6 +14,9 @@
 #include "strata/image/umt5_encoder.hpp"
 #include "strata/image/wan_dit.hpp"
 #include "strata/image/wan_video_vae.hpp"
+#if defined(STRATA_NET_IMAGE)
+#include "strata/image/net_image_models.hpp"
+#endif
 
 #include <sycl/sycl.hpp>
 
@@ -206,13 +209,59 @@ std::vector<uint8_t> WanVideoPipeline::generate(const WanVideoRequest& r, WanVid
     auto run_expert = [&](const std::string& path, const std::vector<float>& sigmas, bool guided, float cfg,
                           int done_before, double& open_s, double& run_s) {
         if (sigmas.size() < 2) return;
+        const int n = guided ? 2 : 1;
         auto ta = clock_t_::now();
         WanDit dit;
+        std::unique_ptr<WanDit> tail_dit;
+        std::vector<float> hid_buf, out_buf;
+#if defined(STRATA_NET_IMAGE)
+        std::unique_ptr<WanNetHost> remote;
+        bool use_remote = false;
+        if (net_link_ && net_link_->connected()) {
+            WanDit dry;
+            if (dry.open(path, nullptr, err, true)) {
+                const uint64_t act_est = dry.activation_bytes(T, n, 0) + 2ull * N * 4 * (uint64_t) (n + 1);
+                auto host = std::make_unique<WanNetHost>();
+                std::string rerr;
+                const auto log = [](const std::string& m) {
+                    std::fprintf(stderr, "image engine (Wan): %s\n", m.c_str());
+                };
+                if (host->open(net_link_, path, T, n, act_est, rerr, log) && host->active()) {
+                    remote = std::move(host);
+                    use_remote = true;
+                } else if (!rerr.empty()) {
+                    std::fprintf(stderr, "image engine (Wan): helper unavailable (%s), running locally\n",
+                                 rerr.c_str());
+                }
+            }
+        }
+        if (use_remote) {
+            if (!dit.open_range(path, 0, remote->split(), s_, err)) throw std::runtime_error(err);
+        } else {
+            if (!dit.open(path, s_, err)) throw std::runtime_error(err);
+        }
+#else
         if (!dit.open(path, s_, err)) throw std::runtime_error(err);
+#endif
         open_s = since(ta);
-        const int n = guided ? 2 : 1;
         dit.set_context(0, pos.data(), (int64_t) pos.size() / C_text);
         if (guided) dit.set_context(1, neg.data(), (int64_t) neg.size() / C_text);
+#if defined(STRATA_NET_IMAGE)
+        if (use_remote) {
+            std::string rerr;
+            bool ok = remote->set_context(0, pos.data(), (int64_t) pos.size() / C_text, C_text, rerr);
+            if (ok && guided) ok = remote->set_context(1, neg.data(), (int64_t) neg.size() / C_text, C_text, rerr);
+            if (!ok) {
+                std::fprintf(stderr, "image engine (Wan): helper context failed (%s), falling back locally\n",
+                             rerr.c_str());
+                use_remote = false;
+                if (!remote->open_fallback(remote->split(), remote->blocks(), s_, tail_dit, err))
+                    throw std::runtime_error(err);
+                tail_dit->set_context(0, pos.data(), (int64_t) pos.size() / C_text);
+                if (guided) tail_dit->set_context(1, neg.data(), (int64_t) neg.size() / C_text);
+            }
+        }
+#endif
         // the MLP in bands until the activations take at most half the room, the blocks in the rest
         uint64_t room = room_now();
         int64_t rows = 0;
@@ -221,12 +270,44 @@ std::vector<uint8_t> WanVideoPipeline::generate(const WanVideoRequest& r, WanVid
         dit.set_mlp_rows(rows);
         const uint64_t act = dit.activation_bytes(T, n, rows) + 2ull * N * 4 * (uint64_t) (n + 1);   // + the sampler's
         dit.set_block_budget(std::max(dit.block_min(), std::min(dit.block_bytes(), room > act ? room - act : 0)));
+        if (tail_dit) {
+            tail_dit->set_mlp_rows(rows);
+            tail_dit->set_block_budget(tail_dit->block_min());
+        }
         std::fprintf(stderr, "image engine (Wan): %s: %d blocks, %d resident, the MLP %s, %d steps\n",
                      path.c_str(), dit.blocks(), dit.resident_blocks(),
                      rows == 0 ? "whole" : (std::to_string(rows) + " rows a band").c_str(), (int) sigmas.size() - 1);
         ta = clock_t_::now();
         FlowForward fwd = [&](const float* xx, float sigma, int nn, float* out) {
-            dit.forward(xx, y.get(), sigma * 1000.f, F, h, w, nn, out);
+            const float t_val = sigma * 1000.f;
+#if defined(STRATA_NET_IMAGE)
+            if (use_remote || tail_dit) {
+                const int64_t C = dit.hidden();
+                hid_buf.resize((size_t) (nn * T * C));
+                out_buf.resize((size_t) (nn * T * 64));
+                dit.forward_head(xx, y.get(), t_val, F, h, w, nn, hid_buf.data());
+                if (use_remote) {
+                    std::string rerr;
+                    if (!remote->step_pipeline(hid_buf.data(), T, C, F, h, w, nn, t_val, out_buf.data(), rerr)) {
+                        std::fprintf(stderr, "image engine (Wan): helper dropped (%s), finishing locally\n",
+                                     rerr.c_str());
+                        use_remote = false;
+                        if (!remote->open_fallback(remote->split(), remote->blocks(), s_, tail_dit, err))
+                            throw std::runtime_error(err);
+                        tail_dit->set_mlp_rows(rows);
+                        tail_dit->set_block_budget(tail_dit->block_min());
+                        tail_dit->set_context(0, pos.data(), (int64_t) pos.size() / C_text);
+                        if (guided) tail_dit->set_context(1, neg.data(), (int64_t) neg.size() / C_text);
+                        tail_dit->forward_tail(hid_buf.data(), t_val, F, h, w, nn, out_buf.data());
+                    }
+                } else {
+                    tail_dit->forward_tail(hid_buf.data(), t_val, F, h, w, nn, out_buf.data());
+                }
+                gpu::copy(out, out_buf.data(), out_buf.size() * sizeof(float));
+                return;
+            }
+#endif
+            dit.forward(xx, y.get(), t_val, F, h, w, nn, out);
         };
         auto step = [&](int i, int) { return r.step ? r.step(done_before + i, all) : true; };
         flow_sample(s_, fwd, x.get(), N, n, sigmas, cfg, false, r.shift, r.seed, step, {}, {}, nullptr, {}, true);

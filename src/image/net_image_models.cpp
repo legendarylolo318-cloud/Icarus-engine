@@ -443,6 +443,7 @@ void MultiModelNetStageRunner::release() {
     if (anima_) { anima_->drop_blocks(); anima_->drop_activations(); }
     if (qi_vae_) qi_vae_->drop_scratch();
     if (mf_vae_) mf_vae_->drop_scratch();
+    if (wan_) { wan_->drop_blocks(); wan_->drop_activations(); }
     if (s_ != nullptr) gpu::stream_sync(s_);
     qi_.reset();
     mf_.reset();
@@ -450,6 +451,7 @@ void MultiModelNetStageRunner::release() {
     anima_.reset();
     qi_vae_.reset();
     mf_vae_.reset();
+    wan_.reset();
     kind_ = net::ModelKind::test;
     cfg_dim_ = 0;
 }
@@ -523,6 +525,16 @@ bool MultiModelNetStageRunner::load(const net::LoadSpec& spec, const std::vector
             out.vram_used = v->weight_bytes();
             mf_vae_ = std::move(v);
         }
+        return true;
+    }
+    if (kind_ == net::ModelKind::wan) {
+        auto d = std::make_unique<WanDit>();
+        if (!d->open_range(path, (int) spec.layer_begin, (int) spec.layer_end, s_, err)) return false;
+        const uint64_t keep = avail > (2ull << 30) ? avail - (2ull << 30) : d->block_min();
+        d->set_block_budget(std::clamp(keep, d->block_min(), d->block_bytes()));
+        out.vram_used = d->weight_bytes() + d->blocks_vram();
+        out.resident = (uint32_t) d->resident_blocks();
+        wan_ = std::move(d);
         return true;
     }
     err = "unsupported model kind " + std::to_string(spec.kind);
@@ -712,8 +724,177 @@ bool MultiModelNetStageRunner::run(uint32_t stage, const std::vector<uint8_t>& m
         }
     }
 
+    if (kind_ == net::ModelKind::wan) {
+        if (!wan_) { err = "no Wan 2.2 DiT loaded"; return false; }
+        if (stage == 1) {
+            int32_t idx = 0;
+            int64_t rows = 0, dim = 0;
+            if (!r.get(idx) || !r.get(rows) || !r.get(dim) || idx < 0 || idx > 1 || rows < 0 ||
+                (int64_t) in.size() < rows * dim) {
+                err = "malformed Wan context";
+                return false;
+            }
+            wan_->set_context(idx, in.data(), rows);
+            out.clear();
+            return true;
+        }
+        if (stage == 2) {
+            int64_t F = 0, h = 0, w = 0;
+            int32_t n = 0;
+            float t = 0.f;
+            if (!r.get(F) || !r.get(h) || !r.get(w) || !r.get(n) || !r.get(t) || n < 1 || n > 2) {
+                err = "malformed Wan step";
+                return false;
+            }
+            const int64_t T = F * h * w;
+            if ((int64_t) in.size() < (int64_t) n * T * wan_->hidden()) {
+                err = "short Wan hidden state";
+                return false;
+            }
+            out.assign((size_t) (n * T * 64), 0.f);
+            try {
+                wan_->forward_tail(in.data(), t, F, h, w, n, out.data());
+            } catch (const std::exception& e) {
+                err = e.what();
+                return false;
+            }
+            return true;
+        }
+    }
+
     err = "unsupported stage " + std::to_string(stage);
     return false;
+}
+
+// ------------------------------------------------------------------ WanNetHost ---------------------------------------
+
+bool WanNetHost::open(std::shared_ptr<NetImageLink> link, const std::string& dit, int64_t T, int n_ctx,
+                      uint64_t act_vram, std::string& err, const std::function<void(const std::string&)>& log) {
+    link_ = std::move(link);
+    dit_path_ = dit;
+    log_ = log;
+    active_ = false;
+    const NetImageOptions& o = link_->options();
+
+    WanDit dry;
+    if (!dry.open_range(dit, 0, -1, nullptr, err, true)) return false;
+    n_ = dry.total_blocks();
+    if (n_ < 2) {
+        err = dit + ": fewer than 2 blocks";
+        return false;
+    }
+    if (o.split > 0 && (o.split < 1 || o.split >= n_)) {
+        err = "--net-image-split " + std::to_string(o.split) + ": must be between 1 and " + std::to_string(n_ - 1);
+        return false;
+    }
+
+    net::PlanRequest req;
+    req.requested = o.split > 0 ? net::SplitMode::pipeline : o.mode;
+    req.forced_k = o.split > 0 ? (int) o.split : -1;
+    req.model.layers = n_;
+    req.model.uniform_stream_bytes = dry.block_bytes() / (uint64_t) n_;
+    req.model.fixed_vram = dry.weight_bytes();
+    req.model.activation_vram = act_vram;
+    req.model.supports_pipeline = true;
+    req.model.pipeline_wire_bytes = (int64_t) n_ctx * T * dry.hidden() * (int64_t) cn::wire_size(o.wire);
+
+    size_t vfree = 0, vtotal = 0;
+    gpu::mem_info(&vfree, &vtotal);
+    req.host.vram_free = vfree;
+    req.host.ram_free = host_ram_available();
+    req.helper.connected = link_->connected();
+    req.helper.vram_free = link_->info().vram_free;
+    req.helper.ram_free = link_->info().ram_free;
+    req.helper.link = link_->link_speed();
+    req.helper.link_slow = link_->slow();
+
+    const net::PlanDecision d = net::plan_image_split(req);
+    reason_ = d.reason;
+    if (d.mode != net::SplitMode::pipeline) {
+        if (o.split > 0 || o.mode == net::SplitMode::pipeline) {
+            err = "the image helper cannot run pipeline split: " + d.reason;
+            return false;
+        }
+        k_ = n_;
+        if (log) log("image helper not used: " + d.reason + " (running locally)");
+        return true;
+    }
+    k_ = d.k;
+
+    platform::Sha256Digest fid{};
+    uint64_t fsz = 0;
+    const std::filesystem::path cache = core::BlobStore::default_dir("image");
+    if (!net::hash_file_cached(dit, cache.empty() ? cache : cache / "hashes", fid, fsz, err)) return false;
+
+    net::LoadSpec spec;
+    spec.model = fid;
+    spec.kind = (uint32_t) net::ModelKind::wan;
+    spec.layer_begin = (uint32_t) k_;
+    spec.layer_end = (uint32_t) n_;
+    spec.shards.push_back({fid, fsz});
+
+    if (log)
+        log("image helper " + o.helper + ": Wan 2.2 blocks " + std::to_string(k_) + " to " + std::to_string(n_ - 1) +
+            " of " + std::to_string(n_));
+
+    const net::ShardSource src = [&](uint32_t idx, uint64_t off, uint64_t n, uint8_t* dst, std::string& e) {
+        return stream_single_file(dit, idx, off, n, dst, e);
+    };
+    if (!link_->load(spec, src, loaded_, err)) {
+        if (o.mode == net::SplitMode::auto_mode && o.split == 0) {
+            k_ = n_;
+            if (log) log("image helper load failed (" + err + "); running locally");
+            err.clear();
+            return true;
+        }
+        return false;
+    }
+    active_ = true;
+    return true;
+}
+
+bool WanNetHost::set_context(int i, const float* states, int64_t rows, int64_t dim, std::string& err) {
+    if (!active_ || !link_ || !link_->connected()) { err = "image helper offline"; return false; }
+    std::vector<uint8_t> meta;
+    cn::put<int32_t>(meta, (int32_t) i);
+    cn::put<int64_t>(meta, rows);
+    cn::put<int64_t>(meta, dim);
+    if (!link_->run(1, meta, states, (size_t) (rows * dim), nullptr, 0, cn::Wire::F32, false, err)) {
+        link_->lose(err);
+        return false;
+    }
+    return true;
+}
+
+bool WanNetHost::step_pipeline(const float* hid_in, int64_t T, int64_t C, int64_t F, int64_t h, int64_t w, int n,
+                               float t, float* out_host, std::string& err) {
+    if (!active_ || !link_ || !link_->connected()) { err = "image helper offline"; return false; }
+    std::vector<uint8_t> meta;
+    cn::put<int64_t>(meta, F);
+    cn::put<int64_t>(meta, h);
+    cn::put<int64_t>(meta, w);
+    cn::put<int32_t>(meta, (int32_t) n);
+    cn::put<float>(meta, t);
+    net::RunStats st;
+    const size_t in_n = (size_t) (n * T * C);
+    const size_t out_n = (size_t) (n * T * 64);
+    const NetImageOptions& o = link_->options();
+    if (!link_->run(2, meta, hid_in, in_n, out_host, out_n, o.wire, o.zstd, err, &st)) {
+        link_->lose(err);
+        return false;
+    }
+    wire_s_ += (st.ms - st.helper_ms) / 1000.0;
+    helper_s_ += st.helper_ms / 1000.0;
+    net_bytes_ += st.sent + st.received;
+    return true;
+}
+
+bool WanNetHost::open_fallback(int K, int N, void* stream, std::unique_ptr<WanDit>& out, std::string& err) {
+    active_ = false;
+    auto d = std::make_unique<WanDit>();
+    if (!d->open_range(dit_path_, K, N, stream, err)) return false;
+    out = std::move(d);
+    return true;
 }
 
 }  // namespace strata::image

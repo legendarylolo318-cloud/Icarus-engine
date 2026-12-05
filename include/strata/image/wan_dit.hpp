@@ -44,6 +44,18 @@
 namespace strata::image {
 
 class WanFile;
+class WanDit;
+
+/// Optional remote tail runner for a Wan 2.2 DiT expert (blocks [K, N) + head on the image helper).
+class WanRemote {
+public:
+    virtual ~WanRemote() = default;
+    virtual bool set_context(int i, const float* states, int64_t rows, int64_t dim, std::string& err) = 0;
+    virtual bool step_pipeline(const float* hid_in, int64_t T, int64_t C, int64_t F, int64_t h, int64_t w, int n,
+                               float t, float* out_host, std::string& err) = 0;
+    virtual bool open_fallback(int K, int N, void* stream, std::unique_ptr<WanDit>& out, std::string& err) = 0;
+    virtual uint64_t net_mib() const { return 0; }
+};
 
 /// The path is a safetensors file of a Wan DiT (an expert of Wan 2.2's, or Wan 2.1's), with or without a prefix.
 bool wan_is_dit(const std::string& path);
@@ -63,6 +75,10 @@ public:
     /// `dry`: read for its sizes only.  `max_blocks`: the first blocks only (a parity check's few; 0: all).
     bool open(const std::string& path, void* stream, std::string& err, bool dry = false, int max_blocks = 0);
 
+    /// Open only blocks [block_begin, block_end) (block_end < 0: to the end of the model), for two-PC pipeline split.
+    bool open_range(const std::string& path, int block_begin, int block_end, void* stream, std::string& err,
+                    bool dry = false);
+
     /// Context i (0: the prompt, 1: the negative prompt): the text encoder's states [rows][text_dim()] (host FP32,
     /// rows <= 512), padded to 512 rows and through text_embedding, kept on the GPU.
     void set_context(int i, const float* states, int64_t rows);
@@ -73,12 +89,22 @@ public:
     /// F h w, for the contexts 0 .. n - 1 (n 1 or 2).  `skip`: blocks left out (a parity check's few blocks).
     void forward(const float* x, const float* y, float t, int64_t F, int64_t h, int64_t w, int n, float* out,
                  const std::vector<int>* skip = nullptr);
+
+    /// Pipeline head: patch embed + blocks [0, K) -> host hidden state [n * T * C] (FP32).
+    void forward_head(const float* x, const float* y, float t, int64_t F, int64_t h, int64_t w, int n,
+                      float* hid_out_host);
+
+    /// Pipeline tail: host hidden state [n * T * C] (FP32) -> blocks [K, N) + head -> host velocity [n * T * 64].
+    void forward_tail(const float* hid_in_host, float t, int64_t F, int64_t h, int64_t w, int n, float* out_host);
+
     void swap_context() { std::swap(ctx_[0], ctx_[1]); }
 
     int64_t hidden() const { return C_; }
     int64_t in_channels() const { return in_ch_; }
     int64_t text_dim() const { return text_dim_; }
     int blocks() const { return (int) blocks_.size(); }
+    int total_blocks() const { return total_blocks_; }
+    int block_begin() const { return block_begin_; }
     bool w8a8() const { return w8_; }
     uint64_t block_bytes() const { return blocks_stream_.total(); }
     uint64_t block_min() const { return blocks_stream_.min_budget(); }
@@ -118,6 +144,8 @@ private:
     void ensure(int64_t T, int n);
     void rope_tables(int64_t F, int64_t h, int64_t w);
     void time_embedding(float t);
+    void run_blocks(int64_t T, int n, float t, const std::vector<int>* skip);
+    void run_head(int64_t T, int n, float* out);
     void drop_kv();
 
     std::unique_ptr<WanFile> file_;
@@ -129,6 +157,7 @@ private:
     int64_t scratch_ = 0;
     DitProducts prod_{&gemm_, &allocs_, &s_, "image engine (Wan DiT)"};
     bool dry_ = false, w8_ = false;
+    int total_blocks_ = 0, block_begin_ = 0;
     int64_t C_ = 5120, F_ = 13824, heads_ = 40, hd_ = 128, lat_ = 16, in_ch_ = 36, text_dim_ = 4096, freq_dim_ = 256;
     int64_t in_cols_ = 160;   // the patch embedder's columns: in_ch x 4 rounded up to 32, the rest zero
     // the parts outside the blocks, FP16 on the GPU, their biases FP32

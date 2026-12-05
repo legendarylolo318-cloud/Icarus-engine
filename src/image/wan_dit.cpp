@@ -92,6 +92,11 @@ WanDit::~WanDit() {
 }
 
 bool WanDit::open(const std::string& path, void* stream, std::string& err, bool dry, int max_blocks) {
+    return open_range(path, 0, max_blocks > 0 ? max_blocks : -1, stream, err, dry);
+}
+
+bool WanDit::open_range(const std::string& path, int block_begin, int block_end, void* stream, std::string& err,
+                        bool dry) {
     try {
         s_ = stream;
         dry_ = dry;
@@ -123,9 +128,15 @@ bool WanDit::open(const std::string& path, void* stream, std::string& err, bool 
         heads_ = C_ / hd_;
         if (C_ % hd_ != 0 || tp_.n != 6 * C_ || head_.n != 4 * lat_ || te2_.n != C_ || t2_.n != C_)
             throw std::runtime_error(std::string(kWhat) + ": an unexpected shape");
-        for (int i = 0; max_blocks <= 0 || i < max_blocks; ++i) {
+        total_blocks_ = 0;
+        while (f.find("blocks." + std::to_string(total_blocks_) + ".self_attn.q.weight") != nullptr) ++total_blocks_;
+        if (total_blocks_ == 0) throw std::runtime_error(std::string(kWhat) + ": no blocks");
+        if (block_end < 0 || block_end > total_blocks_) block_end = total_blocks_;
+        if (block_begin < 0 || block_begin >= block_end)
+            throw std::runtime_error(std::string(kWhat) + ": invalid block range");
+        block_begin_ = block_begin;
+        for (int i = block_begin; i < block_end; ++i) {
             const std::string p = "blocks." + std::to_string(i) + ".";
-            if (f.find(p + "self_attn.q.weight") == nullptr) break;
             Block b;
             const std::vector<std::pair<W*, std::string>> items = {
                 {&b.sq, "self_attn.q"}, {&b.sk, "self_attn.k"}, {&b.sv, "self_attn.v"}, {&b.so, "self_attn.o"},
@@ -414,22 +425,12 @@ void WanDit::time_embedding(float t) {
     product(m16_, nullptr, tp_, nullptr, e0_, 1, b_tp_);
 }
 
-void WanDit::forward(const float* x, const float* y, float t, int64_t F, int64_t h, int64_t w, int n, float* out,
-                     const std::vector<int>* skip) {
-    const int64_t T = F * h * w, C = C_, R = n * T, L = kTextRows, TV = 4 * lat_;
-    for (int i = 0; i < n; ++i)
-        if (ctx_[i].rows <= 0) throw std::runtime_error(std::string(kWhat) + ": a context not set");
-    ensure(T, n);
-    rope_tables(F, h, w);
-    // the patches through the embedder (each context's rows the same at the start)
-    patch_rows16(x, y, T, in_cols_, h16_, s_);
-    product(h16_, nullptr, pe_, nullptr, x_, T, b_pe_);
-    for (int i = 1; i < n; ++i) gpu::copy_async(x_ + i * T * C, x_, (size_t) (T * C) * 4, s_);
-    time_embedding(t);
+void WanDit::run_blocks(int64_t T, int n, float t, const std::vector<int>* skip) {
+    const int64_t C = C_, R = n * T, L = kTextRows;
     if (t > last_t_) kmean_.reset();   // a new video: K's means made again
     last_t_ = t;
     for (int bi = 0; bi < (int) blocks_.size(); ++bi) {
-        if (skip != nullptr && std::find(skip->begin(), skip->end(), bi) != skip->end()) continue;
+        if (skip != nullptr && std::find(skip->begin(), skip->end(), block_begin_ + bi) != skip->end()) continue;
         const Block& b = blocks_[(size_t) bi];
         const uint8_t* base = blocks_stream_.begin(bi);
         auto f = [base](uint64_t o) { return reinterpret_cast<const float*>(base + o); };
@@ -500,6 +501,10 @@ void WanDit::forward(const float* x, const float* y, float t, int64_t F, int64_t
         }
         blocks_stream_.end(bi);
     }
+}
+
+void WanDit::run_head(int64_t T, int n, float* out) {
+    const int64_t C = C_, TV = 4 * lat_;
     // the head: its modulation [2][C] plus e (shift, scale), each context's rows normed, projected to the patch's
     // values, written back in the tokens' order
     gpu::copy_async(fmod_, head_mod_, (size_t) (2 * C) * 4, s_);
@@ -510,6 +515,52 @@ void WanDit::forward(const float* x, const float* y, float t, int64_t F, int64_t
         product(h16_, rs_, head_, nullptr, a_, T, b_head_);
         patch_to_tokens(a_, T, lat_, out + i * T * TV, s_);
     }
+}
+
+void WanDit::forward(const float* x, const float* y, float t, int64_t F, int64_t h, int64_t w, int n, float* out,
+                     const std::vector<int>* skip) {
+    const int64_t T = F * h * w, C = C_;
+    for (int i = 0; i < n; ++i)
+        if (ctx_[i].rows <= 0) throw std::runtime_error(std::string(kWhat) + ": a context not set");
+    ensure(T, n);
+    rope_tables(F, h, w);
+    patch_rows16(x, y, T, in_cols_, h16_, s_);
+    product(h16_, nullptr, pe_, nullptr, x_, T, b_pe_);
+    for (int i = 1; i < n; ++i) gpu::copy_async(x_ + i * T * C, x_, (size_t) (T * C) * 4, s_);
+    time_embedding(t);
+    run_blocks(T, n, t, skip);
+    run_head(T, n, out);
+}
+
+void WanDit::forward_head(const float* x, const float* y, float t, int64_t F, int64_t h, int64_t w, int n,
+                          float* hid_out_host) {
+    const int64_t T = F * h * w, C = C_;
+    for (int i = 0; i < n; ++i)
+        if (ctx_[i].rows <= 0) throw std::runtime_error(std::string(kWhat) + ": a context not set");
+    ensure(T, n);
+    rope_tables(F, h, w);
+    patch_rows16(x, y, T, in_cols_, h16_, s_);
+    product(h16_, nullptr, pe_, nullptr, x_, T, b_pe_);
+    for (int i = 1; i < n; ++i) gpu::copy_async(x_ + i * T * C, x_, (size_t) (T * C) * 4, s_);
+    time_embedding(t);
+    run_blocks(T, n, t, nullptr);
+    gpu::copy_async(hid_out_host, x_, (size_t) (n * T * C) * 4, s_);
+    gpu::stream_sync(s_);
+}
+
+void WanDit::forward_tail(const float* hid_in_host, float t, int64_t F, int64_t h, int64_t w, int n, float* out_host) {
+    const int64_t T = F * h * w, C = C_, TV = 4 * lat_;
+    for (int i = 0; i < n; ++i)
+        if (ctx_[i].rows <= 0) throw std::runtime_error(std::string(kWhat) + ": a context not set");
+    ensure(T, n);
+    rope_tables(F, h, w);
+    gpu::copy_async(x_, hid_in_host, (size_t) (n * T * C) * 4, s_);
+    time_embedding(t);
+    run_blocks(T, n, t, nullptr);
+    // Reuse o32_ (at least n * T * C >= n * T * 64) as device scratch for the velocity output, then copy to host.
+    run_head(T, n, o32_);
+    gpu::copy_async(out_host, o32_, (size_t) (n * T * TV) * 4, s_);
+    gpu::stream_sync(s_);
 }
 
 }  // namespace strata::image

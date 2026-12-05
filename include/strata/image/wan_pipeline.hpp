@@ -21,10 +21,15 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace strata::image {
+
+#if defined(STRATA_NET_IMAGE)
+class NetImageLink;
+#endif
 
 /// Wan's sigmas for its dpm++ solver (wan/utils/fm_solvers.py's get_sampling_sigmas): `steps` of them from 1 down,
 /// shifted, then the terminal 0.
@@ -66,9 +71,17 @@ public:
     /// The video's frames, RGB8 [frames][height][width][3].
     std::vector<uint8_t> generate(const WanVideoRequest& r, WanVideoTimes* times = nullptr);
 
+#if defined(STRATA_NET_IMAGE)
+    /// Optional image helper link: when connected, plan_image_split decides whether to run locally or split blocks.
+    void set_net(std::shared_ptr<NetImageLink> link) { net_link_ = std::move(link); }
+#endif
+
 private:
     std::string high_, low_, text_, vae_;
     void* s_ = nullptr;
+#if defined(STRATA_NET_IMAGE)
+    std::shared_ptr<NetImageLink> net_link_;
+#endif
 };
 
 }  // namespace strata::image

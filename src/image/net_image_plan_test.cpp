@@ -136,6 +136,26 @@ int main() {
         check(d.mode == inet::SplitMode::offload, "auto falls back to offload when local VRAM cannot fit");
     }
 
+    // 8. Wan 2.2 A14B (40 uniform blocks, ~350 MiB each): stays local on a 24 GB GPU, splits on a tight 8 GB host.
+    {
+        inet::PlanRequest r;
+        r.model.layers = 40;
+        r.model.uniform_stream_bytes = 350ull << 20;
+        r.model.fixed_vram = 256ull << 20;
+        r.model.activation_vram = 2ull << 30;
+        r.model.supports_pipeline = true;
+        r.model.pipeline_wire_bytes = 2ll * 2280 * 5120 * 2;
+        r.host = {24ull << 30, 32ull << 30, 4ull << 30, 20.0, 3.0, 0.0, 0.0};
+        r.helper = {true, 8ull << 30, 16ull << 30, 2ull << 30, 10.0, 1.5, 0.0, 0.0, {0.2, 112.0}, false};
+        const auto d_big = inet::plan_image_split(r);
+        check(d_big.mode == inet::SplitMode::off, "Wan 2.2 stays local on a 24 GB GPU");
+
+        r.host = {8ull << 30, 8ull << 30, 2ull << 30, 20.0, 0.5, 0.0, 0.0};
+        const auto d_small = inet::plan_image_split(r);
+        check(d_small.mode == inet::SplitMode::pipeline && d_small.k > 0 && d_small.k < 40,
+              "Wan 2.2 splits across helper when host VRAM+RAM would spill to disk");
+    }
+
     if (g_failures != 0) std::fprintf(stderr, "net_image_plan_test: %d failure(s)\n", g_failures);
     else std::printf("net_image_plan_test: all checks passed\n");
     return g_failures == 0 ? 0 : 1;

@@ -60,7 +60,7 @@ struct LoadSpec {
     std::vector<Shard> shards;        ///< in order: the files the share is built from (a layer range: one a layer)
 };
 enum class ModelKind : uint32_t {
-    test = 0, hunyuanimage3 = 1, qi = 2, moss = 3, mf = 4, anima = 5, component = 6
+    test = 0, hunyuanimage3 = 1, qi = 2, moss = 3, mf = 4, anima = 5, component = 6, wan = 7
 };
 /// The model's name as the helper's log shows it ("an unknown model" for one this build does not know).
 inline const char* model_kind_name(uint32_t k) {
@@ -72,6 +72,7 @@ inline const char* model_kind_name(uint32_t k) {
     case ModelKind::mf: return "Mage-Flow";
     case ModelKind::anima: return "Anima";
     case ModelKind::component: return "VAE decoder";
+    case ModelKind::wan: return "Wan 2.2";
     }
     return "an unknown model";
 }

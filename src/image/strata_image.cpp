@@ -1935,6 +1935,9 @@ int serve(si::ImagePipeline& p) {
                 detectors.release(true);
                 control.release();
                 si::WanVideoPipeline wp;
+#if defined(STRATA_NET_IMAGE)
+                if (g_net_link) wp.set_net(g_net_link);
+#endif
                 std::string werr;
                 const std::string vae_path = vae_p == "-" ? std::string() : decoded_path(vae_p);
                 if (!wp.open(decoded_path(high_p), decoded_path(low_p), decoded_path(text_p), vae_path, werr))
