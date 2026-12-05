@@ -119,6 +119,7 @@ private:
 
 class WanNetHost : public WanRemote {
 public:
+    ~WanNetHost() override;
     bool open(std::shared_ptr<NetImageLink> link, const std::string& dit, int64_t T, int n_ctx, uint64_t act_vram,
               std::string& err, const std::function<void(const std::string&)>& log = {});
 

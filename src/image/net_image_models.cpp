@@ -7,6 +7,7 @@
 #include "strata/core/blob_store.hpp"
 #include "strata/core/gpu.hpp"
 #include "strata/image/img_start.hpp"
+#include "strata/platform/env.hpp"
 #include "strata/platform/memory.hpp"
 
 #include <algorithm>
@@ -38,6 +39,16 @@ uint64_t host_ram_available() {
     uint64_t free_b = 0, cached_b = 0;
     platform::free_and_cached(free_b, cached_b);
     return free_b + cached_b;
+}
+
+uint64_t host_vram_available() {
+    size_t vfree = 0, vtotal = 0;
+    gpu::mem_info(&vfree, &vtotal);
+    if (const char* lim = strata::env_get("VRAM_LIMIT_MIB"); lim != nullptr) {
+        const uint64_t cap = (uint64_t) std::max<long long>(0, std::atoll(lim)) << 20;
+        if (cap > 0) vfree = std::min<size_t>(vfree, (size_t) cap);
+    }
+    return vfree;
 }
 
 }  // namespace
@@ -74,9 +85,7 @@ bool QiNetHost::open(std::shared_ptr<NetImageLink> link, const std::string& dit,
     req.model.supports_pipeline = true;
     req.model.pipeline_wire_bytes = (int64_t) 4096 * dry.hidden() * (int64_t) cn::wire_size(o.wire);
 
-    size_t vfree = 0, vtotal = 0;
-    gpu::mem_info(&vfree, &vtotal);
-    req.host.vram_free = vfree;
+    req.host.vram_free = host_vram_available();
     req.host.ram_free = host_ram_available();
     req.helper.connected = link_->connected();
     req.helper.vram_free = link_->info().vram_free;
@@ -229,9 +238,7 @@ bool CfgNetHost::open(std::shared_ptr<NetImageLink> link, net::ModelKind kind, c
     req.model.cfg_wire_bytes = (int64_t) (4 << 20);
     req.model.local_compute_ms = 1200.0;   // only the plan's printed estimate: auto mode times both sides (adaptive)
 
-    size_t vfree = 0, vtotal = 0;
-    gpu::mem_info(&vfree, &vtotal);
-    req.host.vram_free = vfree;
+    req.host.vram_free = host_vram_available();
     req.host.ram_free = host_ram_available();
     req.helper.connected = link_->connected();
     req.helper.vram_free = link_->info().vram_free;
@@ -768,6 +775,13 @@ bool MultiModelNetStageRunner::run(uint32_t stage, const std::vector<uint8_t>& m
 
 // ------------------------------------------------------------------ WanNetHost ---------------------------------------
 
+WanNetHost::~WanNetHost() {
+    if (active_ && link_ && link_->connected()) {
+        std::string ignore;
+        link_->release(ignore);
+    }
+}
+
 bool WanNetHost::open(std::shared_ptr<NetImageLink> link, const std::string& dit, int64_t T, int n_ctx,
                       uint64_t act_vram, std::string& err, const std::function<void(const std::string&)>& log) {
     link_ = std::move(link);
@@ -798,9 +812,7 @@ bool WanNetHost::open(std::shared_ptr<NetImageLink> link, const std::string& dit
     req.model.supports_pipeline = true;
     req.model.pipeline_wire_bytes = (int64_t) n_ctx * T * dry.hidden() * (int64_t) cn::wire_size(o.wire);
 
-    size_t vfree = 0, vtotal = 0;
-    gpu::mem_info(&vfree, &vtotal);
-    req.host.vram_free = vfree;
+    req.host.vram_free = host_vram_available();
     req.host.ram_free = host_ram_available();
     req.helper.connected = link_->connected();
     req.helper.vram_free = link_->info().vram_free;
