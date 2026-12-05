@@ -90,7 +90,8 @@ class WhichRocm(unittest.TestCase):
 
     def test_without_amds_own_rocm_the_distribution_is_asked_for(self):
         self.assertEqual(self.roots(), [])
-        self.assertFalse(setup.amd_runtime_ok(GFX))
+        with mock.patch.object(setup, "rocm_roots", return_value=self.roots()):   # not this PC's own /opt/rocm
+            self.assertFalse(setup.amd_runtime_ok(GFX))
 
     def test_a_short_tree_or_another_soname_leaves_the_distribution_asked_for(self):
         make_rocm_tree(self.opt, "rocm/core-10.1", libs=LIBS[:2])

@@ -17,7 +17,10 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # runnable from the repo root too
 
 from _paths import add_gguf_py  # noqa: E402
-add_gguf_py()
+try:
+    add_gguf_py()
+except SystemExit as e:                            # no llama.cpp clone (a worktree): skipped, not an error
+    raise unittest.SkipTest(str(e)) from None
 from gguf import GGUFWriter, GGMLQuantizationType as Q, quants  # noqa: E402
 import iq_pack  # noqa: E402
 
