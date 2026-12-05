@@ -4590,6 +4590,17 @@ int main(int argc, char** argv) {
             uint64_t experts_ram = 0;
             const auto& elay = strata::kernels::cpu::expert_layout();
             for (int64_t l = 0; l < elay.n_layers; ++l) experts_ram += elay.blob_bytes(l) * (uint64_t) elay.n_expert;
+#if defined(STRATA_WITH_LOOP) && !defined(_WIN32)
+            {   // Upstream 12-04: RAM before the drive. The RAM copy of the experts is only the complement of what
+                // the GPU's cache holds, so the experts the GPU will hold do not count against the PLE table.
+                size_t fb_p = 0, tb_p = 0;
+                if (experts_ram > 0 && strata::gpu::mem_info(&fb_p, &tb_p)) {
+                    const uint64_t keep = (uint64_t) (std::max(o.vram_reserve_mib, 0) + 6144) << 20;
+                    const uint64_t card_est = fb_p > keep ? (uint64_t) ((double) (fb_p - keep) * 0.6) : 0;
+                    experts_ram = std::max<uint64_t>(experts_ram > card_est ? experts_ram - card_est : 0, experts_ram / 4);
+                }
+            }
+#endif
             const auto available = strata::core::available_host_bytes();
             if (auto_ram != nullptr && (int) std::strtol(auto_ram, nullptr, 10) != 0 && need > 0 && experts_ram > 0 &&
                 strata::core::conversation_memory_admit(available, need + experts_ram,

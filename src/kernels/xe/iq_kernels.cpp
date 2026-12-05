@@ -1464,14 +1464,14 @@ sycl::event launch_native_down(sycl::queue& q, size_t cap_groups, const unsigned
 // its CUDA default's 32 lanes a row), so the output is bitwise the default kernels'.
 constexpr int kM8Rows = 64;   // weight rows a work-group
 
-template<int TG, int LPR>
+template<int TG, int LPR, int NW = GU_ROWS>
 sycl::event launch_native_gu_fused(sycl::queue& q, size_t cap_groups, const unsigned long long* grp_ptr,
                                    const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_tok,
                                    const block_q8_1* xq, NativeExpertLayout L, block_q8_1* hq) {
     const bool fx = exact_sums();   // the fixed-point sums (exact.hpp), the launch's lanes alike
     using GT = typename GridOf<TG>::T;
-    constexpr int NG = GridOf<TG>::N, RPW = kWarp / LPR, WG = GU_ROWS * kWarp;
-    static_assert(kM8Rows % (GU_ROWS * RPW) == 0, "whole passes");
+    constexpr int NG = GridOf<TG>::N, RPW = kWarp / LPR, WG = NW * kWarp;
+    static_assert(kM8Rows % (NW * RPW) == 0, "whole passes");
     const int xb = (int) (L.n_embd / 32);
     const float lim = expert_swiglu_limit();
     return q.submit([&](sycl::handler& h) {
@@ -1507,8 +1507,8 @@ sycl::event launch_native_gu_fused(sycl::queue& q, size_t cap_groups, const unsi
                 sycl::group_barrier(it.get_group());
                 const block_q8_1* xs[kEntriesPass];
                 for (int j = 0; j < kEntriesPass; ++j) xs[j] = sxb + (size_t) (j < cn ? j : 0) * xb;
-                for (int p = 0; p < kM8Rows / (GU_ROWS * RPW); ++p) {
-                    const int i = (p * GU_ROWS + warp) * RPW + lane / LPR;   // gate row r0 + i, or up row r0 + i - 32
+                for (int p = 0; p < kM8Rows / (NW * RPW); ++p) {
+                    const int i = (p * NW + warp) * RPW + lane / LPR;   // gate row r0 + i, or up row r0 + i - 32
                     const uint8_t* wr = blob + (i < 32 ? (size_t) 0 : L.up_off) + (size_t) (r0 + (i & 31)) * L.gu_row;
                     float s[kEntriesPass];
                     if constexpr (NG > 0)
@@ -1537,13 +1537,13 @@ sycl::event launch_native_gu_fused(sycl::queue& q, size_t cap_groups, const unsi
 // local memory, 16 bytes a load where the rows' start allows, and the row dots read that copy.  The copy keeps the
 // rows' start address modulo 16, so every load inside a row sees the alignment it has in device memory, and the sums
 // are the same code on the same bytes: the output is bitwise the kernel's without WS.
-template<int TD, int LPR, bool WS = false>
+template<int TD, int LPR, bool WS = false, int NW = 8>
 sycl::event launch_native_down_lds(sycl::queue& q, size_t cap_groups, const unsigned long long* grp_ptr,
                                    const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst,
                                    const block_q8_1* hq, NativeExpertLayout L, float* out) {
     const bool fx = exact_sums();   // the fixed-point sums (exact.hpp), the launch's lanes alike
-    constexpr int RPW = kWarp / LPR, WG = 8 * kWarp;
-    static_assert(kM8Rows % (8 * RPW) == 0, "whole passes");
+    constexpr int RPW = kWarp / LPR, WG = NW * kWarp;
+    static_assert(kM8Rows % (NW * RPW) == 0, "whole passes");
     const int hb = (int) (L.n_ff / 32);
     const size_t wvecs = WS ? ((size_t) kM8Rows * L.d_row + 15) / 16 + 1 : 1;   // + 1: room to keep the alignment
     return q.submit([&](sycl::handler& h) {
@@ -1583,8 +1583,8 @@ sycl::event launch_native_down_lds(sycl::queue& q, size_t cap_groups, const unsi
                 sycl::group_barrier(it.get_group());
                 const block_q8_1* xs[kEntriesPass];
                 for (int j = 0; j < kEntriesPass; ++j) xs[j] = shb + (size_t) (j < cn ? j : 0) * hb;
-                for (int p = 0; p < kM8Rows / (8 * RPW); ++p) {
-                    const int r0 = (int) it.get_group(1) * kM8Rows + (p * 8 + warp) * RPW;
+                for (int p = 0; p < kM8Rows / (NW * RPW); ++p) {
+                    const int r0 = (int) it.get_group(1) * kM8Rows + (p * NW + warp) * RPW;
                     if (r0 >= L.n_embd) break;                                       // the whole sub-group
                     const int r = r0 + lane / LPR;
                     const bool valid = r < L.n_embd;
@@ -1622,6 +1622,19 @@ size_t local_mem_bytes(sycl::queue& q) {
     static core::PerDevice<size_t> per_device;
     const sycl::device d = q.get_device();
     return per_device.get(d, [&d] { return (size_t) d.get_info<sycl::info::device::local_mem_size>(); });
+}
+
+// XESTRATA_GU_NT512=1 (upstream c0120dde4, opt-in): 16-warp (512-thread) work-groups for K-quant / Q8_0 mode-8
+// gate/up and down kernels (bit-identical to the 8-warp launch). Guarded by device max_work_group_size >= 512.
+bool gu_nt512_on(sycl::queue& q) {
+    static const bool env = [] {
+        const char* v = strata::env_get("GU_NT512");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (!env) return false;
+    static core::PerDevice<bool> wg512_ok;
+    const sycl::device d = q.get_device();
+    return wg512_ok.get(d, [&d] { return d.get_info<sycl::info::device::max_work_group_size>() >= 512; });
 }
 
 // STRATA_DOWN_WS=1 (upstream 6a6d58ad0, opt-in): the mode-8 down rows of IQ4_NL and Q2_0 staged in local memory
@@ -3744,16 +3757,32 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     const size_t xbytes = (size_t) kEntriesPass * (size_t) (L.n_embd / 32) * sizeof(block_q8_1);
     const size_t grid_bytes = L.gu_type == 22 ? sizeof(iq2s_grid) : L.gu_type == 16 ? sizeof(iq2xxs_grid)
                               : L.gu_type == 18 ? sizeof(iq3xxs_grid) : L.gu_type == 21 ? sizeof(iq3s_grid) : 0;
-    const bool fused_gu = m8 && (L.up_type < 0 || L.up_type == L.gu_type) && (L.gu_type == 16 || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22 ||
-                                 L.gu_type == 23 || L.gu_type == nvfp4::kType) &&
+    const bool fused_gu = m8 && (L.up_type < 0 || L.up_type == L.gu_type) &&
+                          (L.gu_type == 8 || (L.gu_type >= 10 && L.gu_type <= 14) ||
+                           L.gu_type == 16 || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22 ||
+                           L.gu_type == 23 || L.gu_type == nvfp4::kType) &&
                           grid_bytes + xbytes + (size_t) kEntriesPass * kM8Rows * sizeof(float) <= local_mem_bytes(q);
     const size_t hbytes = (size_t) kEntriesPass * (size_t) (L.n_ff / 32) * sizeof(block_q8_1);
-    const bool lds_down = m8 && (L.d_type == 20 || L.d_type == 42 || L.d_type == nvfp4::kType) &&
+    const bool lds_down = m8 &&
+                          (L.d_type == 8 || (L.d_type >= 10 && L.d_type <= 14) ||
+                           L.d_type == 20 || L.d_type == 42 || L.d_type == nvfp4::kType) &&
                           hbytes <= local_mem_bytes(q);
-    const bool ws_down = lds_down && down_ws_on(q) && hbytes + (size_t) kM8Rows * L.d_row + 32 <= local_mem_bytes(q);
+    const bool ws_down = lds_down && down_ws_on(q) && (L.d_type == 20 || L.d_type == 42 || L.d_type == nvfp4::kType) &&
+                         hbytes + (size_t) kM8Rows * L.d_row + 32 <= local_mem_bytes(q);
+    const bool nt512 = gu_nt512_on(q);
     if (fused_gu) {
         const size_t cgs = (size_t) cap_groups;
+        auto run_gu_kq = [&]<int TG>() {
+            if (nt512) launch_native_gu_fused<TG, GU_LPR, 16>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+            else launch_native_gu_fused<TG, GU_LPR>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+        };
         switch (L.gu_type) {
+            case 8: run_gu_kq.template operator()<8>(); break;
+            case 10: run_gu_kq.template operator()<10>(); break;
+            case 11: run_gu_kq.template operator()<11>(); break;
+            case 12: run_gu_kq.template operator()<12>(); break;
+            case 13: run_gu_kq.template operator()<13>(); break;
+            case 14: run_gu_kq.template operator()<14>(); break;
             case 16: launch_native_gu_fused<16, GU_LPR>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
             case 18: launch_native_gu_fused<18, GU_LPR>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
             case 21: launch_native_gu_fused<21, GU_LPR>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
@@ -3805,13 +3834,27 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     sycl::event e;
     if (lds_down) {
         const size_t cgs = (size_t) cap_groups;
+        auto run_down_kq = [&]<int TD>() {
+            if constexpr (down_lpr<TD>() >= 8) {
+                if (nt512) return launch_native_down_lds<TD, down_lpr<TD>(), false, 16>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+            }
+            return launch_native_down_lds<TD, down_lpr<TD>()>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+        };
         if (ws_down) {
             if (L.d_type == 20) e = launch_native_down_lds<20, down_lpr<20>(), true>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
             else if (L.d_type == 40) e = launch_native_down_lds<40, down_lpr<40>(), true>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
             else e = launch_native_down_lds<42, down_lpr<42>(), true>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-        } else if (L.d_type == 20) e = launch_native_down_lds<20, down_lpr<20>()>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-        else if (L.d_type == 40) e = launch_native_down_lds<40, down_lpr<40>()>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-        else e = launch_native_down_lds<42, down_lpr<42>()>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+        } else switch (L.d_type) {
+            case 8: e = run_down_kq.template operator()<8>(); break;
+            case 10: e = run_down_kq.template operator()<10>(); break;
+            case 11: e = run_down_kq.template operator()<11>(); break;
+            case 12: e = run_down_kq.template operator()<12>(); break;
+            case 13: e = run_down_kq.template operator()<13>(); break;
+            case 14: e = run_down_kq.template operator()<14>(); break;
+            case 20: e = launch_native_down_lds<20, down_lpr<20>()>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            case 40: e = launch_native_down_lds<40, down_lpr<40>()>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            default: e = launch_native_down_lds<42, down_lpr<42>()>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+        }
     } else
     switch (L.d_type) {
         case 20: e = launch_native_down<20, down_lpr<20>()>(q, cg, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;

@@ -293,30 +293,33 @@ sycl::event gr_up_q8(sycl::queue& q, const GrMulti& m, const float* part, const 
     });
 }
 
-// STRATA_HC_Q8: the read from the Q8_0 projections (see Q8_RPW above); `part` holds T * Q8_NKC * PR partial dots
+// STRATA_HC_Q8: the read from the Q8_0 projections; `part` holds T * Q8_NKC * PR partial dots
 // and then T * Q8_NKC sums of squares.  Another summation order and other weights than the BF16 read.
-template <int T>
-sycl::event gr_read_q8(sycl::queue& q, const GrMulti& m, float* part, unsigned long long* stamp_buf, int stamp_i0) {
-    float* ssg = part + (size_t) T * Q8_NKC * PR;
+// XESTRATA_GR_DOWN_RPW=1|2|4 (upstream ba384c847 / 9f7f0a994; default 1 for T = 1, 4 for windows): rows per sub-group
+// of the down kernel; fewer rows per sub-group = more work-groups at T = 1 with bitwise identical per-row arithmetic.
+template <int T, int RPW>
+void gr_read_q8_down(sycl::queue& q, const GrMulti& m, float* part, float* ssg) {
+    constexpr int RG = LR / (WARPS * RPW);
+    static_assert(RG * WARPS * RPW == LR, "fused_gr: Q8 down row groups");
     q.submit([&](sycl::handler& h) {
         sycl::local_accessor<float4, 1> xs(sycl::range<1>((size_t) kFusedGrMaxT * Q8_KC / 4), h);
         sycl::local_accessor<float, 1> red(sycl::range<1>((size_t) WARPS * kFusedGrMaxT), h);
         const TokArgs tok(h);
-        h.parallel_for(sycl::nd_range<2>(sycl::range<2>((size_t) (Q8_RG + 1) * THREADS, Q8_NKC), sycl::range<2>(THREADS, 1)),
+        h.parallel_for(sycl::nd_range<2>(sycl::range<2>((size_t) (RG + 1) * THREADS, Q8_NKC), sycl::range<2>(THREADS, 1)),
                        [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(WARP)]] {
             tok.stage(m, it);
             const sycl::sub_group sg = it.get_sub_group();
             const int t = (int) it.get_local_id(0), lane = (int) sg.get_local_linear_id();
             const int warp = (int) sg.get_group_linear_id();
             const int rg = (int) it.get_group(0), kc = (int) it.get_group(1), c = kc / Q8_CPS;
-            const bool inj = rg == Q8_RG;   // the inject rows, the pack's BF16 (the GGUF's are F32 holding BF16)
-            const int nrows = inj ? ((m.a[0].w_inject != nullptr && warp < HC) ? 1 : 0) : Q8_RPW;
-            const int row0 = inj ? warp : (rg * WARPS + warp) * Q8_RPW;
+            const bool inj = rg == RG;   // the inject rows, the pack's BF16 (the GGUF's are F32 holding BF16)
+            const int nrows = inj ? ((m.a[0].w_inject != nullptr && warp < HC) ? 1 : 0) : RPW;
+            const int row0 = inj ? warp : (rg * WARPS + warp) * RPW;
             const int sub = lane & 7, bl = lane >> 3;   // lanes 8 bl .. 8 bl + 7: one Q8_0 block, 4 values each
-            uint32_t qv[Q8_RPW][Q8_SPB];
-            uint16_t dv[Q8_RPW][Q8_SPB];
+            uint32_t qv[RPW][Q8_SPB];
+            uint16_t dv[RPW][Q8_SPB];
 #pragma unroll
-            for (int r = 0; r < Q8_RPW; ++r) {   // the rows' values first, their loads beside the staging below
+            for (int r = 0; r < RPW; ++r) {   // the rows' values first, their loads beside the staging below
                 if (inj || r >= nrows) continue;
                 const uint8_t* qrow = m.a[0].q8_down + (size_t) (row0 + r) * Q8_ROW_D;
                 const uint16_t* drow = reinterpret_cast<const uint16_t*>(qrow + D);
@@ -359,7 +362,7 @@ sycl::event gr_read_q8(sycl::queue& q, const GrMulti& m, float* part, unsigned l
             }
             if (nrows == 0) return;
 #pragma unroll
-            for (int r = 0; r < Q8_RPW; ++r) {
+            for (int r = 0; r < RPW; ++r) {
                 if (r >= nrows) continue;
                 float acc[T];
 #pragma unroll
@@ -392,6 +395,19 @@ sycl::event gr_read_q8(sycl::queue& q, const GrMulti& m, float* part, unsigned l
             }
         });
     });
+}
+
+template <int T>
+sycl::event gr_read_q8(sycl::queue& q, const GrMulti& m, float* part, unsigned long long* stamp_buf, int stamp_i0) {
+    float* ssg = part + (size_t) T * Q8_NKC * PR;
+    static const int rpw = [] {
+        const char* v = strata::env_get("GR_DOWN_RPW");
+        const int x = v != nullptr ? (int) std::strtol(v, nullptr, 10) : (T == 1 ? 1 : Q8_RPW);
+        return (x == 1 || x == 2) ? x : Q8_RPW;
+    }();
+    if (rpw == 1) gr_read_q8_down<T, 1>(q, m, part, ssg);
+    else if (rpw == 2) gr_read_q8_down<T, 2>(q, m, part, ssg);
+    else gr_read_q8_down<T, Q8_RPW>(q, m, part, ssg);
     if (stamp_buf) {   // the norm is in `down`: both of the BF16 read's stamps after it
         gpu_stamp(stamp_buf, stamp_i0, &q);
         gpu_stamp(stamp_buf, stamp_i0 + 1, &q);
