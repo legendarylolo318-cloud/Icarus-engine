@@ -211,6 +211,27 @@ inline void qk_norm16(const DitOut& x, const float* w, int64_t T, int64_t heads,
     kernels::qk::qk_norm_rope(q_of(s), sh, In{x, hd}, kernels::qk::NoRope{}, o);
 }
 
+// out [T][C] FP32 = RMSNorm(x[t]) over the whole row (all heads at once; eps) times w: the norm Wan's q and k take
+// before they are split into heads, where the others' (qk_rope16, qk_norm16) norm each head.  A work-group of 256 a
+// row; its output goes to qk_rope16 or qk_norm16 with no weight of their own.
+inline void rms_rows32(const DitOut& x, const float* w, int64_t T, int64_t C, float eps, float* out, void* s) {
+    if (T <= 0) return;
+    constexpr size_t kLocal = 256;
+    q_of(s).parallel_for(sycl::nd_range<1>(sycl::range<1>((size_t) T * kLocal), sycl::range<1>(kLocal)),
+                         [=](sycl::nd_item<1> it) {
+        const auto t = static_cast<int64_t>(it.get_group_linear_id());
+        const auto lane = static_cast<int64_t>(it.get_local_linear_id());
+        float ss = 0.f;
+        for (int64_t c = lane; c < C; c += (int64_t) kLocal) {
+            const float v = x.at(t, c);
+            ss += v * v;
+        }
+        ss = sycl::reduce_over_group(it.get_group(), ss, sycl::plus<float>());
+        const float inv = 1.f / sycl::sqrt(ss / (float) C + eps);
+        for (int64_t c = lane; c < C; c += (int64_t) kLocal) out[t * C + c] = x.at(t, c) * inv * w[c];
+    });
+}
+
 using kernels::rows16::kSG;
 using kernels::rows16::kRows;
 using kernels::rows16::pow2_scale;

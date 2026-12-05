@@ -191,4 +191,71 @@ void AnimaFile::drop_cache(const std::string& name) const {
     if (const SafeTensor* t = find(name); t != nullptr) map_.drop_cache(st_.data_base() + t->begin, t->end - t->begin);
 }
 
+namespace {
+constexpr const char* kWanPrefixes[] = {"model.diffusion_model.", "diffusion_model.", ""};
+}
+
+WanFile::WanFile(const std::string& path) : st_(path), map_(path) {
+    for (const char* p : kWanPrefixes)
+        if (st_.find(std::string(p) + "patch_embedding.weight") != nullptr) {
+            pre_ = p;
+            return;
+        }
+    throw std::runtime_error("image engine (Wan DiT): " + path + " has no patch_embedding.weight");
+}
+
+bool WanFile::is_dit(const std::string& path) {
+    if (path.size() < 12 || path.compare(path.size() - 12, 12, ".safetensors") != 0) return false;
+    try {
+        SafeTensors st(path);
+        for (const char* p : kWanPrefixes)
+            if (st.find(std::string(p) + "patch_embedding.weight") != nullptr &&
+                st.find(std::string(p) + "blocks.0.self_attn.norm_q.weight") != nullptr &&
+                st.find(std::string(p) + "time_projection.1.weight") != nullptr)
+                return true;
+    } catch (const std::exception&) {
+        return false;   // not a safetensors file this engine reads
+    }
+    return false;
+}
+
+const SafeTensor* WanFile::find(const std::string& name) const { return st_.find(pre_ + name); }
+
+const SafeTensor& WanFile::get(const std::string& name) const {
+    const SafeTensor* t = find(name);
+    if (t == nullptr) throw std::runtime_error("image engine (Wan DiT): no " + name);
+    return *t;
+}
+
+std::vector<float> WanFile::f32(const std::string& name) {
+    const SafeTensor& t = get(name);
+    if (t.dtype != "F8_E4M3") return st_.f32(pre_ + name);
+    // ComfyUI's scaled FP8: the weight times its weight_scale (or the older scale_weight), one value a matrix
+    float scale = 1.f;
+    const std::string base = name.size() > 7 && name.compare(name.size() - 7, 7, ".weight") == 0
+                                 ? name.substr(0, name.size() - 7) : name;
+    for (const char* s : {".weight_scale", ".scale_weight"})
+        if (find(base + s) != nullptr) {
+            scale = st_.f32(pre_ + base + s).at(0);
+            break;
+        }
+    const uint8_t* p = raw(t);
+    std::vector<float> out((size_t) t.elements());
+    for (size_t i = 0; i < out.size(); ++i) out[i] = anima_dit_detail::e4m3(p[i]) * scale;
+    return out;
+}
+
+const uint16_t* WanFile::bf16(const std::string& name, std::vector<uint16_t>& tmp) {
+    const SafeTensor& t = get(name);
+    if (t.dtype == "BF16") return reinterpret_cast<const uint16_t*>(raw(t));
+    const std::vector<float> v = f32(name);
+    tmp.resize(v.size());
+    for (size_t i = 0; i < v.size(); ++i) tmp[i] = kernels::bf16_from_f32(v[i]);
+    return tmp.data();
+}
+
+void WanFile::drop_cache(const std::string& name) const {
+    if (const SafeTensor* t = find(name); t != nullptr) map_.drop_cache(st_.data_base() + t->begin, t->end - t->begin);
+}
+
 }  // namespace strata::image

@@ -1372,7 +1372,8 @@
     "include/strata/image/w8_choice.hpp:31",
     "src/image/anima_dit.cpp:248",
     "src/image/mf_dit.cpp:123",
-    "src/image/moss_dit.cpp:213"
+    "src/image/moss_dit.cpp:213",
+    "src/image/wan_dit.cpp:102"
    ]
   },
   "NO_XMX": {
@@ -1409,6 +1410,11 @@
   "PARITY_QI_DIT": {
    "reads": [
     "src/image/net_image_parity.cpp:60"
+   ]
+  },
+  "PARITY_WAN_DIT": {
+   "reads": [
+    "tools/image/wan_dit_ref.py:209"
    ]
   },
   "PARK_ASYNC": {

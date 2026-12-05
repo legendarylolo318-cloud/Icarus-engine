@@ -82,4 +82,28 @@ private:
     std::string pre_;
 };
 
+/// Wan 2.2's DiT file (one expert): a safetensors whose names carry "model.diffusion_model." (ComfyUI's saves) or no
+/// prefix, its matrices BF16, F16 or ComfyUI's scaled FP8 (F8 E4M3 with a "weight_scale", or the older
+/// "scale_weight", one value a matrix), its vectors F16 or F32.  The file may hold the VAE beside it ("vae."): not read
+/// here.
+class WanFile {
+public:
+    explicit WanFile(const std::string& path);
+    /// The path is a Wan DiT (its patch embedder and its first block's self-attention are in it)
+    static bool is_dit(const std::string& path);
+    const SafeTensor* find(const std::string& name) const;
+    const SafeTensor& get(const std::string& name) const;
+    /// A tensor's values as FP32 (an FP8 matrix times its scale)
+    std::vector<float> f32(const std::string& name);
+    /// A matrix's values as bf16 (the mapping itself for a BF16 one, else converted into tmp)
+    const uint16_t* bf16(const std::string& name, std::vector<uint16_t>& tmp);
+    void drop_cache(const std::string& name) const;
+
+private:
+    const uint8_t* raw(const SafeTensor& t) const { return map_.data() + st_.data_base() + t.begin; }
+    SafeTensors st_;
+    platform::MappedFile map_;
+    std::string pre_;
+};
+
 }  // namespace strata::image
