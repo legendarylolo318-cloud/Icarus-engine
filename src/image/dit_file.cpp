@@ -195,13 +195,13 @@ namespace {
 constexpr const char* kWanPrefixes[] = {"model.diffusion_model.", "diffusion_model.", ""};
 }
 
-WanFile::WanFile(const std::string& path) : st_(path), map_(path) {
+WanFile::WanFile(const std::string& path, const char* marker) : st_(path), map_(path) {
     for (const char* p : kWanPrefixes)
-        if (st_.find(std::string(p) + "patch_embedding.weight") != nullptr) {
+        if (st_.find(std::string(p) + marker) != nullptr) {
             pre_ = p;
             return;
         }
-    throw std::runtime_error("image engine (Wan DiT): " + path + " has no patch_embedding.weight");
+    throw std::runtime_error("image engine (Wan): " + path + " has no " + marker);
 }
 
 bool WanFile::is_dit(const std::string& path) {

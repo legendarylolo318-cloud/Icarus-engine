@@ -406,6 +406,14 @@ struct GeluTanh {
     float bound(int64_t t, int64_t c) const { return sycl::fmax(x.at(t, c), 0.17f); }
 };
 
+// GELU (tanh) of one product's sums times another's: T5's gated MLP (umT5's wi_0 through the GELU, wi_1 as it is),
+// rows16's Op
+struct GeluGate {
+    DitOut g, u;
+    template<class R> Stats stats(int64_t, int64_t, int64_t, R) const { return {}; }
+    float value(int64_t t, int64_t c, const Stats&) const { return gelu_tanh(g.at(t, c)) * u.at(t, c); }
+};
+
 // rows_i8's timing passes, as a block's: x[t] += gate y[t] (a product's int32 sums, scaled), written back, then
 // RMS-normed and modulated (gate_add into the MLP's input), over 4096 rows of 3072, twice; FP16 rows of 3072 (the
 // attention's output); an activation of two int32 sums side by side F apart (SiTU's hidden value and gate), over 1024

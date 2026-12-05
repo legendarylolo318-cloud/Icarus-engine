@@ -88,7 +88,9 @@ private:
 /// here.
 class WanFile {
 public:
-    explicit WanFile(const std::string& path);
+    /// `marker`: a tensor the file must hold, its prefix found by it (a Wan DiT's patch embedder; umT5's
+    /// shared.weight: the same scaled FP8 reader serves Wan's text encoder)
+    explicit WanFile(const std::string& path, const char* marker = "patch_embedding.weight");
     /// The path is a Wan DiT (its patch embedder and its first block's self-attention are in it)
     static bool is_dit(const std::string& path);
     const SafeTensor* find(const std::string& name) const;
@@ -98,6 +100,8 @@ public:
     /// A matrix's values as bf16 (the mapping itself for a BF16 one, else converted into tmp)
     const uint16_t* bf16(const std::string& name, std::vector<uint16_t>& tmp);
     void drop_cache(const std::string& name) const;
+    /// A tensor's bytes in the mapped file (an embedding's rows gathered as a prompt needs them, a blob it carries)
+    const uint8_t* bytes(const std::string& name) const { return raw(get(name)); }
 
 private:
     const uint8_t* raw(const SafeTensor& t) const { return map_.data() + st_.data_base() + t.begin; }

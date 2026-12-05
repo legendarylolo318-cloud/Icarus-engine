@@ -1373,6 +1373,7 @@
     "src/image/anima_dit.cpp:248",
     "src/image/mf_dit.cpp:123",
     "src/image/moss_dit.cpp:213",
+    "src/image/umt5_encoder.cpp:91",
     "src/image/wan_dit.cpp:102"
    ]
   },
@@ -1410,6 +1411,11 @@
   "PARITY_QI_DIT": {
    "reads": [
     "src/image/net_image_parity.cpp:60"
+   ]
+  },
+  "PARITY_UMT5": {
+   "reads": [
+    "tools/image/umt5_ref.py:84"
    ]
   },
   "PARITY_WAN_DIT": {
