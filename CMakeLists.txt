@@ -995,6 +995,7 @@ if(STRATA_ENABLE_XE)
                            src/image/moss_pipeline.cpp
                            src/image/anima_dit.cpp src/image/anima_pipeline.cpp src/image/flow_sampler.cpp
                            src/image/wan_dit.cpp src/image/umt5_encoder.cpp src/image/wan_video_vae.cpp
+                           src/image/wan_pipeline.cpp
                            src/image/guidance.cpp
                            src/image/qi_stream.cpp src/image/qi_image_io.cpp
                            src/image/hunyuanimage3_file.cpp
@@ -1546,6 +1547,12 @@ if(STRATA_ENABLE_XE)
              --probe $<TARGET_FILE:strata-image-wan-video-vae-probe> --dir ${CMAKE_CURRENT_BINARY_DIR}/wan-video-vae)
     set_tests_properties(wan_video_vae_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900 LABELS slow)
   endif()
+  # Wan 2.2 A14B's image-to-video from the command line (tools/image/wan_video.py tokenizes the prompt and runs it)
+  add_executable(strata-image-wan-video src/image/wan_video_main.cpp)
+  target_link_libraries(strata-image-wan-video PRIVATE strata_image)
+  add_executable(wan_pipeline_test src/image/wan_pipeline_test.cpp)
+  target_link_libraries(wan_pipeline_test PRIVATE strata_image)
+  add_test(NAME wan_pipeline_test COMMAND wan_pipeline_test)
   add_executable(moss_dit_parity src/image/moss_dit_parity.cpp)
   target_link_libraries(moss_dit_parity PRIVATE strata_image)
   add_test(NAME moss_dit_parity COMMAND moss_dit_parity)

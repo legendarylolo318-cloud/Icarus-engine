@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import pathlib
 import struct
+from typing import Any, Iterator
 
 # GGUF token types
 NORMAL, UNKNOWN, CONTROL, USER_DEFINED, UNUSED, BYTE = 1, 2, 3, 4, 5, 6
@@ -47,6 +48,41 @@ UNKNOWN_PENALTY = 10.0
 def _utf8_len(lead: int) -> int:
     # llama.cpp's unicode_len_utf8: the sequence length its first byte announces (a continuation byte counts as 1)
     return (1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4)[lead >> 4]
+
+
+def _proto_fields(data: bytes) -> Iterator[tuple[int, Any]]:
+    """A protobuf message's fields in order: (number, value), the value an int for the varint and fixed32 / fixed64
+    wire types, bytes for the length-delimited one (a string, bytes or a message)."""
+    i, n = 0, len(data)
+
+    def varint() -> int:
+        nonlocal i
+        v, shift = 0, 0
+        while True:
+            b = data[i]
+            i += 1
+            v |= (b & 0x7F) << shift
+            shift += 7
+            if b < 0x80:
+                return v
+
+    while i < n:
+        key = varint()
+        wire = key & 7
+        if wire == 0:
+            yield key >> 3, varint()
+        elif wire == 1:
+            yield key >> 3, struct.unpack_from("<Q", data, i)[0]
+            i += 8
+        elif wire == 2:
+            size = varint()
+            yield key >> 3, data[i:i + size]
+            i += size
+        elif wire == 5:
+            yield key >> 3, struct.unpack_from("<I", data, i)[0]
+            i += 4
+        else:
+            raise ValueError(f"protobuf wire type {wire} at byte {i}")
 
 
 class _Trie:
@@ -92,6 +128,7 @@ class UnigramTokenizer:
         self.remove_extra_whitespaces = remove_extra_whitespaces
         self.escape_whitespaces = True          # llama.cpp's default; the GGUF does not set it for t5
         self.treat_whitespace_as_suffix = False
+        self.byte_fallback = False               # from_spiece sets it where the model has its 256 byte tokens
         # the charsmap: a 4-byte XCDA size, the XCDA's 32-bit entries, then NUL-terminated replacement strings
         self._xcda: tuple[int, ...] = ()
         self._repl = b""
@@ -162,6 +199,58 @@ class UnigramTokenizer:
             if st and st.get("type") == "Precompiled" and st.get("precompiled_charsmap"):
                 charsmap = base64.b64decode(st["precompiled_charsmap"])
         return cls(tokens, scores, types, charsmap, True, True, {"tokenizer.ggml.unknown_token_id": unk})
+
+    @classmethod
+    def from_spiece(cls, data: bytes) -> "UnigramTokenizer":
+        """A SentencePiece model file's bytes (its ModelProto: the pieces with their scores and types, the trainer's
+        special ids, the normalizer's charsmap and whitespace rules; protobuf's defaults where a field is absent).
+        No </s> is added."""
+        tokens: list[str] = []
+        scores: list[float] = []
+        types: list[int] = []
+        trainer: dict[int, int] = {}
+        norm: dict[int, Any] = {}
+        for field, value in _proto_fields(data):
+            if field == 1:              # a SentencePiece: piece (1), score (2), type (3, NORMAL when absent)
+                piece, score, ty = "", 0.0, NORMAL
+                for f, v in _proto_fields(value):
+                    if f == 1:
+                        piece = v.decode("utf-8")
+                    elif f == 2:
+                        (score,) = struct.unpack("<f", struct.pack("<I", v))
+                    elif f == 3:
+                        ty = v
+                tokens.append(piece)
+                scores.append(score)
+                types.append(ty)
+            elif field == 2:            # the TrainerSpec: byte_fallback (35), the unk, bos, eos and pad ids (40-43)
+                trainer.update((f, v - (1 << 64) if v >= 1 << 63 else v)   # an int32's -1 is ten bytes
+                               for f, v in _proto_fields(value) if f in (35, 40, 41, 42, 43))
+            elif field == 3:            # the NormalizerSpec: charsmap (2), add_dummy_prefix (3), remove_extra_ws (4)
+                norm.update(_proto_fields(value))
+        if not tokens:
+            raise ValueError("not a SentencePiece model (no pieces)")
+        special = {"tokenizer.ggml.unknown_token_id": trainer.get(40, 0),
+                   "tokenizer.ggml.bos_token_id": trainer.get(41, 1),
+                   "tokenizer.ggml.eos_token_id": trainer.get(42, 2),
+                   "tokenizer.ggml.padding_token_id": trainer.get(43, -1)}
+        tok = cls(tokens, scores, types, bytes(norm.get(2, b"")), bool(norm.get(3, 1)), bool(norm.get(4, 1)),
+                  special)
+        tok.escape_whitespaces = bool(norm.get(5, 1))
+        tok.byte_fallback = bool(trainer.get(35, 0)) and all(f"<0x{b:02X}>" in tok.ids for b in range(256))
+        return tok
+
+    @classmethod
+    def from_safetensors(cls, path, name: str = "spiece_model") -> "UnigramTokenizer":
+        """The SentencePiece model a safetensors file carries as a U8 tensor (ComfyUI's umT5 files: spiece_model)."""
+        with open(path, "rb") as f:
+            (n,) = struct.unpack("<Q", f.read(8))
+            head = json.loads(f.read(n))
+            if name not in head:
+                raise ValueError(f"{path}: no {name}")
+            a, b = head[name]["data_offsets"]
+            f.seek(8 + n + a)
+            return cls.from_spiece(f.read(b - a))
 
     def write_dir(self, out: pathlib.Path) -> dict:
         """The files from_dir reads back: unigram.json (the tokens and their scores), token_type.json, charsmap.bin,
@@ -302,7 +391,9 @@ class UnigramTokenizer:
         while True:   # back from the end; a run of unknown tokens becomes one
             tid, start, _ = best[i]
             unk = tid == self.unk_id
-            if not (prev_unk and unk):
+            if unk and self.byte_fallback:   # SentencePiece's byte_fallback: the piece's bytes as <0xXX> tokens
+                out.extend(self.ids[f"<0x{b:02X}>"] for b in reversed(data[start:i]))
+            elif not (prev_unk and unk):
                 out.append(tid)
             if start == 0:
                 break

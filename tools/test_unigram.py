@@ -65,3 +65,53 @@ class UnigramMatchesLlamaCpp(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _varint(v: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = v & 0x7F
+        v >>= 7
+        out.append(b | (0x80 if v else 0))
+        if not v:
+            return bytes(out)
+
+
+def _field(n: int, v) -> bytes:
+    if isinstance(v, bytes):
+        return _varint(n << 3 | 2) + _varint(len(v)) + v
+    if isinstance(v, float):
+        import struct
+        return _varint(n << 3 | 5) + struct.pack("<f", v)
+    return _varint(n << 3) + _varint(v)
+
+
+class SentencePieceModel(unittest.TestCase):
+    """from_spiece on a small ModelProto built here: umT5's layout (pad 0, </s> 1, <unk> 2, the 256 byte tokens,
+    byte_fallback, the identity normalizer with the dummy prefix and the whitespace kept)."""
+
+    @staticmethod
+    def model() -> bytes:
+        pieces = [("<pad>", 0.0, 3), ("</s>", 0.0, 3), ("<unk>", 0.0, 2)]
+        pieces += [(f"<0x{b:02X}>", 0.0, 6) for b in range(256)]
+        pieces += [("▁", -2.0, 1), ("▁a", -1.0, 1), ("▁ab", -1.5, 1), ("b", -3.0, 1), ("▁c", -1.0, 1)]
+        data = b"".join(_field(1, _field(1, p.encode()) + _field(2, s) + (_field(3, t) if t != 1 else b""))
+                        for p, s, t in pieces)
+        data += _field(2, _field(35, 1) + _field(40, 2) + _field(41, -1 & 0xFFFFFFFFFFFFFFFF) + _field(42, 1)
+                       + _field(43, 0))
+        data += _field(3, _field(1, b"identity") + _field(3, 1) + _field(4, 0))
+        return data
+
+    def test_reads_and_encodes(self):
+        from strata_unigram import UnigramTokenizer
+        t = UnigramTokenizer.from_spiece(self.model())
+        self.assertEqual(len(t.tokens), 3 + 256 + 5)
+        self.assertEqual(t.special_ids["tokenizer.ggml.eos_token_id"], 1)
+        self.assertEqual(t.special_ids["tokenizer.ggml.bos_token_id"], -1)
+        self.assertEqual(t.unk_id, 2)
+        self.assertTrue(t.byte_fallback)
+        self.assertFalse(t.remove_extra_whitespaces)
+        ab, c, space = t.ids["▁ab"], t.ids["▁c"], t.ids["▁"]
+        self.assertEqual(t.encode("ab c"), [ab, c])
+        self.assertEqual(t.encode("ab  c"), [ab, space, c])            # whitespace kept, not collapsed
+        self.assertEqual(t.encode("ab é"), [ab, space, 3 + 0xC3, 3 + 0xA9])   # é's two bytes as byte tokens
