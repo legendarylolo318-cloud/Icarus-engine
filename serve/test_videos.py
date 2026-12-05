@@ -82,5 +82,44 @@ class DeletedJob(unittest.TestCase):
             self.assertIsNone(jobs.get(ids[0]))   # its folder went away with the delete
 
 
+class WanVideo(unittest.TestCase):
+    def test_wan_request_defaults_and_validation(self):
+        job = videos.wan_request({"prompt": "gentle wind in trees", "frames": "17", "steps": "12", "seed": "42"})
+        self.assertEqual(job["wan"]["prompt"], "gentle wind in trees")
+        self.assertEqual(job["wan"]["frames"], 17)
+        self.assertEqual(job["wan"]["steps"], 12)
+        self.assertEqual(job["seed"], 42)
+        self.assertEqual(job["width"], 0)
+        self.assertEqual(job["height"], 0)
+        self.assertTrue(job["wan"]["negative"])
+
+        job_no_neg = videos.wan_request({"prompt": "walk", "negative_prompt": "", "size": "384x304"})
+        self.assertEqual(job_no_neg["wan"]["negative"], "")
+        self.assertEqual(job_no_neg["width"], 384)
+        self.assertEqual(job_no_neg["height"], 304)
+
+        with self.assertRaises(videos.VideoRequestError):
+            videos.wan_request({"prompt": ""})
+        with self.assertRaises(videos.VideoRequestError):
+            videos.wan_request({"prompt": "ok", "frames": "18"})
+        with self.assertRaises(videos.VideoRequestError):
+            videos.wan_request({"prompt": "ok", "size": "300x300"})
+
+    def test_wan_paths_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / "wan2.2-i2v"
+            d.mkdir()
+            for name in ("Wan2.2_I2V_High_R1.safetensors", "Wan2.2_I2V_Low_R1.safetensors",
+                         "umt5_xxl_fp8_e4m3fn_scaled.safetensors"):
+                (d / name).write_bytes(b"")
+            got = videos.wan_paths({"video": {"wan": str(d)}})
+            self.assertIsNotNone(got)
+            assert got is not None
+            self.assertTrue(got["high"].endswith("Wan2.2_I2V_High_R1.safetensors"))
+            self.assertTrue(got["low"].endswith("Wan2.2_I2V_Low_R1.safetensors"))
+            self.assertTrue(got["text"].endswith("umt5_xxl_fp8_e4m3fn_scaled.safetensors"))
+            self.assertEqual(got["vae"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

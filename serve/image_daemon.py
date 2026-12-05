@@ -43,7 +43,7 @@ ANSWERS = {"IMG": ("IMAGE",), "NEED": ("NEED",), "FREE": ("FREE",), "W8": ("W8",
            "BUDGET": ("BUDGET",), "RELEASE": ("RELEASE",), "RATIO": ("RATIO",), "DETECT": ("DETECT",),
            "UPS": ("UPSCALED",), "UPSNEED": ("NEED",), "SEGMENT": ("SEGMENT",), "FLORENCE": ("FLORENCE",),
            "POLYMASK": ("POLYMASK",), "MATTE": ("MATTE",), "AUXNEED": ("NEED",), "UPSV": ("UPSVIDEO",),
-           "UPSVNEED": ("NEED",), "SEGV": ("SEGVIDEO",), "CONTROL": ("CONTROL",),
+           "UPSVNEED": ("NEED",), "SEGV": ("SEGVIDEO",), "WANV": ("WANVIDEO",), "CONTROL": ("CONTROL",),
            "COLORMAP": ("COLORMAP",), "NETSTATUS": ("NETSTATUS",)}
 START_TIMEOUT_S = 600
 # A running request's engine silent this long is stalled, not slow: a step, a tile, a video's frame and a load's share
@@ -118,7 +118,7 @@ class Daemon:
                 while True:
                     if disconnected.is_set() and not gone:
                         gone = True
-                        if op in ("IMG", "UPSV", "SEGV"):
+                        if op in ("IMG", "UPSV", "SEGV", "WANV"):
                             with contextlib.suppress(OSError, ValueError):
                                 self.send("STOP")
                     try:
@@ -142,10 +142,10 @@ class Daemon:
                             write(f, got)
                         except OSError:
                             gone = True
-                            if op in ("IMG", "UPSV", "SEGV"):
+                            if op in ("IMG", "UPSV", "SEGV", "WANV"):
                                 with contextlib.suppress(OSError, ValueError):
                                     self.send("STOP")
-                    if gone and got == "YIELD" and op not in ("IMG", "UPSV", "SEGV"):
+                    if gone and got == "YIELD" and op not in ("IMG", "UPSV", "SEGV", "WANV"):
                         # Requests without STOP still need to leave the yield.
                         self.resuming = False
                         with contextlib.suppress(OSError, ValueError):

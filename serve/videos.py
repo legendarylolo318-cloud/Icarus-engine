@@ -32,12 +32,15 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import html
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -51,11 +54,19 @@ from serve import envvars
 SYNC_MAX_FRAMES = 2048                 # vLLM-Omni's /v1/videos/segmentations and /v1/videos/sync limits
 SYNC_MAX_BYTES = 512 << 20
 JOB_DISK_MARGIN = 2 << 30              # what a job's upload leaves free on the disk (the result is written there too)
-FILE_FIELDS = ("input_references", "input_reference", "video", "file")
+FILE_FIELDS = ("input_references", "input_reference", "video", "image", "file")
 CODECS = ("h264", "vp9", "ffv1")
 SEG_MAX_PROMPTS = 16                   # vLLM-Omni's MAX_VIDEO_PROMPTS
 SEG_OUTPUTS = ("mask", "overlay")
 CHUNK = 1 << 20                        # an upload's read
+WAN_MODEL = "wan-2.2-i2v"
+WAN_MODELS = ("wan-2.2-i2v", "wan2.2-i2v")
+WAN_LIMIT = 512
+WAN_NEGATIVE = ("色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，"
+                "丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，"
+                "杂乱的背景，三条腿，背景人很多，倒着走")
+_WAN_TOK_LOCK = threading.Lock()
+_WAN_TOKS: dict[str, object] = {}
 
 
 class VideoRequestError(ValueError):
@@ -182,8 +193,10 @@ def status(cfg: dict, root: Path) -> dict:
         limit = upload_limit(cfg, root) if root.is_dir() else upload_limit(cfg, root.parent)
     except OSError:
         limit = 0
-    return {"available": available(), "sync_max_frames": SYNC_MAX_FRAMES, "sync_max_mib": SYNC_MAX_BYTES >> 20,
-            "max_upload_mib": limit >> 20}
+    avail = available()
+    has_wan = avail and wan_paths(cfg, root) is not None
+    return {"available": avail, "generate": has_wan, "models": [WAN_MODEL] if has_wan else [],
+            "sync_max_frames": SYNC_MAX_FRAMES, "sync_max_mib": SYNC_MAX_BYTES >> 20, "max_upload_mib": limit >> 20}
 
 
 def probe(path: Path) -> dict:
@@ -535,10 +548,14 @@ class VideoJobs:
 
     def create(self, vid: str, model: str, job: dict, source: Path) -> dict:
         """A job of the request `job` on the uploaded `source` (in the job's folder): queued, its record answered."""
+        kind = "generate" if job.get("wan") else "segmentation" if job.get("segment") else "upscale"
+        w, h = int(job.get("width") or 0), int(job.get("height") or 0)
+        size = f"{w}x{h}" if w > 0 and h > 0 else "auto"
+        prompt = str(job["wan"]["prompt"]) if job.get("wan") else ""
         rec = {"id": vid, "object": "video", "model": model, "status": "queued", "progress": 0,
-               "kind": "segmentation" if job.get("segment") else "upscale",
-               "created_at": int(time.time()), "completed_at": None, "size": f"{job['width']}x{job['height']}",
-               "seconds": f"{job['source']['duration']:.3f}", "prompt": "", "quality": "default", "error": None,
+               "kind": kind,
+               "created_at": int(time.time()), "completed_at": None, "size": size,
+               "seconds": f"{job['source']['duration']:.3f}", "prompt": prompt, "quality": "default", "error": None,
                "media_type": "video/mp4", "file_name": None, "remixed_from_video_id": None, "expires_at": None,
                "source": {k: job["source"][k] for k in ("width", "height", "fps", "vfr", "frames")},
                "job": {k: v for k, v in job.items() if k != "source"}, "input": source.name}
@@ -584,8 +601,10 @@ class VideoJobs:
                 job["source"] = {**rec["source"], "duration": float(rec["seconds"])}
                 d = self.dir_of(vid)
                 out = self.run(job, progress, cancel, d / rec["input"], d / "out", rec["model"])
+                figs = out.get("figures")
                 rec.update(status="completed", progress=100, completed_at=int(time.time()),
-                           file_name=Path(out["path"]).name, media_type=out["mime"], result=out.get("figures"),
+                           file_name=Path(out["path"]).name, media_type=out["mime"], result=figs,
+                           size=figs.get("size", rec["size"]) if isinstance(figs, dict) else rec["size"],
                            files={k: Path(f).name for k, f in (out.get("files") or {}).items()},
                            objects=[{k: v for k, v in o.items() if k != "mask_video"}
                                     for o in out.get("objects") or []] or None)
@@ -662,6 +681,8 @@ def jobs_of(svc) -> VideoJobs:
         if svc.video_jobs is None:
             def run(job, progress, cancel, source, stem, model):
                 gen, _ = img.place(svc, svc.images.pick_edit(None, True), job.get("gpu", "auto"))
+                if job.get("wan"):
+                    return wan_generate(svc, gen, job, source, stem, progress, cancel)
                 if job.get("segment"):
                     return segment(svc, gen, job, source, stem, model, progress, cancel)
                 return upscale(svc, gen, job, source, stem, progress, cancel)
@@ -787,9 +808,209 @@ def upscale(svc, gen, job: dict, source: Path, stem: Path, progress: Callable[[i
     return {"path": got["path"], "mime": got.get("mime", "video/mp4"), "figures": figures}
 
 
+def wan_paths(cfg: dict, root: Path | None = None) -> dict | None:
+    """Locate Wan 2.2 I2V A14B files (high, low, umT5, optional standalone VAE) from config or <data>/models/wan2.2-i2v."""
+    def scan(d: Path) -> dict | None:
+        if not d.is_dir():
+            return None
+        high = sorted(d.glob("Wan2.2_I2V_High*.safetensors"))
+        low = sorted(d.glob("Wan2.2_I2V_Low*.safetensors"))
+        text = sorted(d.glob("umt5*.safetensors"))
+        if len(high) != 1 or len(low) != 1 or len(text) != 1:
+            return None
+        vae = sorted(d.glob("wan_2.1_vae*.safetensors"))
+        return {"high": str(high[0]), "low": str(low[0]), "text": str(text[0]),
+                "vae": str(vae[0]) if len(vae) == 1 else ""}
+
+    video = cfg.get("video") if isinstance(cfg, dict) else None
+    wan = video.get("wan") if isinstance(video, dict) else None
+    if isinstance(wan, dict):
+        if all(wan.get(k) and Path(wan[k]).is_file() for k in ("high", "low", "text")):
+            return {"high": str(wan["high"]), "low": str(wan["low"]), "text": str(wan["text"]),
+                    "vae": str(wan.get("vae") or "")}
+        if wan.get("dir"):
+            found = scan(Path(wan["dir"]))
+            if found:
+                return found
+    elif isinstance(wan, str) and wan:
+        found = scan(Path(wan))
+        if found:
+            return found
+
+    candidates: list[Path] = []
+    if root is not None:
+        p = Path(root)
+        candidates += [p / "wan2.2-i2v", p.parent / "wan2.2-i2v", p.parent.parent / "wan2.2-i2v"]
+    if isinstance(cfg, dict) and cfg.get("dir"):
+        cd = Path(cfg["dir"])
+        candidates += [cd.parent / "wan2.2-i2v", cd.parent / "models" / "wan2.2-i2v"]
+    repo_data = Path(__file__).resolve().parents[2] / "XeStrata-data" / "models" / "wan2.2-i2v"
+    candidates.append(repo_data)
+    seen: set[Path] = set()
+    for c in candidates:
+        if c not in seen:
+            seen.add(c)
+            found = scan(c)
+            if found:
+                return found
+    return None
+
+
+def _wan_tokenizer(text_path: str):
+    with _WAN_TOK_LOCK:
+        tok = _WAN_TOKS.get(text_path)
+        if tok is None:
+            tools_dir = str(Path(__file__).resolve().parents[1] / "tools")
+            if tools_dir not in sys.path:
+                sys.path.insert(0, tools_dir)
+            from strata_unigram import UnigramTokenizer
+            tok = UnigramTokenizer.from_safetensors(text_path)
+            _WAN_TOKS[text_path] = tok
+        return tok
+
+
+def wan_clean(text: str) -> str:
+    text = html.unescape(html.unescape(text)).strip()
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def wan_prompt_ids(tok, text: str) -> list[int]:
+    eos = int(tok.special_ids.get("tokenizer.ggml.eos_token_id", 1))
+    return tok.encode(wan_clean(text))[:WAN_LIMIT - 1] + [eos]
+
+
+def wan_request(fields: dict, img_size: tuple[int, int] = (0, 0)) -> dict:
+    """Parse a Wan 2.2 I2V generation request (POST /v1/videos with model=wan-2.2-i2v)."""
+    extra: dict = {}
+    if fields.get("extra_params"):
+        try:
+            extra = json.loads(str(fields["extra_params"]))
+            if not isinstance(extra, dict):
+                raise ValueError
+        except ValueError:
+            raise VideoRequestError("extra_params: must be a JSON object") from None
+
+    def pick(name: str, default=None):
+        v = fields.get(name)
+        if v is None or v == "":
+            v = extra.get(name)
+        return default if v is None or v == "" else v
+
+    prompt = str(pick("prompt", "")).strip()
+    if not prompt:
+        raise VideoRequestError("prompt: a text prompt is required for Wan 2.2 video generation")
+    if "negative_prompt" in fields:
+        negative = str(fields["negative_prompt"])
+    elif "negative_prompt" in extra:
+        negative = str(extra["negative_prompt"])
+    else:
+        negative = WAN_NEGATIVE
+
+    fps = float(pick("fps", 16.0))
+    if not (1.0 <= fps <= 60.0):
+        raise VideoRequestError("fps: must be between 1 and 60")
+
+    frames_v = pick("frames", None)
+    if frames_v is not None:
+        frames = int(frames_v)
+    elif pick("seconds", None) is not None:
+        raw_f = int(round(float(pick("seconds")) * fps))
+        frames = max(5, ((raw_f - 1 + 2) // 4) * 4 + 1)
+    else:
+        frames = 49
+    if frames < 5 or frames > 161 or (frames - 1) % 4 != 0:
+        raise VideoRequestError("frames: must be 1 + 4k between 5 and 161 (e.g. 17, 33, 49, 81)")
+
+    width, height = 0, 0
+    size_s = str(pick("size", "")).strip().lower()
+    if size_s and size_s != "auto":
+        m = re.fullmatch(r"(\d+)x(\d+)", size_s)
+        if not m:
+            raise VideoRequestError("size: WIDTHxHEIGHT (multiples of 16) or auto")
+        width, height = int(m.group(1)), int(m.group(2))
+        if width < 64 or height < 64 or width > 1920 or height > 1920 or width % 16 != 0 or height % 16 != 0:
+            raise VideoRequestError("size: width and height must be multiples of 16 between 64 and 1920")
+
+    area = int(pick("area", 480 * 832))
+    if area < 64 * 64 or area > 1920 * 1080:
+        raise VideoRequestError("area: out of range")
+
+    steps = int(pick("steps", 20))
+    if not (1 <= steps <= 100):
+        raise VideoRequestError("steps: must be between 1 and 100")
+
+    shift = float(pick("shift", 5.0))
+    cfg = float(pick("cfg", 3.5))
+    cfg_high = float(pick("cfg_high", cfg))
+    cfg_low = float(pick("cfg_low", cfg))
+    boundary = float(pick("boundary", 0.9))
+    if not (0.0 <= boundary <= 1.0):
+        raise VideoRequestError("boundary: must be between 0 and 1")
+
+    seed_v = pick("seed", None)
+    seed = int(seed_v) if seed_v is not None else random.randrange(0, 1 << 32)
+    codec = str(pick("video_codec", pick("codec", ""))).strip().lower()
+    if codec and codec not in CODECS:
+        raise VideoRequestError(f"video_codec: one of {', '.join(CODECS)}")
+    gpu = str(pick("gpu", "auto")).strip() or "auto"
+
+    return {
+        "width": width, "height": height, "seed": seed, "codec": codec, "gpu": gpu,
+        "source": {"width": img_size[0], "height": img_size[1], "fps": fps, "vfr": False,
+                   "frames": frames, "duration": frames / fps},
+        "wan": {"prompt": prompt, "negative": negative, "frames": frames, "steps": steps,
+                "shift": shift, "cfg_high": cfg_high, "cfg_low": cfg_low, "boundary": boundary,
+                "area": area, "fps": fps},
+    }
+
+
+def wan_generate(svc, gen, job: dict, source: Path, stem: Path, progress: Callable[[int, int], None] | None,
+                 cancel: threading.Event | None) -> dict:
+    """Run Wan 2.2 I2V on `source` (first frame) -> {"path", "mime", "figures"}."""
+    img.refuse_during_long_job(svc, gen)
+    paths = wan_paths(gen.cfg, Path(svc.images.default.dir))
+    if paths is None:
+        raise VideoRequestError("Wan 2.2 I2V model files not found (place them in models/wan2.2-i2v/ or set video.wan)",
+                                503)
+    w = dict(job["wan"])
+    tok = _wan_tokenizer(paths["text"])
+    w["ids"] = wan_prompt_ids(tok, w["prompt"])
+    w["neg_ids"] = wan_prompt_ids(tok, w["negative"]) if w.get("negative") else []
+    run_job = {**job, "wan": w}
+
+    t0 = time.monotonic()
+    with img.gpu_turn(svc, gen, run_job, cancel) as policy:
+        state = {"started": time.monotonic(), "done": 0, "total": int(w["steps"]), "policy": policy,
+                 "thread": threading.get_ident(), "client": img.CLIENT_JOB.get()}
+
+        def told(done: int, total: int) -> None:
+            state.update(done=done, total=total)
+            if progress is not None:
+                progress(done, total)
+        hold_long_job(svc, gen, state, True)
+        try:
+            got = gen.wan_video(paths, run_job, source, stem, cancel, told)
+        finally:
+            hold_long_job(svc, gen, state, False)
+
+    out_w = int(got.get("width", job["width"]))
+    out_h = int(got.get("height", job["height"]))
+    figures = {
+        "seconds": round(time.monotonic() - t0, 2), "engine": "icarus-image",
+        "model": WAN_MODEL, "size": f"{out_w}x{out_h}", "seed": job["seed"],
+        "frames": int(got.get("frames", w["frames"])), "fps": float(got.get("fps", w["fps"])),
+        "steps": int(w["steps"]),
+        "wan": {k: float(got[k]) for k in ("text_s", "condition_s", "open_high_s", "high_s",
+                                           "open_low_s", "low_s", "decode_s", "peak_vram_mib") if k in got},
+    }
+    gen.last = figures
+    gen.end(None)
+    return {"path": got["path"], "mime": got.get("mime", "video/mp4"), "figures": figures}
+
+
 def model_ids() -> list[str]:
     """/v1/models' entries of the video tools."""
-    return [*img.UPSCALE_MODELS, "sam3.1"]
+    return [*img.UPSCALE_MODELS, "sam3.1", WAN_MODEL]
 
 
 def explain(e: Exception) -> tuple[int, dict]:

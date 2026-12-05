@@ -231,6 +231,7 @@
 #include "strata/image/sam3.hpp"
 #include "strata/image/sam3_video.hpp"
 #include "strata/image/w8_choice.hpp"
+#include "strata/image/wan_pipeline.hpp"
 #include "strata/image/yolo_detect.hpp"
 #include "strata/prefill/gemm.hpp"
 #include "strata/upscale/upscale.hpp"
@@ -1490,9 +1491,9 @@ int serve(si::ImagePipeline& p) {
         std::string op;
         ls >> op;
         try {
-            if (op == "IMG" || op == "UPSV" || op == "SEGV") in.stop() = false;
+            if (op == "IMG" || op == "UPSV" || op == "SEGV" || op == "WANV") in.stop() = false;
             if (op == "IMG" || op == "NEED" || op == "RATIO" || op == "UPS" || op == "UPSNEED" || op == "UPSV" ||
-                op == "UPSVNEED")
+                op == "UPSVNEED" || op == "WANV")
                 aux_yield(aux);
             if (op == "QUIT") {
                 break;
@@ -1875,6 +1876,89 @@ int serve(si::ImagePipeline& p) {
                 }
                 aux_done(p, m);
                 std::printf("%s\n", line.c_str());
+            } else if (op == "WANV") {
+                // WANV <high> <low> <text> <vae|-> <image> <ids> <out stem> [NEG:<ids>] [WIDTH:<w>] [HEIGHT:<h>]
+                //      [AREA:<px>] [FRAMES:<n>] [STEPS:<n>] [SHIFT:<f>] [CFGH:<f>] [CFGL:<f>] [BOUNDARY:<f>]
+                //      [SEED:<s>] [FPS:<f>] [CODEC:<h264|vp9|ffv1>]
+                std::string high_p, low_p, text_p, vae_p, img_p, ids_s, stem;
+                ls >> high_p >> low_p >> text_p >> vae_p >> img_p >> ids_s >> stem;
+                if (!ls)
+                    throw std::invalid_argument(
+                        "WANV <high> <low> <text> <vae|-> <image> <ids> <out stem> [NEG:<ids>] ...");
+                si::WanVideoRequest wr_req;
+                wr_req.ids = parse_ids(ids_s);
+                wr_req.width = 0;
+                wr_req.height = 0;
+                int64_t area = 480 * 832;
+                double fps = 16.0;
+                strata::video::WriteOptions wo;
+                for (std::string word; ls >> word;) {
+                    if (word.rfind("NEG:", 0) == 0) {
+                        wr_req.neg_ids = parse_ids(word.substr(4));
+                    } else if (word.rfind("WIDTH:", 0) == 0) {
+                        wr_req.width = std::stoll(word.substr(6));
+                    } else if (word.rfind("HEIGHT:", 0) == 0) {
+                        wr_req.height = std::stoll(word.substr(7));
+                    } else if (word.rfind("AREA:", 0) == 0) {
+                        area = std::stoll(word.substr(5));
+                    } else if (word.rfind("FRAMES:", 0) == 0) {
+                        wr_req.frames = std::stoll(word.substr(7));
+                    } else if (word.rfind("STEPS:", 0) == 0) {
+                        wr_req.steps = std::stoi(word.substr(6));
+                    } else if (word.rfind("SHIFT:", 0) == 0) {
+                        wr_req.shift = std::stof(word.substr(6));
+                    } else if (word.rfind("CFGH:", 0) == 0) {
+                        wr_req.cfg_high = std::stof(word.substr(5));
+                    } else if (word.rfind("CFGL:", 0) == 0) {
+                        wr_req.cfg_low = std::stof(word.substr(5));
+                    } else if (word.rfind("BOUNDARY:", 0) == 0) {
+                        wr_req.boundary = std::stof(word.substr(9));
+                    } else if (word.rfind("SEED:", 0) == 0) {
+                        wr_req.seed = std::stoull(word.substr(5));
+                    } else if (word.rfind("FPS:", 0) == 0) {
+                        fps = std::stod(word.substr(4));
+                    } else if (word.rfind("CODEC:", 0) == 0) {
+                        const std::string c = word.substr(6);
+                        wo.codec = c == "h264" ? strata::video::Codec::h264 : c == "vp9" ? strata::video::Codec::vp9
+                                   : c == "ffv1" ? strata::video::Codec::ffv1
+                                                 : throw std::invalid_argument("WANV: CODEC: h264, vp9 or ffv1");
+                    } else {
+                        throw std::invalid_argument("WANV: unknown word " + word);
+                    }
+                }
+                wr_req.image = read_image(decoded_path(img_p));
+                if (wr_req.width <= 0 || wr_req.height <= 0)
+                    si::wan_video_size(wr_req.image.width, wr_req.image.height, area, wr_req.width, wr_req.height);
+                // Release the image model and auxiliary models so Wan 2.2 gets the GPU's full room.
+                p.release(true);
+                ups.release(true);
+                detectors.release(true);
+                control.release();
+                si::WanVideoPipeline wp;
+                std::string werr;
+                const std::string vae_path = vae_p == "-" ? std::string() : decoded_path(vae_p);
+                if (!wp.open(decoded_path(high_p), decoded_path(low_p), decoded_path(text_p), vae_path, werr))
+                    throw std::runtime_error(werr);
+                wr_req.stage = [](const char* s) {
+                    std::printf("STAGE wan-%s\n", s);
+                    std::fflush(stdout);
+                };
+                wr_req.step = [&in](int d, int n) {
+                    std::printf("STEP %d %d\n", d, n);
+                    std::fflush(stdout);
+                    return !in.stop().load();
+                };
+                si::WanVideoTimes tm;
+                const std::vector<uint8_t> frames = wp.generate(wr_req, &tm);
+                strata::video::Writer vwr(decoded_path(stem), wr_req.width, wr_req.height, fps, wo);
+                vwr.write(frames.data(), wr_req.frames);
+                vwr.finish();
+                std::printf("WANVIDEO path=%s mime=%s frames=%lld width=%lld height=%lld fps=%.6f "
+                            "text_s=%.3f condition_s=%.3f open_high_s=%.3f high_s=%.3f open_low_s=%.3f low_s=%.3f "
+                            "decode_s=%.3f peak_vram_mib=%.0f\n",
+                            vwr.path().c_str(), vwr.mime().c_str(), (long long) wr_req.frames,
+                            (long long) wr_req.width, (long long) wr_req.height, fps, tm.text, tm.condition,
+                            tm.open_high, tm.high, tm.open_low, tm.low, tm.decode, tm.peak_vram / 1048576.0);
             } else if (op == "FLORENCE") {   // FLORENCE <weights> <picture> <ids> <beams> <max new>
                 std::string weights, pic, ids;
                 int beams = 3, max_new = 1024;

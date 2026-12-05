@@ -3974,6 +3974,36 @@ class ImageGen:
                 self._say(f"video job failed: {why}")
                 raise ImageJobFailed(why) from e
 
+    def wan_video(self, paths: dict, job: dict, image: Path, stem: Path,
+                  cancel: threading.Event | None = None, progress=None) -> dict:
+        """Wan 2.2 A14B image-to-video (serve/videos.py): the engine's WANV on the first frame `image` into `stem` +
+        its container's extension, `progress` told each denoising step -> the engine's figures (path, mime, frames,
+        width, height, fps and the stages' seconds)."""
+        timeout = float(self.cfg.get("video_timeout_s") or 7 * 86400)
+        w = job["wan"]
+        enc = lora_api.encode_path
+        ids = ",".join(str(i) for i in w["ids"])
+        vae = enc(paths["vae"]) if paths.get("vae") else "-"
+        words = (f" NEG:{','.join(str(i) for i in w['neg_ids'])}" if w.get("neg_ids") else "") + \
+            (f" WIDTH:{job['width']}" if job.get("width") else "") + \
+            (f" HEIGHT:{job['height']}" if job.get("height") else "") + \
+            (f" AREA:{w['area']}" if w.get("area") else "") + \
+            f" FRAMES:{w['frames']} STEPS:{w['steps']} SHIFT:{w['shift']} CFGH:{w['cfg_high']} CFGL:{w['cfg_low']}" + \
+            f" BOUNDARY:{w['boundary']} SEED:{job['seed']} FPS:{w['fps']}" + \
+            (f" CODEC:{job['codec']}" if job.get("codec") else "")
+        cmd = f"WANV {enc(paths['high'])} {enc(paths['low'])} {enc(paths['text'])} {vae} {enc(str(image))} {ids}" \
+            f" {enc(str(stem))}" + words
+        with self.lock:
+            self._ready()
+            self._live(stage="wan-video", sampling_at=None)
+            try:
+                return self.engine.ask(cmd, "WANVIDEO", timeout, cancel, progress)
+            except ImageJobFailed as e:
+                self.totals["failed"] += 1
+                why = "cancelled (the client left)" if str(e) == "stopped" else str(e)
+                self._say(f"video job failed: {why}")
+                raise ImageJobFailed(why) from e
+
     def aux_ask(self, line: str, want: str, timeout: float = 600) -> dict:
         """One request of the image tools' auxiliary models (image_regions: SEGMENT, FLORENCE, POLYMASK, MATTE) -> its
         answer's fields."""

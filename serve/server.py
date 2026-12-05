@@ -9959,11 +9959,46 @@ def make_handler(svc: Service):
                             self._json(200, rec)
                             return
                         src = {"path": kept}
+                wan = (not seg) and str(fields.get("model") or "").strip().lower() in videos_api.WAN_MODELS
                 if src is None:
                     raise videos_api.VideoRequestError("video: the video to find the objects of" if seg
+                                                       else "image: the first frame to animate" if wan
                                                        else "input_references: the video to upscale")
-                info = videos_api.probe(src["path"])
                 gen = svc.images.pick_edit(None, True)
+                if wan:
+                    if videos_api.wan_paths(gen.cfg, Path(svc.images.default.dir)) is None:
+                        raise videos_api.VideoRequestError(
+                            "Wan 2.2 I2V model files not found (place them in models/wan2.2-i2v/ or set video.wan)",
+                            503)
+                    job = videos_api.wan_request(fields)
+                    images_api.card_of(svc, job["gpu"])
+                    svc.last_request_at = time.time()
+                    if not sync:
+                        rec = jobs.create(vid, videos_api.WAN_MODEL, job, src["path"])
+                        keep = True
+                        self._json(200, rec)
+                        return
+                    cancel = threading.Event()
+                    self._watch_client(cancel)
+                    t0 = time.monotonic()
+                    gen, _ = images_api.place(svc, gen, job["gpu"])
+                    out = videos_api.wan_generate(svc, gen, job, src["path"], folder / "out", None, cancel)
+                    f = Path(out["path"])
+                    self.send_response(200)
+                    self.send_header("Content-Type", out["mime"])
+                    self.send_header("Content-Length", str(f.stat().st_size))
+                    self.send_header("X-Request-Id", vid)
+                    self.send_header("X-Model", videos_api.WAN_MODEL)
+                    self.send_header("X-Inference-Time-S", f"{time.monotonic() - t0:.3f}")
+                    self.send_header("X-Video-Frames", str(out["figures"]["frames"]))
+                    self.send_header("X-Video-Fps", f"{out['figures']['fps']:.6f}")
+                    self._cors()
+                    self.end_headers()
+                    with open(f, "rb") as fh:
+                        while chunk := fh.read(1 << 20):
+                            self.wfile.write(chunk)
+                    return
+                info = videos_api.probe(src["path"])
                 if seg:
                     images_api.check_tool(gen.cfg, "segment_video")
                     job = videos_api.segment_request(fields, info, sync)
