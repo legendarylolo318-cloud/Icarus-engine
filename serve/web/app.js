@@ -247,79 +247,84 @@ $("model-select").onchange = async () => {
 };
 
 // ------------------------------------------------------------------ Monitor
-// label: in the language of the moment (renderMonitor writes it again after a switch)
-const METRICS = [
-  {key: "speed", label: () => tr("mon.speed", "Speed"), icon: "gauge", unit: "t/s", series: "tok_s"},
-  {key: "gpu", label: () => tr("mon.gpuLoad", "GPU load"), icon: "gpu", unit: "%", series: "gpu_util", max: 100},
-  {key: "vram", label: () => "VRAM", icon: "layers", unit: "GB", series: "gpu_mem_used"},
-  {key: "temp", label: () => tr("mon.gpuTemp", "GPU temp"), icon: "thermometer", unit: "°C", series: "gpu_temp", tone: "warn"},
-  {key: "power", label: () => tr("mon.power", "Power"), icon: "bolt", unit: "W", series: "gpu_power"},
-  {key: "pcie", label: () => "PCIe", icon: "link", unit: "", series: "gpu_pcie_rx_mb", tone: "info"},
-  {key: "cpu", label: () => "CPU", icon: "cpu", unit: "%", series: "cpu", max: 100},
-  {key: "disk", label: () => tr("mon.diskRead", "Disk read"), icon: "disk", unit: "MB/s", series: "disk_read_mb", tone: "info"},
-];
-$("metrics").innerHTML = METRICS.map((m) => `
-  <div class="st-card metric-card"><div class="st-metric">
-    <span class="st-metric__label">${icon(m.icon, "st-icon st-icon--sm")}<span id="ml-${m.key}">${esc(m.label())}</span></span>
-    ${m.key === "speed" ? `<div class="speed-values">
-      <div><span class="st-metric__value" id="mv-speed">-</span><span class="st-metric__sub" id="ms-speed">Decode</span></div>
-      <div class="speed-prefill"><span class="st-metric__value" id="mv-prefill">-</span><span class="st-metric__sub" id="ms-prefill">Prefill</span></div>
-    </div>` : `<span class="st-metric__value" id="mv-${m.key}">–</span>
-    <span class="st-metric__sub" id="ms-${m.key}"></span>`}
-    <svg class="st-metric__spark" id="sp-${m.key}" viewBox="0 0 100 32" preserveAspectRatio="none"${m.tone ? ` data-tone="${m.tone}"` : ""}>
-      <path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor"
-      stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
-      ${m.key === "speed" ? `<g id="sp-prefill" class="speed-prefill"><path class="area" fill="currentColor" opacity=".12"/>
-        <path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"
-        stroke-linecap="round" vector-effect="non-scaling-stroke"/></g>` : ""}</svg>
-  </div></div>`).join("");
+// 2026-12-05 remake (sketch 10): the eight-tile metric grid is gone — the Monitor tab is now the Loaded Model
+// card + the Usage 2×2 (index.html #view-monitor, monitor.css, renderMonitor below). The server's /metrics
+// history (h.cpu, h.ram_used, …) still feeds the Usage sparklines; spark/setMetric stay for that.
 
 // --net-experts: each helper's load, from its worker every 2 s (/metrics' helpers: serve/server.py net_helper_stats):
-// another PC, or this PC's other GPU (a worker on 127.0.0.1).  The page keeps a minute of each for the sparklines.
-const HELPER_METRICS = [
-  {key: "cpu", label: () => "CPU", icon: "cpu", unit: "%", max: 100, get: (s) => s.cpu_pct},
-  {key: "ram", label: () => "RAM", icon: "layers", unit: "GB", get: (s) => s.ram_used / 1e9, total: (s) => s.ram_total / 1e9},
-  {key: "gpu", label: () => tr("mon.gpuLoad", "GPU load"), icon: "gpu", unit: "%", max: 100, get: (s) => s.gpu_util},
-  {key: "vram", label: () => "VRAM", icon: "layers", unit: "GB", get: (s) => s.vram_used / 1e9, total: (s) => s.vram_total / 1e9},
-  {key: "temp", label: () => tr("mon.gpuTemp", "GPU temp"), icon: "thermometer", unit: "°C", tone: "warn", get: (s) => s.gpu_temp},
-  {key: "power", label: () => tr("mon.power", "Power"), icon: "bolt", unit: "W", get: (s) => s.gpu_power},
-];
-const helperHist = new Map();   // address -> {key: the last 60 values}
+// another PC, or this PC's other GPU (a worker on 127.0.0.1).  The page keeps a minute of each helper's VRAM and RAM.
+// 2026-12-05 remake (sketch 10): the Helper PC column is a stack of rows — title, Paired tag, address — that expand
+// (click) to nested GPU/RAM tiles; the panel's footer row is the sketch's add-pair row (IP:PORT + code).
+const helperHist = new Map();   // address -> {vram: […], ram: […]} — the last 60 of each
+const helperOpen = new Set();   // addresses whose row is expanded
+const helperId = (addr) => `hs-${String(addr).replace(/[^a-z0-9]+/gi, "-")}`;
 function renderHelpers(list) {
-  const box = $("helpers");
+  const box = $("helper-list");
   if (!box) return;
   list = Array.isArray(list) ? list : [];
-  box.hidden = !list.length;
-  if (!list.length) { box.innerHTML = ""; return; }
+  const empty = $("helper-empty");
+  if (empty) empty.hidden = list.length > 0;
   const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
-  box.innerHTML = list.map((s, i) => {
+  for (const s of list) {
     const hist = helperHist.get(s.address) || {};
     helperHist.set(s.address, hist);
+    for (const key of ["vram", "ram"]) {
+      const v = num(key === "vram" ? s.vram_used : s.ram_used);
+      (hist[key] = hist[key] || []).push(v);
+      if (hist[key].length > 60) hist[key].shift();
+    }
+  }
+  // a nested tile: GPU VRAM as a level bar, RAM as a sparkline over the minute just kept
+  const tile = (label, used, total, sparkId) => `
+    <div class="usage-cell">
+      <div class="usage-cell__head"><span class="usage-cell__label">${esc(label)}</span><span class="usage-cell__value">${used == null ? "–" : `${gb(used)} / ${gb(total, 0)} GB`}</span></div>
+      ${sparkId
+        ? `<svg class="st-metric__spark" id="${sparkId}" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`
+        : `<div class="st-progress usage-bar"><div class="st-progress__bar" style="width:${used == null || !total ? 0 : Math.min(100, (100 * used) / total)}%"></div></div>`}
+    </div>`;
+  box.innerHTML = list.map((s) => {
+    const open = helperOpen.has(s.address);
     const title = s.local ? tr("mon.helperGpu", "This PC's other GPU") : tr("mon.helperPc", "Helper PC");
-    const cards = HELPER_METRICS.map((m) => {
-      const v = num(m.get(s));
-      (hist[m.key] = hist[m.key] || []).push(v);
-      if (hist[m.key].length > 60) hist[m.key].shift();
-      const total = m.total ? num(m.total(s)) : null;
-      const shown = v == null ? "–" : (m.unit === "GB" ? v.toFixed(1) : Math.round(v));
-      return `<div class="st-card metric-card"><div class="st-metric">
-        <span class="st-metric__label">${icon(m.icon, "st-icon st-icon--sm")}<span>${esc(m.label())}</span></span>
-        <span class="st-metric__value">${shown}<small>${total != null ? `/ ${total.toFixed(0)} ` : ""}${esc(m.unit)}</small></span>
-        <svg class="st-metric__spark" id="hs-${i}-${m.key}" viewBox="0 0 100 32" preserveAspectRatio="none"${m.tone ? ` data-tone="${m.tone}"` : ""}>
-          <path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor"
-          stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
-      </div></div>`;
-    }).join("");
-    return `<div class="helper-row"><div class="helper-row__head"><span class="card-title">${esc(title)}</span>
-      <span class="st-metric__sub">${esc([s.gpu_name, s.local ? "" : s.address].filter(Boolean).join(" · "))}</span></div>
-      <div class="metrics helper-metrics">${cards}</div></div>`;
+    return `<div class="helper-row" data-addr="${esc(s.address)}">
+      <button type="button" class="helper-row__head" aria-expanded="${open ? "true" : "false"}">
+        <span class="helper-row__title">${esc(title)}</span>
+        <span class="st-badge helper-badge--ok">${esc(tr("mon.paired", "Paired"))}</span>
+        ${s.local ? "" : `<span class="st-metric__sub helper-row__sub">${esc(s.address)}</span>`}
+        <svg class="st-icon st-icon--sm helper-row__chev${open ? " helper-row__chev--open" : ""}" aria-hidden="true"><use href="web/sprite.svg#i-chevron"/></svg>
+      </button>
+      <div class="helper-row__body"${open ? "" : " hidden"}>
+        ${s.gpu_name ? `<div class="muted small helper-row__gpu">${esc(s.gpu_name)}</div>` : ""}
+        ${tile("GPU 1", num(s.vram_used), num(s.vram_total), null)}
+        ${tile("RAM", num(s.ram_used), num(s.ram_total), `${helperId(s.address)}-ram`)}
+      </div>
+    </div>`;
   }).join("");
-  list.forEach((s, i) => {
-    const hist = helperHist.get(s.address);
-    for (const m of HELPER_METRICS) spark(`hs-${i}-${m.key}`, hist[m.key], m.max, true);
+  // the history was kept above. Now draw the open rows' RAM sparklines
+  for (const s of list) {
+    if (!helperOpen.has(s.address)) continue;
+    spark(`${helperId(s.address)}-ram`, (helperHist.get(s.address) || {}).ram, s.ram_total || 1, true);
+  }
+}
+{
+  // sketch 10: a row's head expands or collapses it. The add-pair row has no server endpoint yet (verified
+  // 2026-12-05: server.py has no pairing route), so it explains itself instead of failing silently.
+  const listEl = $("helper-list");
+  if (listEl) listEl.addEventListener("click", (e) => {
+    const head = e.target.closest(".helper-row__head");
+    if (!head) return;
+    const addr = head.parentElement.getAttribute("data-addr");
+    if (!addr) return;
+    if (helperOpen.has(addr)) helperOpen.delete(addr);
+    else helperOpen.add(addr);
+    paintLive();
+  });
+  const addForm = $("helper-add");
+  if (addForm) addForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    toast("warn", tr("mon.pairTitle", "Helper pairing"),
+      tr("mon.pairUnavailable", "Pairing a helper is not available on this server yet — it arrives with the router host. Helpers that are already paired show above."));
   });
 }
-
 // gaps: a missing sample breaks the line (the decode speed while an image job has the GPU), else it counts as 0
 function spark(id, values, max, gaps = false) {
   const svg = $(id);
@@ -861,7 +866,6 @@ function avgSpeed(ms, tokens) {
 }
 
 function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, fail) {
-  for (const m of METRICS) $(`ml-${m.key}`).textContent = m.label();
   // model state. An image job on a card of its own (or the helper card) runs beside the chat: the row under it says
   // its state, and the state above stays the chat's. On the text model's card the job takes the state in its turn.
   // A local turn keeps metrics on "unloaded" for the whole engine start.
@@ -939,112 +943,46 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, fail)
     $("state-image-bar").style.width = `${p}%`;
   }
 
-  // the tab chosen above the GPU cards (every card together, or one of them; issue #112)
-  const {g, hist, cards, one, all: allCards} = gpuView(hw, h);
-  // a card that only draws images: its speed is the image job's seconds a step (now, else the last job's), not the
-  // chat's decode on another card; All and the text model's cards keep the chat's speed (set after the cards below)
-  const imageCard = Boolean(one) && (one.roles || []).includes("image") && !(one.roles || []).includes("text");
-  // the seconds a step of `job` (its live.image) while it samples, else the last job's (the steps' seconds grow by the
-  // clock during the decode)
-  const stepOf = (job) => {
-    const last = (requests || []).find((r) => r.kind === "image" && r.finish === "stop" && r.sampling_s > 0 && r.steps > 0);
-    const now = job && job.stage === "sampling" ? job.step_s : null;
-    return now != null ? now : last ? last.sampling_s / (last.steps * (last.n || 1)) : null;
-  };
-  // the eight cards
-  // Idle: not the last request's speed (one request is noisy) but the run's average from the server's totals
-  // (token-weighted, the same figure the engine's DONE lines and Prometheus report).  Live stays live.
-  const avgDecode = avgSpeed(totals && totals.decode_ms, totals && totals.output_tokens);
-  const readTokens = totals ? Math.max(0, (totals.prompt_tokens || 0) - (totals.reused || 0)) : 0;
-  const avgPrefill = avgSpeed(totals && totals.prompt_ms, readTokens);
-  if (image) {   // an image job in the text model's turn: its seconds a step, not a decode rate
-    const stepS = stepOf(image);
-    setMetric("speed", stepS == null ? null : fmt(stepS, 2), "s/step", tr("img.pill", "Image · {step}", {step: imageStep(image)}));
-  } else {
-    const speed = live.state === "generating" ? live.tok_s : avgDecode != null ? avgDecode : last ? last.decode_tok_s : null;
-    setMetric("speed", speed == null ? null : fmt(speed, 1), "t/s",
-              live.state === "generating" ? tr("mon.decodeNow", "Decode now") : avgDecode != null ? tr("mon.decodeAvg", "Decode · run average")
-              : last ? tr("mon.decodeLast", "Decode last request") : tr("mon.decode", "Decode"));
-  }
-  const prefill = live.state !== "idle" ? live.prefill_tok_s_mean
-                : avgPrefill != null ? avgPrefill : last && last.prompt_ms > 0 ? Math.max(0, last.prompt_tokens - (last.reused || 0)) / (last.prompt_ms / 1000) : null;
-  if (image) setMetric("prefill", null, "t/s", tr("img.job", "Image job"));
-  else setMetric("prefill", prefill == null ? null : fmt(prefill), "t/s",
-                 live.state === "reading" ? tr("mon.prefillNow", "Prefill now") : live.state === "generating" ? tr("mon.prefillThis", "Prefill this request")
-                 : avgPrefill != null ? tr("mon.prefillAvg", "Prefill · run average")
-                 : last ? tr("mon.prefillLast", "Prefill last request") : tr("mon.prefill", "Prefill"));
-  spark("sp-speed", imageCard ? h.image_step_s : h.tok_s, undefined, true);
-  spark("sp-prefill", imageCard ? [] : h.prefill_tok_s_mean);
-  if (imageCard) {   // the image card's own speed over the chat's (a job on the text model's card, on_text, is not its)
-    const job = live.image && !live.image.on_text ? live.image : null, stepS = stepOf(job);
-    setMetric("speed", stepS == null ? null : fmt(stepS, 2), "s/step",
-              job ? tr("img.pill", "Image · {step}", {step: imageStep(job)})
-              : stepS != null ? tr("mon.imageStepLast", "Image · last job") : tr("img.job", "Image job"));
-  }
-  for (const el of document.querySelectorAll(".speed-values .speed-prefill")) el.hidden = imageCard;
-  // the GPU cards: the one card, or every card together
-  renderGpuTabs(cards);
-  const per = (f) => cards.map((c) => `GPU ${c.index} ${f(c)}`).join(" · ");
-  setMetric("gpu", g.util == null ? null : fmt(g.util), "%",
-            allCards ? per((c) => (c.util == null ? "–" : `${fmt(c.util)}%`)) : one ? gpuDoing(one, live) || one.name || "" : st.gpu_name || "");
-  spark("sp-gpu", hist.util, 100);
-  // the expert cache's slots are the text model's first card's
-  const firstText = !one || ((one.roles || []).includes("text") && !one.stage);
-  setMetric("vram", g.mem_used == null ? null : gb(g.mem_used), g.mem_total ? `/ ${gb(g.mem_total, 0)} GB` : "GB",
-            allCards ? per((c) => (c.mem_used == null ? "–" : `${gb(c.mem_used)} GB`))
-                : firstText && eng.expert_slots ? tr("mon.expertsCached", "{n} experts cached", {n: fmt(eng.expert_slots)}) : "");
-  spark("sp-vram", hist.mem_used, g.mem_total);
-  // an idle GPU on the xe driver may report its last temperature, not its present one (Battlemage's hwmon): dimmed
-  const stale = Boolean(g.temp_may_be_stale) && g.temp != null;
-  setMetric("temp", g.temp == null ? null : fmt(g.temp), "°C",
-            stale ? tr("mon.tempStale", "GPU idle (the reading may be old)")
-            : allCards ? per((c) => (c.temp == null ? "–" : `${fmt(c.temp)}°`))
-            : g.mem_temp == null ? "" : `VRAM ${fmt(g.mem_temp)} °C`);
-  $("mv-temp").classList.toggle("is-stale", stale);
-  spark("sp-temp", hist.temp, 90);
-  setMetric("power", g.power == null ? null : fmt(g.power), "W",
-            allCards ? per((c) => (c.power == null ? "–" : `${fmt(c.power)} W`))
-            : g.power_limit ? tr("mon.powerLimit", "of {n} W limit", {n: fmt(g.power_limit)}) : "");
-  spark("sp-power", hist.power, g.power_limit);
-  const link = (c) => c.pcie_gen_max || c.pcie_gen;
-  const gen = link(g);
-  setMetric("pcie", gen ? `Gen${gen}` : null, g.pcie_width ? `x${g.pcie_width}` : "",
-            allCards ? per((c) => (link(c) ? `Gen${link(c)}${c.pcie_width ? ` x${c.pcie_width}` : ""}` : "–"))
-            : (g.pcie_rx_mb == null ? "" : tr("mon.toGpu", "to GPU {rate} MB/s", {rate: fmt(g.pcie_rx_mb, g.pcie_rx_mb < 10 ? 1 : 0)})) +
-              (g.pcie_own_gen && gen && g.pcie_own_gen < gen ? ` · ${tr("mon.nowGen", "now Gen{n}", {n: g.pcie_own_gen})}` : ""));
-  spark("sp-pcie", hist.pcie_rx_mb);
-  setMetric("cpu", hw.cpu == null ? null : fmt(hw.cpu), "%", !st.threads ? ""
-            : st.cores ? tr("mon.coresThreads", "{cores} cores · {threads} threads", {cores: st.cores, threads: st.threads})
-            : tr("mon.threads", "{threads} threads", {threads: st.threads}));
-  spark("sp-cpu", h.cpu, 100);
-  if (hw.disk_read_mb == null) {
-    setMetric("disk", null, "", st.psutil ? "" : tr("mon.needsPsutil", "needs psutil (setup installs it)"));
-  } else {
-    const big = hw.disk_read_mb >= 1000;
-    setMetric("disk", big ? fmt(hw.disk_read_mb / 1024, 2) : fmt(hw.disk_read_mb, hw.disk_read_mb < 10 ? 1 : 0), big ? "GB/s" : "MB/s",
-              hw.disk_write_mb == null ? "" : tr("mon.diskWrite", "write {rate} MB/s", {rate: fmt(hw.disk_write_mb, 1)}));
-  }
-  spark("sp-disk", h.disk_read_mb);
+  // 2026-12-05 remake (sketch 10): the Loaded Model card's fields and the Usage 2×2 — CPU and RAM as sparklines
+  // over the server's minute of history (h.cpu, h.ram_used), each card's VRAM as used / total with a level bar.
+  // The eight-tile grid, the GPU tab strip and the ctx/slots/RAM/temp cards went with it; the request history
+  // below keeps the per-request detail.
+  const cards = Array.isArray(hw.gpus) ? hw.gpus : [];
+  // the quant from the model file's name (…/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf), else the model's
+  const file = String(eng.model_path || "").split("/").pop() || "";
+  const qm = file.match(/(?:UD-)?(?:IQ|Q)\d+(?:_K)?_[A-Z0-9]+/i)
+    || String(eng.model || "").match(/(?:ud-)?(?:iq|q)\d+(?:_k)?_[a-z0-9]+/i);
+  $("lm-name").textContent = eng.model || tr("mon.noModel", "No model loaded");
+  $("lm-quant").textContent = qm ? qm[0] : "–";
 
-  // context fill: the running request, else the last one
-  const ctx = eng.max_context || 0;
+  // the context window, and the positions in use (the running request, else the last one)
+  const ctxWindow = eng.max_context || 0;
   let used = 0;
   if (live.state !== "idle") used = (live.prompt_tokens || 0) + (live.generated || 0);
   else if (last) used = (last.prompt_tokens || 0) + (last.output_tokens || 0);
-  const frac = ctx ? Math.min(1, used / ctx) : 0;
-  $("ctx-fill").setAttribute("stroke-dasharray", `${(235.6 * frac).toFixed(1)} 314.2`);
-  $("ctx-fill").style.opacity = 235.6 * frac >= 3 ? "1" : "0";         // a near-zero arc would draw just its round cap
-  $("ctx-pct").textContent = `${Math.round(frac * 100)}%`;
-  $("ctx-sub").textContent = ctx ? `${kfmt(used)} / ${ctxfmt(ctx)}` : "–";
-  const cacheBytes = (eng.expert_cache_mib || 0) * 1048576;
-  $("slots-text").textContent = eng.expert_slots ? `${fmt(eng.expert_slots)} · ${gb(cacheBytes)} GB` : "–";
-  $("slots-bar").style.width = hw.gpu_mem_total ? `${Math.min(100, (100 * cacheBytes) / hw.gpu_mem_total)}%` : "0%";
-  $("ram-text").textContent = hw.ram_total ? `${gb(hw.ram_used)} / ${gb(hw.ram_total, 0)} GB` : "–";
-  const ramPct = hw.ram_total ? (100 * hw.ram_used) / hw.ram_total : 0;
-  $("ram-bar").style.width = `${ramPct}%`;
-  if (ramPct > 92) $("ram-progress").dataset.tone = "danger"; else delete $("ram-progress").dataset.tone;
-  $("temp-text").textContent = g.temp == null ? "–" : `${fmt(g.temp)} °C`;     // the GPU tab's card, or the hottest
-  $("temp-bar").style.width = g.temp == null ? "0%" : `${Math.min(100, g.temp)}%`;
+  $("lm-ctx").textContent = !ctxWindow ? "–" : used > 0 ? `${kfmt(used)} / ${ctxfmt(ctxWindow)}` : ctxfmt(ctxWindow);
+
+  // Usage: CPU and RAM over the last minute, each card's VRAM as used / total with a level bar
+  $("uv-cpu").textContent = hw.cpu == null ? "–" : `${fmt(hw.cpu)}%`;
+  spark("us-cpu", h.cpu, 100);
+  $("uv-ram").textContent = hw.ram_total ? `${gb(hw.ram_used)} / ${gb(hw.ram_total, 0)} GB` : "–";
+  spark("us-ram", h.ram_used, hw.ram_total || 1);
+  const vramCell = (i, c) => {
+    // a card of its own when the server lists them; else the flat readouts (one GPU, older server)
+    const usedV = c ? c.mem_used : i === 1 ? hw.gpu_mem_used : null;
+    const totalV = c ? c.mem_total : i === 1 ? hw.gpu_mem_total : null;
+    $(`uv-gpu${i}`).textContent = usedV == null ? "–" : `${gb(usedV)} / ${gb(totalV, 0)} GB`;
+    $(`ug-gpu${i}-bar`).style.width = totalV ? `${Math.min(100, (100 * usedV) / totalV)}%` : "0%";
+    const util = c && c.util != null ? c.util : i === 1 ? hw.gpu_util : null;
+    $(`us-gpu${i}-sub`).textContent = [c ? c.name : st.gpu_name, util == null ? "" : `${fmt(util)}%`].filter(Boolean).join(" · ");
+  };
+  const c1 = cards[1] || null;
+  $("us-gpu2-empty").hidden = Boolean(c1);
+  $("ug-gpu2").hidden = !c1;
+  $("us-gpu2-sub").hidden = !c1;
+  if (c1) vramCell(2, c1);
+  else $("uv-gpu2").textContent = "–";
+  vramCell(1, cards[0] || null);
 
   // recent requests
   const body = $("req-body");

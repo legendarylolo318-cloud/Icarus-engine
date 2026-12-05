@@ -36,19 +36,28 @@
   const has = (o) => o != null && typeof o === "object" && !Array.isArray(o);
   const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
   const errText = (e) => String((e && e.message) || e || "error");
+  // the server's error body can be a plain string, an {error:{message,…}} object or a top-level {message,…};
+  // a raw object must never reach new Error() — String({…}) would print "[object Object]"
+  const dataErr = (data, fallback = "") => {
+    const e = data && data.error;
+    if (typeof e === "string" && e) return e;
+    if (e && typeof e.message === "string" && e.message) return e.message;
+    if (data && typeof data.message === "string" && data.message) return data.message;
+    return fallback;
+  };
 
   // ------------------------------------------------------------------ server access (every call guarded)
   async function api(path, opts) {
     const r = await fetch(path, opts);
     let data = null;
     try { data = await r.json(); } catch (e) { data = null; }   // an empty or non-JSON body is fine
-    if (!r.ok) { const err = new Error((has(data) && data.error) || "HTTP " + r.status); err.status = r.status; throw err; }
+    if (!r.ok) { const err = new Error(dataErr(data, "HTTP " + r.status)); err.status = r.status; throw err; }
     return has(data) ? data : {};
   }
   // a POST with the app's auth headers; {ok:false} bodies (the contract's error shape) become throws
   async function post(path, body) {
     const data = await api(path, {method: "POST", headers: headers(true), body: JSON.stringify(body || {})});
-    if (data && data.ok === false) throw new Error(String(data.error || tr("models.action.failed", "Action failed")));
+    if (data && data.ok === false) throw new Error(dataErr(data, tr("models.action.failed", "Action failed")));
     return data;
   }
 
@@ -96,12 +105,12 @@
 #view-models .mv-install__row{display:flex;align-items:center;gap:var(--st-s-3,12px);flex-wrap:wrap}
 #view-models .mv-install__in{flex:1 1 220px;min-width:0;height:40px}
 #view-models .mv-jobs{display:flex;flex-direction:column;gap:var(--st-s-3,12px)}
-#view-models .mv-job{background:var(--st-surface);border:1px solid var(--st-line);border-radius:var(--st-r-md,14px);padding:var(--st-s-3,12px) var(--st-s-4,16px);display:flex;flex-direction:column;gap:var(--st-s-2,8px)}
+#view-models .mv-job{background:var(--st-surface);border:1px solid var(--st-line);border-radius:var(--st-r-lg);padding:var(--st-s-3,12px) var(--st-s-4,16px);display:flex;flex-direction:column;gap:var(--st-s-2,8px)}
 #view-models .mv-job--done{border-color:var(--st-ready,#3FB950)}
 #view-models .mv-job__row{display:flex;align-items:center;gap:var(--st-s-3,12px)}
 #view-models .mv-job__name{font-weight:600;color:var(--st-ink);max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #view-models .mv-job__detail{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--st-fs-sm)}
-#view-models .mv-sq{display:inline-block;width:12px;height:12px;border-radius:3px;background:var(--st-ink-muted)}
+#view-models .mv-sq{display:inline-block;width:12px;height:12px;border-radius:var(--st-r-sm);background:var(--st-ink-muted)}
 #view-models .mv-sq[data-status="loaded"]{background:var(--st-ready,#3FB950)}
 #view-models .mv-sq[data-status="loading"]{background:var(--st-loading,#F5C81A);animation:mv-pulse 1.2s ease-in-out infinite}
 #view-models .mv-sq[data-status="unavailable"]{background:var(--st-danger,#A8483A)}
@@ -114,7 +123,7 @@
 #view-models .mv-why{font-size:var(--st-fs-xs);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #view-models .mv-sub{font-size:var(--st-fs-xs);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #view-models .mv-name{display:flex;align-items:center;gap:var(--st-s-2,8px);font-weight:600;color:var(--st-ink)}
-#view-models .mv-btn{height:30px;padding:0 10px;font-size:var(--st-fs-sm);border-radius:var(--st-r-sm,8px);font-weight:600}
+#view-models .mv-btn{height:30px;padding:0 10px;font-size:var(--st-fs-sm);border-radius:var(--st-r-sm);font-weight:600}
 #view-models .mv-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 #view-models .mv-install-btn{height:38px}
 `;
@@ -401,7 +410,7 @@
           if (num(r.progress) != null) j.progress = r.progress;
           if (num(r.gb) != null) j.gb = r.gb;
           if (num(r.speed_mbps) != null) j.speed = r.speed_mbps;
-          if (typeof r.error === "string" && r.error) j.error = r.error;
+          const je = dataErr(r); if (je) j.error = je;
         } catch (e) { /* a flaky poll keeps the last known state; the next tick tries again */ }
         if (!j.notified && TERMINAL.includes(j.st)) {
           j.notified = true;

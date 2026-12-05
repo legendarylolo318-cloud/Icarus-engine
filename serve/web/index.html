@@ -14,6 +14,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 <link rel="stylesheet" href="web/components.css">
 <link rel="stylesheet" href="web/app.css">
 <link rel="stylesheet" href="web/wizard.css">
+<link rel="stylesheet" href="web/monitor.css">
 <style>
   /* Part F (shell, UI_CONTRACT §2): the wordmark's gold→amber gradient, clipped to the text, with a thin
      offset outline; the tagline sits beside it and yields on a narrow header. */
@@ -746,24 +747,78 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
   <!-- ============================ Monitor ============================ -->
   <section class="view view--monitor" id="view-monitor" role="tabpanel" aria-labelledby="tab-btn-monitor" hidden>
     <div class="monitor">
-      <div class="st-card state-card">
-        <div class="state-card__head">
-          <span class="card-title" data-i18n="mon.state">Model state</span>
-          <span class="badges" id="state-badges">
-            <span class="st-badge" data-s="idle" data-i18n="pill.idle">Idle</span>
-            <span class="st-badge" data-s="unloaded" data-i18n="pill.unloaded">Unloaded</span>
-            <span class="st-badge st-badge--reading" data-s="reading" data-i18n="mon.reading">Reading</span>
-            <span class="st-badge st-badge--generating" data-s="generating" data-i18n="mon.generating">Generating</span>
-            <span class="st-badge st-badge--queued" data-s="queued" data-i18n="mon.queued">Queued</span>
-            <span class="st-badge st-badge--error" data-s="error" data-i18n="tool.error">Error</span>
-          </span>
+      <!-- 2026-12-05 remake (sketch 10): the Loaded Model card + the Usage 2×2 on the left, the Helper PC list on
+           the right. The model state (badges, progress, the image job) stays, folded into the Loaded Model card's
+           head; the old eight-tile metric grid, the GPU tab strip and the ctx/slots/RAM/temp cards are gone, and
+           the request history, conversation cache and MCP servers stay below the two columns. -->
+      <div class="mon-cols">
+        <div class="mon-col">
+          <div class="st-card loaded-card">
+            <div class="state-card__head">
+              <span class="card-title" data-i18n="mon.loadedModel">Loaded Model</span>
+              <span class="badges" id="state-badges">
+                <span class="st-badge" data-s="idle" data-i18n="pill.idle">Idle</span>
+                <span class="st-badge" data-s="unloaded" data-i18n="pill.unloaded">Unloaded</span>
+                <span class="st-badge st-badge--reading" data-s="reading" data-i18n="mon.reading">Reading</span>
+                <span class="st-badge st-badge--generating" data-s="generating" data-i18n="mon.generating">Generating</span>
+                <span class="st-badge st-badge--queued" data-s="queued" data-i18n="mon.queued">Queued</span>
+                <span class="st-badge st-badge--error" data-s="error" data-i18n="tool.error">Error</span>
+              </span>
+            </div>
+            <div class="state-card__row"><span id="state-label" data-i18n="mon.waiting">Waiting for a request</span><span class="muted" id="state-detail"></span></div>
+            <div class="st-progress" id="state-progress"><div class="st-progress__bar" id="state-bar" style="width:0%"></div></div>
+            <!-- an image job on a card of its own, beside the chat's state above (/metrics engine.image_gpu) -->
+            <div class="state-card__image" id="state-image" hidden>
+              <div class="state-card__row"><span id="state-image-label"></span><span class="muted" id="state-image-detail"></span></div>
+              <div class="st-progress"><div class="st-progress__bar" id="state-image-bar" style="width:0%"></div></div>
+            </div>
+            <div class="loaded-card__fields">
+              <div class="loaded-card__field"><span class="muted small" data-i18n="switch.model">Model</span><span class="loaded-card__value" id="lm-name">–</span></div>
+              <div class="loaded-card__field"><span class="muted small" data-i18n="mon.quant">Quant</span><span class="loaded-card__value" id="lm-quant">–</span></div>
+              <div class="loaded-card__field"><span class="muted small" data-i18n="about.context">Context</span><span class="loaded-card__value" id="lm-ctx">–</span></div>
+            </div>
+          </div>
+
+          <div class="mon-heading" data-i18n="mon.usage">Usage</div>
+          <!-- CPU and RAM over the last minute (server /metrics history); each card's VRAM as used / total with a
+               level bar. GPU 2 is the helper card: it shows the helper's own VRAM, or the empty note (sketch 10). -->
+          <div class="usage-panel" id="usage-panel">
+            <div class="usage-cell">
+              <div class="usage-cell__head"><span class="usage-cell__label">CPU</span><span class="usage-cell__value" id="uv-cpu">–</span></div>
+              <svg class="st-metric__spark" id="us-cpu" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
+            </div>
+            <div class="usage-cell">
+              <div class="usage-cell__head"><span class="usage-cell__label">GPU 1</span><span class="usage-cell__value" id="uv-gpu1">–</span></div>
+              <div class="st-progress usage-bar" id="ug-gpu1"><div class="st-progress__bar" id="ug-gpu1-bar" style="width:0%"></div></div>
+              <div class="muted small usage-cell__sub" id="us-gpu1-sub"></div>
+            </div>
+            <div class="usage-cell">
+              <div class="usage-cell__head"><span class="usage-cell__label">RAM</span><span class="usage-cell__value" id="uv-ram">–</span></div>
+              <svg class="st-metric__spark" id="us-ram" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
+            </div>
+            <div class="usage-cell">
+              <div class="usage-cell__head"><span class="usage-cell__label">GPU 2</span><span class="usage-cell__value" id="uv-gpu2">–</span></div>
+              <div class="st-progress usage-bar" id="ug-gpu2"><div class="st-progress__bar" id="ug-gpu2-bar" style="width:0%"></div></div>
+              <div class="muted small usage-cell__sub" id="us-gpu2-sub"></div>
+              <div class="muted small" id="us-gpu2-empty" data-i18n="mon.noHelper">No helper paired</div>
+            </div>
+          </div>
         </div>
-        <div class="state-card__row"><span id="state-label" data-i18n="mon.waiting">Waiting for a request</span><span class="muted" id="state-detail"></span></div>
-        <div class="st-progress" id="state-progress"><div class="st-progress__bar" id="state-bar" style="width:0%"></div></div>
-        <!-- an image job on a card of its own, beside the chat's state above (/metrics engine.image_gpu) -->
-        <div class="state-card__image" id="state-image" hidden>
-          <div class="state-card__row"><span id="state-image-label"></span><span class="muted" id="state-image-detail"></span></div>
-          <div class="st-progress"><div class="st-progress__bar" id="state-image-bar" style="width:0%"></div></div>
+
+        <div class="mon-col">
+          <div class="mon-heading" data-i18n="mon.helperPc">Helper PC</div>
+          <!-- each helper's row (app.js renderHelpers): title, Paired tag, address — click to expand its own
+               GPU/RAM tiles. The footer row is the sketch's add-pair row (IP:PORT + code); the server has no
+               pairing endpoint yet, so it explains itself rather than failing silently. -->
+          <div class="helper-panel" id="helper-panel">
+            <div class="helper-list" id="helper-list"></div>
+            <div class="muted small" id="helper-empty" data-i18n="mon.noHelper">No helper paired</div>
+            <form class="helper-add" id="helper-add" autocomplete="off">
+              <input class="st-input" id="helper-addr" type="text" inputmode="url" placeholder="IP:PORT" data-i18n-placeholder="mon.ipPort" aria-label="Helper PC address">
+              <input class="st-input" id="helper-code" type="text" placeholder="Pairing code" data-i18n-placeholder="mon.pairCode" aria-label="Pairing code">
+              <button class="st-btn st-btn--secondary" type="submit" data-i18n="mon.pair">Pair</button>
+            </form>
+          </div>
         </div>
       </div>
 
@@ -773,50 +828,22 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
       <div id="mon-lb" hidden></div>
       <div id="mon-slots" hidden></div>
 
-      <!-- a model on several cards, or the images on a card of their own: the GPU cards below show the one chosen here -->
-      <div class="st-tabs gpu-tabs" id="gpu-tabs" role="tablist" aria-label="GPUs" data-i18n-label="gpu.tabs" hidden></div>
-
-      <div class="metrics" id="metrics">
-        <!-- filled by app.js: Speed, GPU load, VRAM, GPU temp, Power, PCIe, CPU, Disk read -->
-      </div>
-
-      <!-- --net-experts: each helper's load (another PC, or this PC's other GPU), filled by app.js (renderHelpers) -->
-      <div class="helpers" id="helpers" hidden></div>
-
-      <div class="monitor-row">
-        <div class="st-card ctx-card">
-          <span class="card-title" data-i18n="mon.ctx">Context fill</span>
-          <div class="ctx-gauge">
-            <svg class="st-gauge" viewBox="0 0 120 120" aria-hidden="true">
-              <circle class="st-gauge__track" cx="60" cy="60" r="50" fill="none" stroke-width="10" stroke-linecap="round"
-                      stroke-dasharray="235.6 314.2" transform="rotate(135 60 60)"/>
-              <circle class="st-gauge__fill" id="ctx-fill" cx="60" cy="60" r="50" fill="none" stroke-width="10"
-                      stroke-linecap="round" stroke-dasharray="0 314.2" transform="rotate(135 60 60)"/>
-            </svg>
-            <div class="ctx-gauge__label"><span class="ctx-gauge__pct" id="ctx-pct">0%</span><span class="muted" id="ctx-sub">&ndash;</span></div>
-          </div>
-          <div class="bar-row"><span data-i18n="mon.expertsVram">Experts in VRAM</span><span class="muted" id="slots-text">&ndash;</span></div>
-          <div class="st-progress"><div class="st-progress__bar" id="slots-bar" style="width:0%"></div></div>
-          <div class="bar-row"><span data-i18n="mon.ram">System RAM</span><span class="muted" id="ram-text">&ndash;</span></div>
-          <div class="st-progress" id="ram-progress"><div class="st-progress__bar" id="ram-bar" style="width:0%"></div></div>
-          <div class="bar-row"><span data-i18n="mon.temp">GPU temperature</span><span class="muted" id="temp-text">&ndash;</span></div>
-          <div class="st-progress" data-tone="warn"><div class="st-progress__bar" id="temp-bar" style="width:0%"></div></div>
+      <!-- kept below the two columns (2026-12-05 remake): the request history, then the conversation cache
+           and the MCP servers, as they were -->
+      <div class="st-card req-card">
+        <div class="req-head"><span class="card-title" data-i18n="mon.requests">Recent requests</span>
+          <button class="st-btn st-btn--secondary" id="req-all" hidden>Show all</button></div>
+        <div class="table-wrap" id="req-wrap">
+          <table class="st-table">
+            <thead><tr><th data-i18n="mon.time">Time</th><th data-i18n="mon.status">Status</th><th class="num" data-i18n="mon.prompt">Prompt</th>
+              <th class="num" data-i18n="mon.reused">Reused</th><th class="num" data-i18n="mon.output">Output</th>
+              <th class="num" title="New prompt tokens per second, excluding reused cache tokens (engine prompt time)" data-i18n="mon.prefillRate"
+                  data-i18n-title="mon.prefillRateTitle">Prefill t/s</th><th class="num" data-i18n="mon.decodeRate">Decode t/s</th><th class="num" title="While writing the answer: the share of the experts looked up that were already in VRAM. Experts the GPU read over PCIe (--pcie-frac) are not counted in it; their share of all routed experts is shown after it (+N% PCIe)"
+                  data-i18n="mon.hitRate" data-i18n-title="mon.hitRateTitle">VRAM hit rate</th><th class="num" data-i18n="mon.duration">Duration</th></tr></thead>
+            <tbody id="req-body"><tr><td colspan="9" class="muted" data-i18n="mon.noRequests">No requests yet</td></tr></tbody>
+          </table>
         </div>
-        <div class="st-card req-card">
-          <div class="req-head"><span class="card-title" data-i18n="mon.requests">Recent requests</span>
-            <button class="st-btn st-btn--secondary" id="req-all" hidden>Show all</button></div>
-          <div class="table-wrap" id="req-wrap">
-            <table class="st-table">
-              <thead><tr><th data-i18n="mon.time">Time</th><th data-i18n="mon.status">Status</th><th class="num" data-i18n="mon.prompt">Prompt</th>
-                <th class="num" data-i18n="mon.reused">Reused</th><th class="num" data-i18n="mon.output">Output</th>
-                <th class="num" title="New prompt tokens per second, excluding reused cache tokens (engine prompt time)" data-i18n="mon.prefillRate"
-                    data-i18n-title="mon.prefillRateTitle">Prefill t/s</th><th class="num" data-i18n="mon.decodeRate">Decode t/s</th><th class="num" title="While writing the answer: the share of the experts looked up that were already in VRAM. Experts the GPU read over PCIe (--pcie-frac) are not counted in it; their share of all routed experts is shown after it (+N% PCIe)"
-                    data-i18n="mon.hitRate" data-i18n-title="mon.hitRateTitle">VRAM hit rate</th><th class="num" data-i18n="mon.duration">Duration</th></tr></thead>
-              <tbody id="req-body"><tr><td colspan="9" class="muted" data-i18n="mon.noRequests">No requests yet</td></tr></tbody>
-            </table>
-          </div>
-          <p class="muted req-totals" id="req-totals"></p>
-        </div>
+        <p class="muted req-totals" id="req-totals"></p>
       </div>
 
       <div class="st-card cc-card" id="cc-card">
