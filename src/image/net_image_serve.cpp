@@ -18,6 +18,7 @@
 #include "strata/core/runtime.hpp"
 #include "strata/image/hunyuanimage3_net.hpp"
 #include "strata/image/net_image.hpp"
+#include "strata/image/net_image_models.hpp"
 #include "strata/prefill/gemm.hpp"
 #include "strata/platform/env.hpp"
 #include <atomic>
@@ -120,13 +121,18 @@ int net_image_serve_main(int argc, char** argv) {
     cfg.stats = [pci, name] { return strata::core::machine_stats_json(pci, name); };
     // what a Load builds: the model's layer range on this PC's GPU, from its shards; a Run walks it
     strata::prefill::Gemm::prepare();
-    strata::image::HunyuanImage3NetStageRunner stage(strata::core::Runtime::get().create_stream(),
-                                                     (uint64_t) (vram_mib * 1048576.0));
+    strata::image::MultiModelNetStageRunner stage(strata::core::Runtime::get().create_stream(),
+                                                  (uint64_t) (vram_mib * 1048576.0));
     cfg.load = [&](const inet::LoadSpec& spec, const std::vector<std::filesystem::path>& files, inet::Loaded& out,
                    std::string& why) {
         if (!stage.load(spec, files, out, why)) return false;
-        std::printf("icarus-image: image helper: layers %u to %u loaded (%zu shards, %.1f GB of VRAM)\n",
-                    spec.layer_begin, spec.layer_end - 1, files.size(), (double) out.vram_used / 1e9);
+        if (spec.kind == (uint32_t) inet::ModelKind::hunyuanimage3 || spec.kind == (uint32_t) inet::ModelKind::qi)
+            std::printf("icarus-image: image helper: %s layers %u to %u loaded (%zu shards, %.1f GB of VRAM)\n",
+                        inet::model_kind_name(spec.kind), spec.layer_begin, spec.layer_end - 1, files.size(),
+                        (double) out.vram_used / 1e9);
+        else
+            std::printf("icarus-image: image helper: %s loaded (%.1f GB of VRAM)\n", inet::model_kind_name(spec.kind),
+                        (double) out.vram_used / 1e9);
         std::fflush(stdout);
         return true;
     };

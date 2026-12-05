@@ -193,6 +193,12 @@
 //                            and scratch, the parts opened again on the next IMG (Mage-Flow's and MOSS-Image's DiTs
 //                            keep their blocks quantized in RAM for that)                                         -> RELEASE ok
 //   STOP                     (while an IMG runs) ends it after the step it is in               -> ERROR stopped
+//   NETSTATUS                (with --net-image-helper) the image helper's link     -> NETSTATUS helper=<host:port>
+//                            state=<online|slow|offline> [stats=<the helper's machine stats, JSON>]; NETSTATUS off
+//                            without a helper.  While idle the engine also says INFO net_helper=<host:port>
+//                            state=<...> when the link's state changes and INFO net_stats=<host:port> <JSON> every
+//                            few seconds; NEED adds net_mib= and IMAGE net_mode= net_k= net_s= net_bytes= helper_ms=
+//                            when a helper holds part of the model
 //   QUIT                     ends the engine
 // A request that fails answers ERROR <message> and the engine goes on; ERROR lora: <message> when the fault is an
 // adapter it names (LoraRejected: its file, its forms, its rows against the DiT's, a model that takes none).  Before
@@ -241,6 +247,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -255,6 +262,10 @@
 #include <io.h>
 #else
 #include <unistd.h>
+#endif
+#if defined(STRATA_NET_IMAGE)
+#include "strata/image/hunyuanimage3_net.hpp"
+#include "strata/image/net_image_models.hpp"
 #endif
 
 namespace {
@@ -692,7 +703,13 @@ std::string plan_kv(const si::QiTimes& t, const si::QiPlan& p) {
                   (unsigned long long) (p.vae >> 20), p.vae_tiled ? 1 : 0, p.text_cached ? 1 : 0,
                   (unsigned long long) (p.prefix_kv >> 20), p.resident_kv,
                   (unsigned long long) (p.streamed >> 20), p.lora_n, (unsigned long long) (p.lora >> 20));
-    return b;
+    std::string kv = b;
+    if (!p.net_mode.empty()) {   // a helper ran part of it (nothing added without one)
+        std::snprintf(b, sizeof b, " net_mode=%s net_k=%d net_s=%.3f net_bytes=%llu helper_ms=%.1f",
+                      p.net_mode.c_str(), p.net_k, p.net_s, (unsigned long long) p.net_bytes, p.helper_ms);
+        kv += b;
+    }
+    return kv;
 }
 
 void write_file(const std::string& path, const std::vector<uint8_t>& img) {
@@ -1414,6 +1431,10 @@ std::vector<uint8_t> upscale_tiles(si::ImagePipeline& p, const si::QiRequest& r0
     return pic.rgba;
 }
 
+#if defined(STRATA_NET_IMAGE)
+std::shared_ptr<si::NetImageLink> g_net_link;   // --net-image-helper's link (none: no helper)
+#endif
+
 int serve(si::ImagePipeline& p) {
     Loras loras;   // the adapters' files, read once for the requests that name them
     Detectors detectors;
@@ -1442,7 +1463,25 @@ int serve(si::ImagePipeline& p) {
     // the reader outlives serve(): after QUIT the server closes stdin, and the read it wakes from would lock a destroyed
     // mutex (std::system_error, the engine aborting while the GPU's memory is still its own)
     strata::core::StdinLines& in = *new strata::core::StdinLines;   // the ctor starts the detached reader
+#if defined(STRATA_NET_IMAGE)
+    // between requests the helper's link is watched (its state and machine stats said as INFO lines); a request takes
+    // it back first, with a reconnect the watch finished
+    const std::function<void(const std::string&)> net_emit = [](const std::string& l) {
+        std::printf("%s\n", l.c_str());
+        std::fflush(stdout);
+    };
+    if (g_net_link) g_net_link->idle(net_emit);
+#endif
     for (std::string line; in.next(line);) {
+#if defined(STRATA_NET_IMAGE)
+        if (g_net_link) g_net_link->between_jobs();
+        struct Idle {   // back to watching when the line is done, whichever way it ends
+            const std::function<void(const std::string&)>& emit;
+            ~Idle() {
+                if (g_net_link) g_net_link->idle(emit);
+            }
+        } idle_after{net_emit};
+#endif
         // the fallbacks so far (the warm-up's, the last request's), never before READY: the server reads that first
         strata::platform::downgrades_say();
         bool retried_aux = false;
@@ -1457,6 +1496,16 @@ int serve(si::ImagePipeline& p) {
                 aux_yield(aux);
             if (op == "QUIT") {
                 break;
+            } else if (op == "NETSTATUS") {
+#if defined(STRATA_NET_IMAGE)
+                if (g_net_link) {
+                    const std::string st = g_net_link->stats_json();
+                    std::printf("NETSTATUS helper=%s state=%s%s%s\n", g_net_link->address().c_str(),
+                                g_net_link->state_name().c_str(), st.empty() ? "" : " stats=", st.c_str());
+                } else
+#endif
+                    std::printf("NETSTATUS off\n");
+                std::fflush(stdout);
             } else if (op == "IMG") {
                 si::QiRequest r;
                 std::string out, ids;
@@ -2007,10 +2056,12 @@ int serve(si::ImagePipeline& p) {
                     nd.least += cb;
                     nd.full += cb;
                 }
-                std::printf("NEED least_mib=%llu full_mib=%llu held_mib=%llu free_mib=%llu cap_mib=%llu host_mib=%llu\n",
+                std::printf("NEED least_mib=%llu full_mib=%llu held_mib=%llu free_mib=%llu cap_mib=%llu host_mib=%llu",
                             (unsigned long long) (nd.least >> 20), (unsigned long long) (nd.full >> 20),
                             (unsigned long long) (nd.held >> 20), (unsigned long long) (nd.free >> 20),
                             (unsigned long long) (nd.cap >> 20), (unsigned long long) (nd.host >> 20));
+                if (nd.net_mib > 0) std::printf(" net_mib=%llu", (unsigned long long) nd.net_mib);   // a helper's VRAM
+                std::printf("\n");
             } else if (op == "FREE") {
                 // held_mib: all the engine holds, the image model's and the tools' models' kept between requests (the
                 // server's VRAM ledger enters it); a detection's scratch and the control steps' buffers are not counted
@@ -2183,7 +2234,6 @@ int upscale_main(int argc, char** argv) {
 }  // namespace
 
 #if defined(STRATA_NET_IMAGE)
-#include "strata/image/hunyuanimage3_net.hpp"
 int net_image_serve_main(int argc, char** argv);   // net_image_serve.cpp: this PC as another's image helper
 #endif
 
@@ -2250,7 +2300,7 @@ int main(int argc, char** argv) {
         int dit_q8 = -1;   // Mage-Flow: by the budget
         bool serving = false, dit_keep = true, ratio = false;
 #if defined(STRATA_NET_IMAGE)
-        si::NetImageOptions net;   // --net-image-helper: another PC runs the DiT's last layers (hunyuanimage3_net.hpp)
+        si::NetImageOptions net;   // --net-image-helper: another PC runs part of the work (net_image_models.hpp)
 #endif
         for (int i = 1; i < argc; ++i) {
             const std::string a = argv[i];
@@ -2292,7 +2342,10 @@ int main(int argc, char** argv) {
             } else if (a == "--net-image-wire") {
                 if (!strata::core::net::parse_wire(val(), net.wire))
                     throw std::invalid_argument("--net-image-wire fp16|bf16|fp32");
-            }
+            } else if (a == "--net-image-mode") {
+                if (!si::net::parse_split_mode(val(), net.mode))
+                    throw std::invalid_argument("--net-image-mode auto|pipeline|cfg|offload|off");
+            } else if (a == "--net-image-zstd") net.zstd = val() != "0";
 #endif
             else {   // the rest are the IMG line's words: --steps 8 reads as the word STEPS:8, one reading of both
                 std::string word;
@@ -2310,8 +2363,9 @@ int main(int argc, char** argv) {
         const bool mage = safetensors && !hunyuanimage3 && !moss && !anima;
         const bool need_text = !hunyuanimage3;
 #if defined(STRATA_NET_IMAGE)
-        if (!net.helper.empty() && !hunyuanimage3)
-            throw std::invalid_argument("--net-image-helper: only HunyuanImage 3.0 is split across PCs so far");
+        if (net.mode == si::net::SplitMode::off) net.helper.clear();
+        if (!net.helper.empty() && net.split > 0 && !hunyuanimage3 && (moss || anima || mage))
+            throw std::invalid_argument("--net-image-split: only HunyuanImage 3.0 and Qwen-Image are split by layers");
 #endif
         if (dit.empty() || vae.empty() || (need_text && text.empty()) ||
             (!serving && ((out.empty() && !ratio) || (ids.empty() && r.te_rows == 0)))) {
@@ -2344,19 +2398,60 @@ int main(int argc, char** argv) {
         strata::prefill::Gemm::prepare();
         std::unique_ptr<si::ImagePipeline> pipe;
         std::string err;
+#if defined(STRATA_NET_IMAGE)
+        // the helper's link, shared by the parts it runs; with auto (the default) a helper that does not answer at the
+        // start leaves this PC running everything, the link watched for later
+        const auto net_log = [](const std::string& line) {
+            std::fprintf(stderr, "icarus-image: %s\n", line.c_str());
+            std::fflush(stderr);
+        };
+        if (!net.helper.empty()) {
+            g_net_link = std::make_shared<si::NetImageLink>();
+            const bool forced = net.mode != si::net::SplitMode::auto_mode || net.split > 0;
+            if (!g_net_link->open(net, err, net_log, !forced)) throw std::runtime_error(err);
+        }
+        const bool want_offload = g_net_link && net.mode == si::net::SplitMode::offload;
+        const bool want_cfg = g_net_link && (net.mode == si::net::SplitMode::auto_mode ||
+                                             net.mode == si::net::SplitMode::cfg);
+        const bool want_pipeline = g_net_link && (net.mode == si::net::SplitMode::auto_mode ||
+                                                  net.mode == si::net::SplitMode::pipeline);
+        if (g_net_link && (net.mode == si::net::SplitMode::cfg) && (hunyuanimage3 || !(moss || anima || mage)))
+            throw std::invalid_argument("--net-image-mode cfg: Mage-Flow, Anima and MOSS-Image run guidance's second "
+                                        "context on the helper; this model splits by layers (pipeline)");
+        if (g_net_link && (net.mode == si::net::SplitMode::pipeline) && (moss || anima || mage))
+            throw std::invalid_argument("--net-image-mode pipeline: only HunyuanImage 3.0 and Qwen-Image are split by "
+                                        "layers; this model takes cfg or offload");
+        if (want_offload && hunyuanimage3)
+            throw std::invalid_argument("--net-image-mode offload: HunyuanImage 3.0's VAE stays on this PC");
+        // guidance's second context on the helper (the DiT's whole file there): Mage-Flow, Anima, MOSS-Image
+        const auto attach_cfg = [&](si::ImagePipeline& pl, si::net::ModelKind kind, int layers, bool q8) {
+            if (!want_cfg) return;
+            std::error_code ec;
+            const uint64_t bytes = std::filesystem::is_regular_file(dit, ec) ? std::filesystem::file_size(dit, ec) : 0;
+            auto c = std::make_shared<si::CfgNetHost>();
+            if (!c->open(g_net_link, kind, dit, layers, bytes, 0, 0, q8, err, net_log)) throw std::runtime_error(err);
+            if (c->active()) pl.set_cfg_remote(c);
+        };
+        const auto attach_vae = [&](si::ImagePipeline& pl, bool mf_vae) {
+            if (!want_offload) return;
+            std::error_code ec;
+            auto v = std::make_shared<si::VaeOffloadHost>();
+            if (!v->open(g_net_link, vae, mf_vae, std::filesystem::file_size(vae, ec), err, net_log))
+                throw std::runtime_error(err);
+            if (v->active()) pl.set_vae_remote(v);
+        };
+#endif
         if (hunyuanimage3) {
             auto h = std::make_unique<si::HunyuanImage3Pipeline>();
             int64_t keep = 0;   // the layers this PC runs (0: all of them)
 #if defined(STRATA_NET_IMAGE)
-            if (!net.helper.empty()) {
+            if (want_pipeline) {
                 auto remote = std::make_shared<si::HunyuanImage3NetHost>();
-                if (!remote->open(net, dit, err, [](const std::string& line) {
-                        std::fprintf(stderr, "icarus-image: %s\n", line.c_str());
-                        std::fflush(stderr);
-                    }))
-                    throw std::runtime_error(err);
-                keep = remote->split();
-                h->set_remote(remote);
+                if (!remote->open(g_net_link, dit, err, net_log)) throw std::runtime_error(err);
+                if (remote->active()) {
+                    keep = remote->split();
+                    h->set_remote(remote);
+                }
             }
 #endif
             if (!h->open(dit, vae, err, keep, vision, ratio_head)) throw std::runtime_error(err);
@@ -2364,19 +2459,56 @@ int main(int argc, char** argv) {
         } else if (moss) {
             auto m = std::make_unique<si::MossPipeline>();
             if (!m->open(dit, vae, text, err, dit_q8, vision)) throw std::runtime_error(err);
+#if defined(STRATA_NET_IMAGE)
+            if (g_net_link) {
+                si::MossDit dry;
+                if (!dry.open(dit, nullptr, err, true)) throw std::runtime_error(err);
+                attach_cfg(*m, si::net::ModelKind::moss, dry.blocks(), dit_q8 != 0);
+                attach_vae(*m, true);
+            }
+#endif
             pipe = std::move(m);
         } else if (anima) {
             auto a = std::make_unique<si::AnimaPipeline>();
             if (!a->open(dit, vae, text, err, dit_q8)) throw std::runtime_error(err);
             a->set_lora_block_map(block_map);
+#if defined(STRATA_NET_IMAGE)
+            if (g_net_link) {
+                si::AnimaDit dry;
+                if (!dry.open(dit, nullptr, err, true)) throw std::runtime_error(err);
+                attach_cfg(*a, si::net::ModelKind::anima, dry.blocks(), dit_q8 != 0);
+                attach_vae(*a, false);
+            }
+#endif
             pipe = std::move(a);
         } else if (mage) {
             auto m = std::make_unique<si::MfPipeline>();
             if (!m->open(dit, vae, text, err, dit_q8, edit_dit, vision, dit_keep)) throw std::runtime_error(err);
+#if defined(STRATA_NET_IMAGE)
+            if (g_net_link) {
+                si::MfDit dry;
+                if (!dry.open(dit, nullptr, err, true)) throw std::runtime_error(err);
+                attach_cfg(*m, si::net::ModelKind::mf, dry.blocks(), dit_q8 != 0);
+                attach_vae(*m, true);
+            }
+#endif
             pipe = std::move(m);
         } else {
             auto q = std::make_unique<si::QiPipeline>();
-            if (!q->open(dit, vae, text, err, vision)) throw std::runtime_error(err);
+            int keep = 0;   // the DiT's blocks this PC runs (0: all of them)
+#if defined(STRATA_NET_IMAGE)
+            std::shared_ptr<si::QiNetHost> qr;
+            if (want_pipeline) {
+                qr = std::make_shared<si::QiNetHost>();
+                if (!qr->open(g_net_link, dit, 0, 0, err, net_log)) throw std::runtime_error(err);
+                if (qr->active()) keep = qr->split();
+            }
+#endif
+            if (!q->open(dit, vae, text, err, vision, keep)) throw std::runtime_error(err);
+#if defined(STRATA_NET_IMAGE)
+            if (qr && qr->active()) q->set_remote(qr);
+            attach_vae(*q, false);
+#endif
             pipe = std::move(q);
         }
         si::ImagePipeline& p = *pipe;

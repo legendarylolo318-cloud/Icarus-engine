@@ -275,7 +275,9 @@ function renderHelpers(list) {
   box.innerHTML = list.map((s, i) => {
     const hist = helperHist.get(s.address) || {};
     helperHist.set(s.address, hist);
-    const title = s.local ? tr("mon.helperGpu", "This PC's other GPU") : tr("mon.helperPc", "Helper PC");
+    // role image: icarus-image's helper (part of the image model), beside the experts' helper
+    const title = s.role === "image" ? tr("mon.helperImage", "Image helper PC")
+      : s.local ? tr("mon.helperGpu", "This PC's other GPU") : tr("mon.helperPc", "Helper PC");
     const cards = HELPER_METRICS.map((m) => {
       const v = num(m.get(s));
       (hist[m.key] = hist[m.key] || []).push(v);

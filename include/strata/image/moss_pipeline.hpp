@@ -77,6 +77,14 @@ public:
     void set_budget(uint64_t bytes) override;
     void release(bool all = false) override;
     uint64_t held() const override;
+    void set_cfg_remote(std::shared_ptr<ImageCfgRemote> remote) override {
+        cfg_remote_ = std::move(remote);
+        if (dit_) dit_->set_cfg_remote(cfg_remote_);
+    }
+    void set_vae_remote(std::shared_ptr<ImageVaeRemote> remote) override {
+        vae_remote_ = std::move(remote);
+        vae_lost_ = false;
+    }
     QiNeed need(int64_t n_text, int64_t width, int64_t height,
                 const std::vector<std::pair<int64_t, int64_t>>& refs = {}, bool mask = false,
                 int64_t n_neg = 0, const std::vector<LoraUse>& loras = {}) override;
@@ -137,6 +145,9 @@ private:
     std::vector<LoraUse> te_loras_;   // the request's text encoder adapters, bound as the encoder opens
     std::vector<float> last_states_, last_neg_states_;
     std::vector<float> ctx_states_[2];   // the states the DiT's contexts were set from
+    std::shared_ptr<ImageCfgRemote> cfg_remote_;
+    std::shared_ptr<ImageVaeRemote> vae_remote_;
+    bool vae_lost_ = false;
 };
 
 }  // namespace strata::image

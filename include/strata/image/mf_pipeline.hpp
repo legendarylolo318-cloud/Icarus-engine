@@ -58,6 +58,15 @@ public:
     void set_budget(uint64_t bytes) override;
     void release(bool all = false) override;
     uint64_t held() const override;
+    void set_cfg_remote(std::shared_ptr<ImageCfgRemote> remote) override {
+        cfg_remote_ = std::move(remote);
+        if (dit_) dit_->set_cfg_remote(cfg_remote_);
+        if (edit_dit_) edit_dit_->set_cfg_remote(cfg_remote_);
+    }
+    void set_vae_remote(std::shared_ptr<ImageVaeRemote> remote) override {
+        vae_remote_ = std::move(remote);
+        vae_lost_ = false;
+    }
     QiNeed need(int64_t n_text, int64_t width, int64_t height,
                 const std::vector<std::pair<int64_t, int64_t>>& refs = {}, bool mask = false,
                 int64_t n_neg = 0, const std::vector<LoraUse>& loras = {}) override;
@@ -102,6 +111,9 @@ private:
     uint64_t te_want_ = 0;   // the encoder's layers the plan left room for, set where it encodes (te_layers)
     void te_layers();
     std::vector<float> last_states_, last_neg_states_;
+    std::shared_ptr<ImageCfgRemote> cfg_remote_;
+    std::shared_ptr<ImageVaeRemote> vae_remote_;
+    bool vae_lost_ = false;
 };
 
 }  // namespace strata::image

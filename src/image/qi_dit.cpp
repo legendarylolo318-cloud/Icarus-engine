@@ -175,6 +175,10 @@ const float* QiDit::upload_f32(const std::string& name, float add) {
 }
 
 bool QiDit::open(const std::string& path, void* stream, std::string& err, bool dry) {
+    return open_range(path, 0, -1, stream, err, dry);
+}
+
+bool QiDit::open_range(const std::string& path, int64_t begin, int64_t end, void* stream, std::string& err, bool dry) {
     try {
         s_ = stream;
         dry_ = dry;
@@ -190,9 +194,22 @@ bool QiDit::open(const std::string& path, void* stream, std::string& err, bool d
         tin_ = upload("txt_in.in_layer.weight");
         tout_ = upload("txt_in.out_layer.weight");
         tnorm_ = upload_f32("txt_in.text_norm.weight", 1.0f);   // zero-centred: the weight is w + 1
+        int n_total = 0;
+        for (int i = 0;; ++i) {
+            const std::string p = "transformer_blocks." + std::to_string(i) + ".";
+            if (find_checked(g_->gguf(), "model.diffusion_model." + p + "attn.to_q.weight") == nullptr) break;
+            ++n_total;
+        }
+        if (n_total <= 0) throw std::runtime_error("image engine: the DiT has no transformer blocks");
+        if (end <= 0 || end > n_total) end = n_total;
+        if (begin < 0 || begin >= end)
+            throw std::runtime_error("image engine: invalid block range [" + std::to_string(begin) + ", " +
+                                     std::to_string(end) + ")");
+        first_block_ = (int) begin;
+        total_blocks_ = n_total;
         int64_t scratch = 0;
         norms32_.clear();
-        for (int i = 0;; ++i) {   // the blocks: spans of the mapped file, on the GPU through blocks_stream_
+        for (int i = (int) begin; i < (int) end; ++i) {   // the blocks: spans of the mapped file, on the GPU through blocks_stream_
             const std::string p = "transformer_blocks." + std::to_string(i) + ".";
             if (find_checked(g_->gguf(), "model.diffusion_model." + p + "attn.to_q.weight") == nullptr) break;
             Block b;
@@ -444,6 +461,7 @@ void QiDit::swap_context() {
     std::swap(target_pos_, other_.target_pos);
     std::swap(pre_pos_, other_.pre_pos);
     std::swap(key_lim_, other_.key_lim);
+    std::swap(lim_, other_.lim);
     std::swap(ref_spans_, other_.ref_spans);
     other_.pk.resize(blocks_.size(), nullptr);
     other_.pv.resize(blocks_.size(), nullptr);
@@ -541,8 +559,26 @@ void QiDit::set_context(const float* ctx, int64_t n_ctx, const std::vector<Ref>&
         key_lim_ = nullptr;
     }
     if (!refs.empty()) {   // without references a prefix row sees itself and before: the attention's own rule
+        lim_ = lim;
         key_lim_ = alloc<int32_t>(allocs_, n_pre, "image engine");
         put(key_lim_, lim.data(), lim.size() * 4);
+    } else {
+        lim_.clear();
+    }
+    if (remote_) {
+        std::string rerr;
+        if (!remote_->set_sequence(n_text_, target_pos_, pre_pos_, lim, ref_spans_, ctx_i_ != 0, rerr)) {
+            fell_back_ = true;
+            std::fprintf(stderr, "icarus-image: WARNING: the image helper failed (%s): running locally\n",
+                         rerr.c_str());
+            if (!tail_) {
+                std::string fb_err;
+                if (!remote_->open_fallback(first_block_ + blocks_.size(), total_blocks_, s_, tail_, fb_err))
+                    throw std::runtime_error("image engine: helper unavailable and fallback failed: " + fb_err);
+                tail_->set_block_budget(tail_->block_min());
+            }
+        }
+        if (tail_) tail_->set_tail_sequence(n_text_, target_pos_, pre_pos_, lim, ref_spans_, false);
     }
     for (size_t bi = 0; bi < blocks_.size(); ++bi) {
         Block& b = blocks_[bi];
@@ -643,6 +679,157 @@ void QiDit::rope_tables(const std::vector<float>& pre_pos, int64_t n_text, int64
     put(sin, s.data(), s.size() * 4);
 }
 
+void QiDit::set_tail_sequence(int64_t n_text, int64_t target_pos, const std::vector<float>& pre_pos,
+                              const std::vector<int32_t>& key_lim,
+                              const std::vector<std::pair<int64_t, int64_t>>& ref_spans, bool second) {
+    if (second) {
+        swap_context();
+        try { set_tail_sequence(n_text, target_pos, pre_pos, key_lim, ref_spans, false); }
+        catch (...) { swap_context(); throw; }
+        swap_context();
+        other_.rope_H = -1;
+        return;
+    }
+    n_text_ = n_text;
+    target_pos_ = target_pos;
+    pre_pos_ = pre_pos;
+    ref_spans_ = ref_spans;
+    rope_H_ = rope_W_ = rope_text_ = -1;
+    if (key_lim_ != nullptr) {
+        allocs_.erase(std::remove(allocs_.begin(), allocs_.end(), (void*) key_lim_), allocs_.end());
+        gpu::free(key_lim_);
+        key_lim_ = nullptr;
+    }
+    if (!ref_spans_.empty() && !key_lim.empty()) {
+        key_lim_ = alloc<int32_t>(allocs_, n_text, "image engine");
+        put(key_lim_, key_lim.data(), key_lim.size() * 4);
+    }
+    for (size_t bi = 0; bi < blocks_.size(); ++bi) {
+        Block& b = blocks_[bi];
+        for (uint16_t** p : {&b.pk, &b.pv}) {
+            if (*p != nullptr) {
+                allocs_.erase(std::remove(allocs_.begin(), allocs_.end(), (void*) *p), allocs_.end());
+                gpu::free(*p);
+                *p = nullptr;
+            }
+        }
+    }
+    if (n_text_ > 0) {   // the prefix cache as set_context places it: the first kv_vram_ blocks' in VRAM, the rest pinned
+        for (size_t bi = 0; bi < blocks_.size(); ++bi) {
+            Block& b = blocks_[bi];
+            for (uint16_t** p : {&b.pk, &b.pv}) {
+                if ((int) bi < kv_vram_) {
+                    *p = alloc<uint16_t>(allocs_, n_text_ * C_, "image engine");
+                } else {
+                    if (!gpu::alloc_host(p, (size_t) (n_text_ * C_) * 2))
+                        throw std::runtime_error(std::string("image engine: pinned RAM for the prefix cache: ") +
+                                                 gpu::last_error());
+                    allocs_.push_back(*p);
+                }
+            }
+        }
+    }
+    // as set_context: the sequence's first step fills the cache, the later ones read it (the host sends only the
+    // image's rows then; without this the blocks attended to another block's prefix keys)
+    prefix_cache_ = true;
+}
+
+void QiDit::run_blocks(int64_t r0, int64_t Tr, int64_t ntr, int64_t T, int64_t H, int64_t W, bool prer, bool ctl) {
+    auto mod = [&](int i) { return mods_ + (int64_t) i * 2 * C_; };
+    float* xr = x_ + r0 * C_;
+    const size_t text_bytes = (size_t) (n_text_ * C_) * 2;
+    if (ctl) control_->begin(T);
+    for (int bi = 0; bi < (int) blocks_.size(); ++bi) {
+        Block& b = blocks_[(size_t) bi];
+        const uint8_t* base = blocks_stream_.begin(bi);   // the block's weights on the GPU (resident or a slot)
+        const int global_bi = first_block_ + bi;
+        // skip layer guidance's pass: the image's rows past the block as they came (the prefix's rows, cached, are
+        // the block's own: the skip replaces the block of the image's rows only)
+        if (prer && skip_ != nullptr && std::find(skip_->begin(), skip_->end(), global_bi) != skip_->end()) {
+            blocks_stream_.end(bi);
+            continue;
+        }
+        auto at = [base](const QiDit::W& w) {
+            QiDit::W r = w;
+            r.d = base + reinterpret_cast<uintptr_t>(w.d);
+            return r;
+        };
+        const QiDit::W wq = at(b.q), wk = at(b.k), wv = at(b.v), wo = at(b.o), wgu = at(b.gu), wdown = at(b.down);
+        const auto* nq = reinterpret_cast<const float*>(base + b.nq);
+        const auto* nk = reinterpret_cast<const float*>(base + b.nk);
+        qi_ln_mod16(xr, mod(0), ntr, Tr, C_, h16_, s_);
+        DitOut qkv[3];
+        const bool i8 = wq.w8 && wk.w8 && wv.w8 && (wq.lora == nullptr || wq.baked) && (wk.lora == nullptr || wk.baked) && (wv.lora == nullptr || wv.baked);
+        product(h16_, wq, q_ + r0 * C_, Tr, 0, 0, -1, false, i8);
+        qkv[0] = i8_;
+        product(h16_, wk, k_ + r0 * C_, Tr, 0, 0, -1, wq.w8, i8);
+        qkv[1] = i8_;
+        product(h16_, wv, v_ + r0 * C_, Tr, 0, 0, -1, wk.w8, i8);
+        qkv[2] = i8_;
+        qi_qk_norm_rope16(q_ + r0 * C_, k_ + r0 * C_, v_ + r0 * C_, nq, nk, cos_ + r0 * kHead / 2,
+                          sin_ + r0 * kHead / 2, Tr, heads_, kHead, q16_ + r0 * C_, k16_ + r0 * C_, v16_ + r0 * C_, s_,
+                          i8 ? qkv : nullptr);
+        if (n_text_ > 0) {
+            if (prer) {
+                gpu::copy_async(k16_, b.pk, text_bytes, s_);
+                gpu::copy_async(v16_, b.pv, text_bytes, s_);
+            } else if (!ctl) {
+                gpu::copy_async(b.pk, k16_, text_bytes, s_);
+                gpu::copy_async(b.pv, v16_, text_bytes, s_);
+            }
+        }
+        const auto st = kmean_.stats((int64_t) bi * 2 + ctx_i_);
+        qi_attention(q16_, k16_, v16_, T, heads_, kHead, n_text_, o16_ + r0 * C_, s_, key_lim_, r0, true,
+                     key_lim_ != nullptr ? &ref_spans_ : nullptr, &st);
+        kmean_.mark((int64_t) bi * 2 + ctx_i_);
+        const bool od = product(o16_ + r0 * C_, wo, h_, Tr, 0, 0, -1, false, (wo.lora == nullptr || wo.baked));
+        qi_gate_add(xr, h_, mod(1), ntr, Tr, C_, s_, od ? &i8_ : nullptr);
+        for (int64_t m0 = 0; m0 < Tr; m0 += mlp_rows_) {
+            const int64_t mr = std::min(mlp_rows_, Tr - m0), mt = std::max<int64_t>(0, std::min(ntr - m0, mr));
+            qi_ln_mod16(xr + m0 * C_, mod(2), mt, mr, C_, h16_, s_);
+            mlp(wgu, wdown, xr + m0 * C_, mod(3), mt, mr);
+        }
+        if (ctl) control_->after_block(bi, T);
+        blocks_stream_.end(bi);
+        if (bi == 0 && first_block_hook_) {
+            gpu::stream_sync(s_);
+            auto hook = std::move(first_block_hook_);
+            hook();
+        }
+    }
+    (void) H;
+    (void) W;
+}
+
+void QiDit::forward_tail(const float* hid_in, int64_t r0, float t, int64_t H, int64_t W, bool prefix,
+                         const std::vector<int>* skip, float* img_out) {
+    const int64_t HW = H * W, T = n_text_ + HW, C = C_;
+    ensure(T, HW);
+    if (rope_H_ != H || rope_W_ != W || rope_text_ != n_text_) {
+        rope_tables(pre_pos_, n_text_, target_pos_, H, W, cos_, sin_);
+        rope_H_ = H;
+        rope_W_ = W;
+        rope_text_ = n_text_;
+    }
+    step_modulation(t);
+    if (t > last_t_) { kmean_.reset(); }
+    last_t_ = t;
+    const bool prer = prefix && prefix_cache_;
+    const int64_t Tr = T - r0, ntr = n_text_ - r0;
+    put_async(x_ + r0 * C, hid_in, (size_t) (Tr * C) * 4, s_);
+    if (dirty_T_ > T) {
+        const int64_t pad = std::min(qi_attn_rows(T), dirty_T_) - T;
+        for (uint16_t* b : {q16_, k16_, v16_}) gpu::memset_async(b + T * C, 0, (size_t) (pad * C) * 2, s_);
+    }
+    dirty_T_ = std::max(dirty_T_, T);
+    skip_ = skip;
+    run_blocks(r0, Tr, ntr, T, H, W, prer, false);
+    skip_ = nullptr;
+    gpu::stream_sync(s_);   // gpu::copy runs on the runtime's own queue: the blocks' work done first
+    if (!gpu::copy(img_out, x_ + n_text_ * C, (size_t) (HW * C) * 4))
+        throw std::runtime_error(std::string("image engine: copy: ") + gpu::last_error());
+}
+
 void QiDit::forward(const float* x, float t, int64_t H, int64_t W, bool prefix, float* out) {
     const int64_t HW = H * W, T = n_text_ + HW, C = C_;
     ensure(T, HW);
@@ -673,69 +860,44 @@ void QiDit::forward(const float* x, float t, int64_t H, int64_t W, bool prefix, 
         for (uint16_t* b : {q16_, k16_, v16_}) gpu::memset_async(b + T * C, 0, (size_t) (pad * C) * 2, s_);
     }
     dirty_T_ = std::max(dirty_T_, T);
-    auto mod = [&](int i) { return mods_ + (int64_t) i * 2 * C; };
-    float* xr = x_ + r0 * C;
-    const size_t text_bytes = (size_t) (n_text_ * C) * 2;
-    if (ctl) control_->begin(T);
-    for (int bi = 0; bi < (int) blocks_.size(); ++bi) {
-        Block& b = blocks_[(size_t) bi];
-        const uint8_t* base = blocks_stream_.begin(bi);   // the block's weights on the GPU (resident or a slot)
-        // skip layer guidance's pass: the image's rows past the block as they came (the prefix's rows, cached, are
-        // the block's own: the skip replaces the block of the image's rows only)
-        if (prer && skip_ != nullptr && std::find(skip_->begin(), skip_->end(), bi) != skip_->end()) {
-            blocks_stream_.end(bi);
-            continue;
-        }
-        auto at = [base](const QiDit::W& w) {
-            QiDit::W r = w;
-            r.d = base + reinterpret_cast<uintptr_t>(w.d);
-            return r;
-        };
-        const QiDit::W wq = at(b.q), wk = at(b.k), wv = at(b.v), wo = at(b.o), wgu = at(b.gu), wdown = at(b.down);
-        const auto* nq = reinterpret_cast<const float*>(base + b.nq);
-        const auto* nk = reinterpret_cast<const float*>(base + b.nk);
-        qi_ln_mod16(xr, mod(0), ntr, Tr, C, h16_, s_);
-        // W8A8: the sums scaled as qi_qk_norm_rope16 reads them (an adapter's delta is FP32: those products are not
-        // deferred, and the sums are scaled here)
-        DitOut qkv[3];
-        const bool i8 = wq.w8 && wk.w8 && wv.w8 && (wq.lora == nullptr || wq.baked) && (wk.lora == nullptr || wk.baked) && (wv.lora == nullptr || wv.baked);
-        product(h16_, wq, q_ + r0 * C, Tr, 0, 0, -1, false, i8);
-        qkv[0] = i8_;
-        product(h16_, wk, k_ + r0 * C, Tr, 0, 0, -1, wq.w8, i8);
-        qkv[1] = i8_;
-        product(h16_, wv, v_ + r0 * C, Tr, 0, 0, -1, wk.w8, i8);
-        qkv[2] = i8_;
-        qi_qk_norm_rope16(q_ + r0 * C, k_ + r0 * C, v_ + r0 * C, nq, nk, cos_ + r0 * kHead / 2,
-                          sin_ + r0 * kHead / 2, Tr, heads_, kHead, q16_ + r0 * C, k16_ + r0 * C, v16_ + r0 * C, s_,
-                          i8 ? qkv : nullptr);
-        if (n_text_ > 0) {
-            if (prer) {
-                gpu::copy_async(k16_, b.pk, text_bytes, s_);
-                gpu::copy_async(v16_, b.pv, text_bytes, s_);
-            } else if (!ctl) {
-                gpu::copy_async(b.pk, k16_, text_bytes, s_);
-                gpu::copy_async(b.pv, v16_, text_bytes, s_);
+    run_blocks(r0, Tr, ntr, T, H, W, prer, ctl);
+    if (remote_ && (int) blocks_.size() < total_blocks_) {
+        std::vector<float> hx((size_t) (Tr * C)), hy((size_t) (HW * C));
+        gpu::stream_sync(s_);   // gpu::copy runs on the runtime's own queue: this side's blocks done first
+        if (!gpu::copy(hx.data(), x_ + r0 * C, (size_t) (Tr * C) * 4))
+            throw std::runtime_error(std::string("image engine: copy: ") + gpu::last_error());
+        const std::vector<int> empty_skip;
+        const std::vector<int>& sk = skip_ != nullptr ? *skip_ : empty_skip;
+        if (tail_ || fell_back_) {
+            if (ctx_i_ != 0) tail_->swap_context();
+            try { tail_->forward_tail(hx.data(), r0, t, H, W, prer, &sk, hy.data()); }
+            catch (...) { if (ctx_i_ != 0) tail_->swap_context(); throw; }
+            if (ctx_i_ != 0) tail_->swap_context();
+        } else {
+            std::string rerr;
+            if (!remote_->step_pipeline(hx.data(), T, r0, n_text_, C, H, W, t, prer, ctx_i_ != 0, sk, hy.data(),
+                                        rerr)) {
+                fell_back_ = true;
+                std::fprintf(stderr, "icarus-image: WARNING: the image helper dropped (%s): finishing locally, "
+                                     "slower\n", rerr.c_str());
+                std::fflush(stderr);
+                std::string fb_err;
+                if (!remote_->open_fallback(first_block_ + (int) blocks_.size(), total_blocks_, s_, tail_, fb_err))
+                    throw std::runtime_error("image engine: helper dropped (" + rerr + ") and fallback failed: " +
+                                             fb_err);
+                tail_->set_block_budget(tail_->block_min());
+                tail_->set_tail_sequence(n_text_, target_pos_, pre_pos_, lim_, ref_spans_, false);
+                if (other_.n_text > 0)
+                    tail_->set_tail_sequence(other_.n_text, other_.target_pos, other_.pre_pos, other_.lim,
+                                             other_.ref_spans, true);
+                if (ctx_i_ != 0) tail_->swap_context();
+                try { tail_->forward_tail(hx.data(), r0, t, H, W, prer, &sk, hy.data()); }
+                catch (...) { if (ctx_i_ != 0) tail_->swap_context(); throw; }
+                if (ctx_i_ != 0) tail_->swap_context();
             }
         }
-        // the queries from r0 on: a cached prefix's rows are not asked again (an edit's references: most of them)
-        const auto st = kmean_.stats((int64_t) bi * 2 + ctx_i_);
-        qi_attention(q16_, k16_, v16_, T, heads_, kHead, n_text_, o16_ + r0 * C, s_, key_lim_, r0, true,
-                     key_lim_ != nullptr ? &ref_spans_ : nullptr, &st);
-        kmean_.mark((int64_t) bi * 2 + ctx_i_);
-        const bool od = product(o16_ + r0 * C, wo, h_, Tr, 0, 0, -1, false, (wo.lora == nullptr || wo.baked));
-        qi_gate_add(xr, h_, mod(1), ntr, Tr, C, s_, od ? &i8_ : nullptr);
-        for (int64_t m0 = 0; m0 < Tr; m0 += mlp_rows_) {   // the MLP a band of rows at a time (its 2 x inter wide product)
-            const int64_t mr = std::min(mlp_rows_, Tr - m0), mt = std::max<int64_t>(0, std::min(ntr - m0, mr));
-            qi_ln_mod16(xr + m0 * C, mod(2), mt, mr, C, h16_, s_);
-            mlp(wgu, wdown, xr + m0 * C, mod(3), mt, mr);
-        }
-        if (ctl) control_->after_block(bi, T);
-        blocks_stream_.end(bi);
-        if (bi == 0 && first_block_hook_) {
-            gpu::stream_sync(s_);
-            auto hook = std::move(first_block_hook_);
-            hook();
-        }
+        put_async(x_ + n_text_ * C, hy.data(), (size_t) (HW * C) * 4, s_);
+        gpu::stream_sync(s_);   // hy is this scope's: the copy done before it goes
     }
     qi_ln_mod16(x_ + n_text_ * C, scale_, 0, HW, C, h16_, s_);   // the final norm: row 0 of scale_ for every token
     product(h16_, pout_, h_, HW);
@@ -893,7 +1055,7 @@ void QiDit::build_lora_targets() {
     add(out[7], tout_, 0, tout_.n);
     const char* const* n = lora::kQiBlock;
     for (int bi = 0; bi < (int) blocks_.size(); ++bi) {
-        const std::string p = "transformer_blocks." + std::to_string(bi) + ".";
+        const std::string p = "transformer_blocks." + std::to_string(first_block_ + bi) + ".";
         Block& b = blocks_[(size_t) bi];
         add(p + n[0], b.q, 0, b.q.n);
         add(p + n[1], b.k, 0, b.k.n);
@@ -1075,15 +1237,17 @@ void QiDit::sample(float* x, int64_t H, int64_t W, const std::vector<float>& sig
                    float cfg, const std::function<void(int, const std::function<void(float*)>&)>& peek,
                    const GuidanceSpec* guide, bool er, float shift, uint64_t seed) {
     const GuidanceSpec spec = guide != nullptr ? *guide : GuidanceSpec{};
+    const int nb = total_blocks_ > 0 ? total_blocks_ : (int) blocks_.size();
     for (const int b : spec.slg_layers)
-        if (b < 0 || b >= (int) blocks_.size())
+        if (b < 0 || b >= nb)
             throw std::invalid_argument("image engine: skip layer guidance's block " + std::to_string(b) +
-                                        " is not one of the model's " + std::to_string(blocks_.size()));
+                                        " is not one of the model's " + std::to_string(nb));
     if (control_ != nullptr && control_->set() && !spec.slg_layers.empty())
         throw std::invalid_argument("image engine: skip layer guidance with ControlNet is not supported (its pass skips "
                                     "blocks the branch adds to)");
     ctx_i_ = 0;   // the first context's K means slot (guidance's swap_context turns it)
     last_t_ = -1.f;
+    cfg_lost_ = false;
     const int64_t N = in_ch_ * H * W;
     const int n = cfg > 1.0f && other_.n_text > 0 ? 2 : 1;
     Guidance g(spec, s_, N, in_ch_, false, n == 2 ? cfg : 1.0f, sigmas);
@@ -1091,7 +1255,20 @@ void QiDit::sample(float* x, int64_t H, int64_t W, const std::vector<float>& sig
     auto forward_all = [&](const float* xx, float sigma, int nn, float* out) {
         const float t = sigma * 1000.0f;
         const bool ctl = control_on(t);
-        if (nn == 2 && cached && !ctl) {
+        if (nn == 2 && !ctl && !remote_ &&
+            try_remote_cfg(s_, N, xx, t, H, W, {}, cfg_remote_.get(), cfg_lost_,
+                           [&] { forward(xx, t, H, W, cached, out); },
+                           [&] {
+                               swap_context();
+                               try { forward(xx, t, H, W, false, out + N); }
+                               catch (...) { swap_context(); throw; }
+                               swap_context();
+                           },
+                           out)) {
+            cached = true;
+            return;
+        }
+        if (nn == 2 && cached && !ctl && !remote_) {
             forward_pair(xx, t, H, W, out, out + N);
         } else {
             forward(xx, t, H, W, cached, out);

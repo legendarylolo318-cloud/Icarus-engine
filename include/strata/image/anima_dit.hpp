@@ -107,6 +107,7 @@ public:
     /// 0 .. n - 1 (n 1 or 2).
     void forward(const float* x, float sigma, int64_t h, int64_t w, int n, float* out,
                  const std::vector<int>* skip = nullptr);
+    void swap_context() { std::swap(ctx_[0], ctx_[1]); }
 
     int64_t hidden() const { return C_; }
     int64_t token_values() const { return 4 * lat_; }   // a token's values: 16 channels x 2 x 2

@@ -413,6 +413,7 @@ QiNeed HunyuanImage3Pipeline::need(int64_t n_text, int64_t width, int64_t height
     vram_into(n);
     const uint64_t room = n.cap > fixed + std::max(act, vae) ? n.cap - fixed - std::max(act, vae) : 0;
     n.host = dit_size_->bank_bytes() - std::min(dit_size_->bank_bytes(), room);
+    if (remote_) n.net_mib = remote_->net_mib() << 20;
     return n;
 }
 
@@ -575,14 +576,42 @@ int HunyuanImage3Pipeline::choose_ratio(const QiRequest& r, double* seconds) {
     text_rows(r, ids, T, blocks, hidden, hid.data(), cached);
     // the sequence as text: no image block (every row before it is causal, a reference's span sees itself)
     plan(T, 0, 0);
-    if (!dit_->set_sequence(T, 0, y.data(), x.data(), err, blocks.empty() ? nullptr : key_lim.data()) ||
-        (remote_ && !remote_->sequence(T, 0, y.data(), x.data(), blocks.empty() ? nullptr : key_lim.data(), err)))
+    bool remote_ok = remote_ != nullptr;
+    if (!dit_->set_sequence(T, 0, y.data(), x.data(), err, blocks.empty() ? nullptr : key_lim.data()))
         throw std::runtime_error("image engine: " + err);
+    if (remote_ok && !remote_->sequence(T, 0, y.data(), x.data(), blocks.empty() ? nullptr : key_lim.data(), err)) {
+        std::fprintf(stderr, "icarus-image: WARNING: the image helper failed (%s): running layers %lld+ locally\n",
+                     err.c_str(), (long long) dit_->layers());
+        remote_ok = false;
+    }
     if (!dit_->forward(hid.data(), hid.data(), dit_->layers(), {}, err))
         throw std::runtime_error("image engine: the DiT: " + err);
     // the image helper's layers: the last row is all that is read
-    if (remote_ && !remote_->step(hid.data(), T, hidden, 0, T - 1, err))
-        throw std::runtime_error("image engine: the image helper: " + err);
+    if (remote_ok) {
+        std::vector<float> hid_k = hid;
+        std::string rerr;
+        if (!remote_->step(hid.data(), T, hidden, 0, T - 1, rerr)) {
+            std::fprintf(stderr, "icarus-image: WARNING: the image helper dropped (%s): finishing locally, slower\n",
+                         rerr.c_str());
+            std::unique_ptr<HunyuanImage3Dit> tail;
+            std::string fb_err;
+            if (!remote_->open_fallback(dit_->layers(), s_, tail, fb_err))
+                throw std::runtime_error("image engine: helper dropped (" + rerr + ") and fallback failed: " + fb_err);
+            tail->set_bank_budget(tail->bank_min());
+            if (!tail->set_sequence(T, 0, y.data(), x.data(), fb_err, blocks.empty() ? nullptr : key_lim.data()) ||
+                !tail->forward(hid_k.data(), hid.data(), tail->layers(), {}, fb_err))
+                throw std::runtime_error("image engine: local fallback: " + fb_err);
+        }
+    } else if (remote_ != nullptr) {
+        std::unique_ptr<HunyuanImage3Dit> tail;
+        std::string fb_err;
+        if (!remote_->open_fallback(dit_->layers(), s_, tail, fb_err))
+            throw std::runtime_error("image engine: helper unavailable and fallback failed: " + fb_err);
+        tail->set_bank_budget(tail->bank_min());
+        if (!tail->set_sequence(T, 0, y.data(), x.data(), fb_err, blocks.empty() ? nullptr : key_lim.data()) ||
+            !tail->forward(hid.data(), hid.data(), tail->layers(), {}, fb_err))
+            throw std::runtime_error("image engine: local fallback: " + fb_err);
+    }
     dit_->drop_sequence();
     // the last row through ln_f (an RMS norm, the layers' eps) and the 37 rows of lm_head: the largest logit
     const float* h = hid.data() + (size_t) ((T - 1) * hidden);
@@ -645,10 +674,27 @@ std::vector<uint8_t> HunyuanImage3Pipeline::generate(const QiRequest& r, QiTimes
     if (base != nullptr) z0 = base_latent(*base, tw, th);
     QiPlan p = plan(T, r.height / kDownsample, r.width / kDownsample);
     p.text_cached = cached;
-    if (!dit_->set_sequence(T, (T - start), y.data(), x.data(), err, blocks.size() > 1 ? key_lim.data() : nullptr) ||
-        (remote_ && !remote_->sequence(T, T - start, y.data(), x.data(), blocks.size() > 1 ? key_lim.data() : nullptr,
-                                       err)))
+    std::unique_ptr<HunyuanImage3Dit> tail;
+    bool fell_back = false;
+    auto activate_fallback = [&](const std::string& why) {
+        std::fprintf(stderr, "icarus-image: WARNING: the image helper dropped (%s): finishing layers %lld+ locally, "
+                             "slower\n", why.c_str(), (long long) dit_->layers());
+        std::fflush(stderr);
+        std::string fb_err;
+        if (!remote_->open_fallback(dit_->layers(), s_, tail, fb_err))
+            throw std::runtime_error("image engine: helper dropped (" + why + ") and fallback failed: " + fb_err);
+        tail->set_bank_budget(tail->bank_min());
+        if (!tail->set_sequence(T, T - start, y.data(), x.data(), fb_err,
+                                blocks.size() > 1 ? key_lim.data() : nullptr))
+            throw std::runtime_error("image engine: local fallback: " + fb_err);
+        fell_back = true;
+    };
+    if (!dit_->set_sequence(T, (T - start), y.data(), x.data(), err, blocks.size() > 1 ? key_lim.data() : nullptr))
         throw std::runtime_error("image engine: " + err);
+    if (remote_ && !remote_->sequence(T, T - start, y.data(), x.data(), blocks.size() > 1 ? key_lim.data() : nullptr,
+                                      err)) {
+        activate_fallback(err);
+    }
     auto restore_text_rows = [&] {
         std::copy(text_rows_.begin(), text_rows_.end(), hid.begin());
     };
@@ -718,9 +764,20 @@ std::vector<uint8_t> HunyuanImage3Pipeline::generate(const QiRequest& r, QiTimes
                 throw std::runtime_error("image engine: the DiT: " + err);
             // the image helper's layers: the rows before the block's meta rows (the text and the references'
             // spans, which see nothing after them) are the same at every step and cross once; the block's rows
-            // come back
-            if (remote_ && !remote_->step(hid.data(), T, hidden, s == 0 ? 0 : gen.boi, start, err))
-                throw std::runtime_error("image engine: the image helper: " + err);
+            // come back.  If the helper drops mid-job, open [K, N) locally and re-run from `hid_k`.
+            if (remote_ && !fell_back) {
+                std::vector<float> hid_k = hid;
+                std::string rerr;
+                if (!remote_->step(hid.data(), T, hidden, s == 0 ? 0 : gen.boi, start, rerr)) {
+                    activate_fallback(rerr);
+                    std::string fb_err;
+                    if (!tail->forward(hid_k.data(), hid.data(), tail->layers(), {}, fb_err))
+                        throw std::runtime_error("image engine: local fallback: " + fb_err);
+                }
+            } else if (tail) {
+                if (!tail->forward(hid.data(), hid.data(), tail->layers(), {}, err))
+                    throw std::runtime_error("image engine: local fallback: " + err);
+            }
             if (host_final ? !hunyuanimage3_final_layer_host(*dit_->file(), img, th, tw, t, vel.data(), err)
                            : !around_->final_layer(img, th, tw, t, vel.data(), err))
                 throw std::runtime_error("image engine: " + err);
@@ -733,6 +790,10 @@ std::vector<uint8_t> HunyuanImage3Pipeline::generate(const QiRequest& r, QiTimes
             if (step && !step((int) (s + 1), (int) steps)) throw QiStopped();
         }
         if (times != nullptr) times->sampling = std::chrono::duration<double>(clock::now() - t1).count();
+        if (tail) {
+            tail->drop_sequence();
+            tail.reset();
+        }
 
         // ---- the VAE.  The sequence's buffers are the DiT's last hold on the card, and the decode is the bigger
         // worker at a full image's size: give them back first, then what the banks leave is the VAE's.  The banks'
@@ -800,6 +861,8 @@ std::vector<uint8_t> HunyuanImage3Pipeline::generate(const QiRequest& r, QiTimes
         if (times != nullptr) times->text = std::chrono::duration<double>(t1 - t0).count();
         if (plan_out != nullptr) {
             p.budget = budget();   // what the next request plans with (the banks may have given room to the VAE)
+            if (fell_back) p.net_mode = "fallback";
+            else if (remote_) remote_->fill_plan(p);
             *plan_out = p;
         }
         return out;

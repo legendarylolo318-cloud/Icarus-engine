@@ -49,6 +49,24 @@ void qi_rope_rows(const std::vector<float>& pos, int64_t T, std::vector<float>& 
 /// Qwen-Image-2.1-Turbo's own 8-step schedule (its model_index.json's sample_sigmas) and the terminal 0.
 const std::vector<float>& turbo_sigmas();
 
+class QiDit;
+
+/// Remote Qwen-Image-2.1 block-range backend ([K, N) on helper, [0, K) on host; null by default).
+class QiRemote {
+public:
+    virtual ~QiRemote() = default;
+    virtual bool set_sequence(int64_t n_text, int64_t target_pos, const std::vector<float>& pre_pos,
+                              const std::vector<int32_t>& key_lim,
+                              const std::vector<std::pair<int64_t, int64_t>>& ref_spans, bool second,
+                              std::string& err) = 0;
+    virtual bool step_pipeline(const float* hid_in, int64_t T, int64_t r0, int64_t n_text, int64_t C, int64_t H,
+                               int64_t W, float t, bool prefix, bool second, const std::vector<int>& skip,
+                               float* img_out, std::string& err) = 0;
+    virtual bool open_fallback(int64_t K, int64_t N, void* stream, std::unique_ptr<QiDit>& out, std::string& err) = 0;
+    virtual void fill_plan(QiPlan& p) { (void) p; }
+    virtual uint64_t net_mib() const { return 0; }
+};
+
 class QiDit {
 public:
     QiDit();
@@ -60,6 +78,20 @@ public:
     /// `dry`: the file read for its sizes only (block_bytes, weight_bytes, activation_bytes...: what a budget is
     /// planned with), nothing put on the GPU; such a part cannot run.
     bool open(const std::string& path, void* stream, std::string& err, bool dry = false);
+    /// Blocks [begin, end) of the model (`end <= 0` means to the last block).
+    bool open_range(const std::string& path, int64_t begin, int64_t end, void* stream, std::string& err,
+                    bool dry = false);
+    int first_block() const { return first_block_; }
+    int total_blocks() const { return total_blocks_; }
+    void set_remote(std::shared_ptr<QiRemote> remote) { remote_ = std::move(remote); }
+    void set_cfg_remote(std::shared_ptr<ImageCfgRemote> remote) { cfg_remote_ = std::move(remote); }
+    void set_tail_sequence(int64_t n_text, int64_t target_pos, const std::vector<float>& pre_pos,
+                           const std::vector<int32_t>& key_lim,
+                           const std::vector<std::pair<int64_t, int64_t>>& ref_spans, bool second = false);
+    /// The first context's state <-> the other's (guidance's negative prompt): the helper runs the second one so.
+    void swap_context();
+    void forward_tail(const float* hid_in, int64_t r0, float t, int64_t H, int64_t W, bool prefix,
+                      const std::vector<int>* skip, float* img_out);
 
     /// An edit's reference image: its `slots` image pads from context row `slot` are its latent's h x w tokens instead
     /// (latent: device FP32 [64][h][w], the VAE encoder's; 4 tokens a pad), at positions [p, row, column] (the grid's
@@ -160,6 +192,12 @@ public:
 
 private:
     std::function<void()> first_block_hook_;
+    std::shared_ptr<QiRemote> remote_;
+    std::shared_ptr<ImageCfgRemote> cfg_remote_;
+    std::unique_ptr<QiDit> tail_;
+    bool fell_back_ = false, cfg_lost_ = false;
+    int first_block_ = 0, total_blocks_ = 0;
+    void run_blocks(int64_t r0, int64_t Tr, int64_t ntr, int64_t T, int64_t H, int64_t W, bool prer, bool ctl);
     friend class QiControl;
     QiControl* control_ = nullptr;
     bool control_on(float t) const;   // the branch on for the step at time t (sigma x 1000)
@@ -191,7 +229,6 @@ private:
     void forward_pair(const float* x, float t, int64_t H, int64_t W, float* out, float* out2);
 
     void ensure(int64_t T, int64_t HW);
-    void swap_context();   // the first context's state <-> other_'s
     /// The weights adapters may take, from the blocks and the weights outside them (open).
     void build_lora_targets();
     /// The context's prefix let go: its text rows, and both contexts' K and V caches (an adapter change).
@@ -248,6 +285,7 @@ private:
     int64_t rope_H_ = -1, rope_W_ = -1, rope_text_ = -1;
     float *text_ = nullptr;           // the prefix's rows [n_text][C] (the projected text, the references' tokens)
     std::vector<float> pre_pos_;      // the prefix rows' positions [n_text][3]
+    std::vector<int32_t> lim_;        // the prefix rows' key limits (host copy for fallback)
     int64_t target_pos_ = 0;          // the image's first position
     int32_t* key_lim_ = nullptr;      // the prefix rows' key limits, with references (null: each its own prefix)
     std::vector<std::pair<int64_t, int64_t>> ref_spans_;   // the references' rows [a, b): they see keys 0 .. b - 1
@@ -256,6 +294,7 @@ private:
         float* text = nullptr;
         int64_t n_text = 0, target_pos = 0;
         std::vector<float> pre_pos;
+        std::vector<int32_t> lim;
         int32_t* key_lim = nullptr;
         std::vector<std::pair<int64_t, int64_t>> ref_spans;
         std::vector<uint16_t*> pk, pv;

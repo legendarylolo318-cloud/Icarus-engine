@@ -172,6 +172,7 @@
   "ltw.triggerHint": "Utilisez un mot court inventé plutôt qu’un nom connu : un mot connu peut modifier le sujet. Avant l’entraînement, comparez une ou deux images avec et sans ce mot, sans LoRA et avec la même graine.",
   "mon.helperGpu": "L’autre GPU de ce PC",
   "mon.helperPc": "PC d’assistance",
+  "mon.helperImage": "PC d’assistance pour les images",
   "terms.agreed": "Vous l'avez accepté",
   "terms.by": "Par",
   "terms.card": "La fiche du modèle",

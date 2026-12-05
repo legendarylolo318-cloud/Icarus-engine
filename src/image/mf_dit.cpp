@@ -783,8 +783,31 @@ void MfDit::sample(float* x, int64_t h, int64_t w, const std::vector<float>& sig
                                         " is not one of the model's " + std::to_string(blocks_.size()));
     const int n = cfg > 1.f && ctx_[1].rows > 0 ? 2 : 1;
     const int64_t N = h * w * in_ch_;
+    cfg_lost_ = false;
+    if (cfg_remote_) {   // the helper's branch at this job's precision, or guidance here
+        std::string e;
+        if (!cfg_remote_->begin_job(q8_, e)) {
+            cfg_lost_ = true;
+            std::fprintf(stderr, "icarus-image: image helper CFG: %s (guidance runs here)\n", e.c_str());
+        }
+    }
     Guidance g(spec, s_, N, in_ch_, true, n == 2 ? cfg : 1.f, sigmas);
-    flow_sample(s_, [&](const float* xx, float sigma, int nn, float* out) { forward(xx, sigma, h, w, nn, out); },
+    flow_sample(s_,
+                [&](const float* xx, float sigma, int nn, float* out) {
+                    if (nn == 2 &&
+                        try_remote_cfg(s_, N, xx, sigma, h, w, {}, cfg_remote_.get(), cfg_lost_,
+                                       [&] { forward(xx, sigma, h, w, 1, out); },
+                                       [&] {
+                                           swap_context();
+                                           try { forward(xx, sigma, h, w, 1, out + N); }
+                                           catch (...) { swap_context(); throw; }
+                                           swap_context();
+                                       },
+                                       out)) {
+                        return;
+                    }
+                    forward(xx, sigma, h, w, nn, out);
+                },
                 x, N, n, sigmas, cfg, er, shift, seed, step, after, peek, &g,
                 [&](const float* xx, float sigma, float* out) { forward_skip(xx, sigma, h, w, g.skip_layers(), out); },
                 true);

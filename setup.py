@@ -6920,6 +6920,7 @@ def setup_images(a, gpu: dict, models_dir: Path, eng: Path, text_gb: float | Non
                               uma=bool((gpu or {}).get("integrated")), policy=a.image_gpu_policy or "auto",
                               ssd_offload=getattr(a, "image_ssd_offload", None) == "on", text_quant=p["tquant"],
                               dit_q8=p["q8"], dit_keep=getattr(a, "image_dit_keep", None) != "off")
+        cfg.update(image_net_config(a))
         if p.get("training_base_only"):
             # The full-step base shares the derivative's text/VAE files.  No editing adapters were downloaded.
             cfg["training_base_only"] = True
@@ -6934,6 +6935,18 @@ def setup_images(a, gpu: dict, models_dir: Path, eng: Path, text_gb: float | Non
            + f", GPU policy {cfg['gpu_policy']}" + ("" if p is plans[0] else " (a request names it by \"model\")"))
     fetch_image_tools(a, gpu, models_dir / QI.AUX_DIR, [c.get("family") for c in cfgs])
     return cfgs[0], cfgs[1:]
+
+
+def image_net_config(a) -> dict:
+    """The images section's image helper (serve/images.py net_image_args) from --image-net-*: nothing without a helper
+    (--image-net-helper no or left out), so a config without one is as it was."""
+    helper = (getattr(a, "image_net_helper", None) or "").strip()
+    if not helper or helper == "no":
+        return {}
+    out = {"net_helper": helper, "net_mode": getattr(a, "image_net_mode", None) or "auto"}
+    if getattr(a, "image_net_wire", None):
+        out["net_wire"] = a.image_net_wire
+    return out
 
 
 def fetch_image_tools(a, gpu: dict | None, aux: Path, families: list) -> None:
@@ -10560,6 +10573,32 @@ OPTIONS = [
                      [OV.GPU_POLICIES[1], "Keep it loaded"], [OV.GPU_POLICIES[2], "Give VRAM back for the image"],
                      [OV.GPU_POLICIES[3], "Unload it, its conversation restored afterwards"]],
             default="auto", when=["images"]),
+    _option("image-net-helper", "Image helper PC: another PC on your wired network that runs a part of the image "
+            "model",
+            "another PC on the wired network that runs a part of the image model (HOST or HOST:PORT, its port 5557 by "
+            "default; set up there with --helper on): Qwen-Image's and HunyuanImage 3.0's last layers, or Mage-Flow's, "
+            "Anima's and MOSS-Image's second guidance pass, as --image-net-mode says; no (default): none.  When it does "
+            "not answer, this PC makes the images alone; docs/IMAGE.md",
+            kind="text", place="images", pattern=r"no|[A-Za-z0-9._-]+(:[0-9]{1,5})?", when=["images"],
+            hint="(none) e.g. 192.168.1.20", takes="an address (HOST or HOST:PORT) or no",
+            cli={"metavar": "HOST[:PORT]|no"}),
+    _option("image-net-mode", "What the image helper runs",
+            "what --image-net-helper runs: auto (default) the planner's choice, the image model's last layers or its "
+            "second guidance pass, or nothing when this PC alone is faster; pipeline: the last layers (Qwen-Image, "
+            "HunyuanImage 3.0); cfg: the second guidance pass (Mage-Flow, Anima, MOSS-Image); offload: the VAE's "
+            "decoder; off: nothing",
+            place="images",
+            choices=[["auto", "Auto: what makes the images fastest, or nothing"],
+                     ["pipeline", "The image model's last layers"], ["cfg", "The second guidance pass"],
+                     ["offload", "The VAE's decoder"], ["off", "Nothing"]],
+            default="auto", when=["images", "image-net-helper!=", "image-net-helper!=no"]),
+    _option("image-net-wire", "How the image helper's numbers cross the network",
+            "the precision of the rows sent to and from --image-net-helper: fp16 (default, half the bytes of fp32), "
+            "bf16, or fp32 (the same picture as this PC alone, twice the bytes)",
+            place="images",
+            choices=[["fp16", "FP16 (half the bytes)"], ["bf16", "BF16"],
+                     ["fp32", "FP32 (the same picture as one PC)"]],
+            default="fp16", when=["images", "image-net-helper!=", "image-net-helper!=no"]),
     # ---- the translation model (serve/translate.py's MODELS)
     _option("translate", "Translation: a model of its own for the translation APIs and the web page's Translate tab "
             "(PLaMo 3 Translate, under the PLaMo Community License)",

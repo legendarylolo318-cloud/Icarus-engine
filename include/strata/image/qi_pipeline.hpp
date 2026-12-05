@@ -41,7 +41,10 @@ public:
 
     /// Reads the parts' files for their sizes; the parts go on the GPU with the first request (ensure_open).
     bool open(const std::string& dit, const std::string& vae, const std::string& text, std::string& err,
-              const std::string& vision = "");
+              const std::string& vision = "", int max_blocks = 0);
+    void set_remote(std::shared_ptr<QiRemote> remote);
+    void set_cfg_remote(std::shared_ptr<ImageCfgRemote> remote) override;
+    void set_vae_remote(std::shared_ptr<ImageVaeRemote> remote) override;
 
     /// The VRAM the engine may take (0: the free VRAM at open, less a margin, within STRATA_VRAM_LIMIT_MIB).
     void set_budget(uint64_t bytes) override;
@@ -135,6 +138,12 @@ private:
         float* base_z = nullptr;
     } kept_;
     void drop_kept(bool base_too = true);
+
+    int max_blocks_ = 0;                           // open's max_blocks: the DiT's blocks this PC keeps (0: all)
+    std::shared_ptr<QiRemote> remote_;             // the helper running the blocks past max_blocks_ (none: local)
+    std::shared_ptr<ImageCfgRemote> cfg_remote_;   // the helper running guidance's second context
+    std::shared_ptr<ImageVaeRemote> vae_remote_;   // the helper running the VAE's decoder
+    bool vae_lost_ = false;                        // the VAE helper failed once: decode here from then on
 };
 
 }  // namespace strata::image

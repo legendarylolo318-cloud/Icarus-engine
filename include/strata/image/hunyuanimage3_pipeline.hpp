@@ -57,6 +57,8 @@
 
 namespace strata::image {
 
+class HunyuanImage3Dit;
+
 /// The decoder's layers past this PC's own, on another PC (an image helper, hunyuanimage3_net.hpp): the walk hands
 /// its hidden rows over at its last layer and takes the model's last layer's rows back.
 class HunyuanImage3Remote {
@@ -70,6 +72,18 @@ public:
     /// rows [`row0`, T) go (the first walk of a sequence sends them all: the rows before `row0` are the same at every
     /// step, and the helper keeps them), and rows [`out_row0`, T) come back as the model's last layer gives them.
     virtual bool step(float* hid, int64_t T, int64_t hidden, int64_t row0, int64_t out_row0, std::string& err) = 0;
+    /// Mid-job fallback: opens local layers [K, N) when step()/sequence() fails on the helper.
+    virtual bool open_fallback(int64_t K, void* stream, std::unique_ptr<HunyuanImage3Dit>& out, std::string& err) {
+        (void) K;
+        (void) stream;
+        out.reset();
+        err = "no local fallback configured";
+        return false;
+    }
+    /// Populates `net_*` report fields in `QiPlan`.
+    virtual void fill_plan(QiPlan& p) { (void) p; }
+    /// Helper VRAM used (MiB) for NEED `net_mib`.
+    virtual uint64_t net_mib() const { return 0; }
 };
 
 /// HunyuanImage 3.0 Instruct-Distil on the GPU, from its quantized safetensors and the VAE's fp16 ones: no GGUF,

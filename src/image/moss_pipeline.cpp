@@ -235,6 +235,7 @@ void MossPipeline::ensure_open(bool q8) {
         if (!ok) throw std::runtime_error(err);
         d->set_block_budget(d->block_min());   // nothing resident until the request plans its budget
         d->set_skip(1, {kUncondSkip});
+        d->set_cfg_remote(cfg_remote_);
         dit_ = std::move(d);
         dit_set_ = dit_->block_min();
         mlp_set_ = -1;
@@ -317,6 +318,8 @@ QiNeed MossPipeline::need(int64_t n_text, int64_t width, int64_t height,
               (states_given_ ? 0 : text_fixed() + te_layers_) + vis +
               std::max({full.activation_bytes(hw, n, max_text, 0, kept), vae.scratch_bytes(h, w), base});
     vram_into(nd);
+    const uint64_t net_m = (cfg_remote_ ? cfg_remote_->net_mib() : 0) + (vae_remote_ ? vae_remote_->net_mib() : 0);
+    nd.net_mib = net_m << 20;
     return nd;
 }
 
@@ -724,6 +727,11 @@ std::vector<uint8_t> MossPipeline::generate(const QiRequest& r, QiTimes* times, 
     if (set1) {
         d.set_context(1, st[1]->data(), rows1);
         ctx_states_[1] = *st[1];
+        if (cfg_remote_ && r.refs.empty()) {
+            std::string cerr;
+            if (!cfg_remote_->set_cfg_context(st[1]->data(), rows1, d.text_dim(), {}, {}, cerr))
+                std::fprintf(stderr, "icarus-image: WARNING: CFG helper context failed (%s)\n", cerr.c_str());
+        }
     }
     if (!guided && d.context_rows(1) > 0) {
         d.set_context(1, nullptr, 0);
@@ -832,6 +840,7 @@ std::vector<uint8_t> MossPipeline::generate(const QiRequest& r, QiTimes* times, 
     }
     std::vector<float> out((size_t) (4 * HW));
     std::vector<uint8_t> mask_px;
+    std::vector<uint8_t> img;
     try {
         if (mask) {
             mask_px = resize_nearest(r.mask, r.width, r.height);
@@ -856,30 +865,28 @@ std::vector<uint8_t> MossPipeline::generate(const QiRequest& r, QiTimes* times, 
         preview.release();
         const auto t2 = clock::now();
         if (stage) stage("decode");
-        // the VAE beside the DiT's activations when it fits there; else they give way to it, then the encoder's layers
-        uint64_t room = decode_room(p, d, vae_->scratch_bytes(h, w));
-        if (vae_->scratch_bytes(h, w) > room && te_ && te_->layers_vram() > te_->layer_min()) {
-            room += te_->layers_vram() - te_->layer_min();
-            te_->set_layer_budget(te_->layer_min());
-            te_set_ = te_->layer_min();
+        if (!try_remote_vae_decode(N, x, h, w, r.width, r.height, vae_remote_.get(), vae_lost_, img)) {
+            uint64_t room = decode_room(p, d, vae_->scratch_bytes(h, w));
+            if (vae_->scratch_bytes(h, w) > room && te_ && te_->layers_vram() > te_->layer_min()) {
+                room += te_->layers_vram() - te_->layer_min();
+                te_->set_layer_budget(te_->layer_min());
+                te_set_ = te_->layer_min();
+            }
+            if (vae_->scratch_bytes(h, w) > room) {
+                const uint64_t others = held() - vae_->scratch_held();
+                if (budget() > others) room = std::max(room, budget() - others);
+            }
+            room = std::min(room, free_vram() + vae_->scratch_held());
+            const uint64_t slack = frame_slack();
+            room -= std::min(room, slack);
+            vae_->decode(x, h, w, rgba, room);
+            p.vae_tiled = vae_->last_tiled();
+            if (vae_->scratch_bytes(h, w) > p.vae) vae_->drop_scratch();
+            gpu::copy(out.data(), rgba, out.size() * 4);
+            img = rgba8(out, HW);
+        } else {
+            p.vae_tiled = false;
         }
-        // the room by the device's own count too, less a margin: the scratch's estimate runs a little short (an
-        // ai-toolkit edit on the RTX 4070: 3346 MiB estimated in 3394 of room, and a 64 MiB buffer refused) - where it
-        // does not fit, the VAE decodes in tiles
-        // the budget beside what is held now, where the plan's share is short of it (the encoder's layers it counted but
-        // did not take back since a decode before gave them up: the chinoll edit's second request, 832 x 1248, tiled
-        // in 1536 MiB of 3346 with 5221 free on the RX 9060 XT)
-        if (vae_->scratch_bytes(h, w) > room) {
-            const uint64_t others = held() - vae_->scratch_held();
-            if (budget() > others) room = std::max(room, budget() - others);
-        }
-        room = std::min(room, free_vram() + vae_->scratch_held());
-        const uint64_t slack = frame_slack();
-        room -= std::min(room, slack);
-        vae_->decode(x, h, w, rgba, room);
-        p.vae_tiled = vae_->last_tiled();
-        if (vae_->scratch_bytes(h, w) > p.vae) vae_->drop_scratch();
-        gpu::copy(out.data(), rgba, out.size() * 4);
         const auto t3 = clock::now();
         if (times != nullptr) {
             times->text = std::chrono::duration<double>(t1 - t0).count();
@@ -893,8 +900,11 @@ std::vector<uint8_t> MossPipeline::generate(const QiRequest& r, QiTimes* times, 
     }
     gpu::free(x);
     gpu::free(rgba);
-    if (plan_out != nullptr) *plan_out = p;
-    std::vector<uint8_t> img = rgba8(out, HW);
+    if (plan_out != nullptr) {
+        if (cfg_remote_) cfg_remote_->fill_plan(p);
+        if (vae_remote_) vae_remote_->fill_plan(p);
+        *plan_out = p;
+    }
     // a mask's kept part is the base image's own pixels (not through the VAE), blended by the mask's alpha
     if (mask) keep_pixels(img, resize_nearest(*base, r.width, r.height), mask_px);
     return img;

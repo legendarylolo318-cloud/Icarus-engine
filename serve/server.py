@@ -5765,7 +5765,8 @@ class Service:
         return {"engine": engine, "live": live, "requests": rows[::-1][:None if all_requests else 12],
                 "conversation_cache": conversation_cache_view(engine, hist, totals, parked),
                 "requests_kept": len(rows), "totals": totals, "hardware": tel["now"],
-                "helpers": net_helper_stats((getattr(self.engine, "info", {}) or {}).get("net_stats") or {}),
+                "helpers": net_helper_stats((getattr(self.engine, "info", {}) or {}).get("net_stats") or {})
+                + image_helper_stats(self.images),
                 "loop_guard": dict(self.loop_guard_counts, on=bool(self.loop_guard)),
                 "script_guard": dict(self.script_guard_counts, default=script_guard_name(self.script_guard)),
                 # the image tools' weights downloading (or failed): the page waits on them and asks again once done
@@ -5884,7 +5885,8 @@ class Service:
                 "ram": {"used_gib": scaled(hw.get("ram_used"), 2 ** 30, 1),
                         "total_gib": scaled(hw.get("ram_total"), 2 ** 30, 1)} if hw.get("ram_total") else None,
                 # --net-experts: each helper's load (another PC, or this PC's other GPU at 127.0.0.1)
-                "helpers": net_helper_stats((getattr(self.engine, "info", {}) or {}).get("net_stats") or {})}}
+                "helpers": net_helper_stats((getattr(self.engine, "info", {}) or {}).get("net_stats") or {})
+                + image_helper_stats(self.images)}}
 
     def render_prompt(self, messages, tools, kwargs) -> str:
         """The template rendered.  #458: with `effort_end`, a request with a non-default effort (low, medium or no
@@ -12127,6 +12129,17 @@ def net_helper_stats(kept: dict, now: float | None = None) -> list[dict]:
         out.append({"address": address, "local": host in ("localhost", "::1") or host.startswith("127."),
                     "age_s": round(now - at, 1), **stats})
     return out
+
+
+def image_helper_stats(images, now: float | None = None) -> list[dict]:
+    """The image helpers' load (icarus-image --net-image-serve, setup's --image-net-helper) as net_helper_stats lists
+    the expert helpers', with role "image": what each image model's engine last said of its helper (images.net_line)."""
+    kept: dict = {}
+    for g in (getattr(images, "gens", None) or {}).values():
+        net = getattr(getattr(g, "engine", None), "net", None) or {}
+        if net.get("address") and net.get("stats_at"):
+            kept[net["address"]] = (net["stats_at"], net.get("stats") or {})
+    return [dict(r, role="image") for r in net_helper_stats(kept, now)]
 
 
 def api_monitor_of(cfg: dict, flag: bool) -> bool:

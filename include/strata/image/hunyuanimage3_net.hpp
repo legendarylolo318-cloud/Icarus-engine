@@ -14,6 +14,7 @@
 #include "strata/core/net_frame.hpp"
 #include "strata/image/hunyuanimage3_pipeline.hpp"
 #include "strata/image/net_image.hpp"
+#include "strata/image/net_image_host.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -29,30 +30,32 @@ namespace strata::image {
 ///  Step: meta {i64 T, i64 row0, i64 out_row0}; rows [row0, T) in, rows [out_row0, T) out, [hidden] each.
 enum class HunyuanImage3NetStage : uint32_t { sequence = 1, step = 2 };
 
-/// The host's options (`--net-image-helper`, `--net-image-split`, `--net-image-wire`).
-struct NetImageOptions {
-    std::string helper;                          ///< HOST[:PORT]; empty: no helper
-    int64_t split = 0;                           ///< K, the first layer the helper runs (0: chosen from its memory)
-    core::net::Wire wire = core::net::Wire::F16;
-    bool zstd = false;
-};
-
 /// The host's side: the helper's link, and the layers it holds.
 class HunyuanImage3NetHost : public HunyuanImage3Remote {
 public:
     ~HunyuanImage3NetHost() override;
-    /// Connects to the helper, chooses K (`o.split`, or what the helper's free memory holds), and loads layers
-    /// [K, N) of the model at `dit` on it, sending the shards it lacks.  `log`: progress lines.  False with `err`.
+    /// Connects (creating an owned NetImageLink), runs the planner (`o.split`/`o.mode`), and loads layers [K, N) on
+    /// the helper when active (if auto picks local or helper is offline at start, `split()` == `layers()` and
+    /// `active()` is false so the caller runs locally).
     bool open(const NetImageOptions& o, const std::string& dit, std::string& err,
               const std::function<void(const std::string&)>& log = {});
+    /// Same, reusing a caller-owned NetImageLink (for shared status/idle watch).
+    bool open(std::shared_ptr<NetImageLink> link, const std::string& dit, std::string& err,
+              const std::function<void(const std::string&)>& log = {});
+
+    bool active() const { return active_; }
     /// The first layer the helper runs (the host keeps [0, K)), and the model's layer count.
     int64_t split() const { return k_; }
     int64_t layers() const { return n_; }
     const net::Loaded& loaded() const { return loaded_; }
+    const std::string& plan_reason() const { return reason_; }
 
     bool sequence(int64_t T, int64_t n_img, const int32_t* pos_y, const int32_t* pos_x, const int32_t* key_lim,
                   std::string& err) override;
     bool step(float* hid, int64_t T, int64_t hidden, int64_t row0, int64_t out_row0, std::string& err) override;
+    bool open_fallback(int64_t K, void* stream, std::unique_ptr<HunyuanImage3Dit>& out, std::string& err) override;
+    void fill_plan(QiPlan& p) override;
+    uint64_t net_mib() const override { return active_ ? (loaded_.vram_used >> 20) : 0; }
 
     /// The link's time and bytes since the last call (the wire and the helper's compute, in seconds).
     struct Totals {
@@ -69,13 +72,15 @@ public:
 private:
     /// One line of what the last sequence's walks took on the link, through the log.
     void report();
-    NetImageOptions o_;
+    std::shared_ptr<NetImageLink> link_;
+    std::string dit_path_;
     std::function<void(const std::string&)> log_;
-    net::ImageClient client_;
-    net::Loaded loaded_;
+    net::Loaded loaded_{};
     int64_t k_ = 0, n_ = 0;
+    bool active_ = false;
     bool prefix_sent_ = false;   // the sequence's constant rows are on the helper
-    Totals totals_;
+    std::string reason_;
+    Totals totals_{};
 };
 
 /// The helper's side: `icarus-image --net-image-serve`'s Load, Run and Release for a HunyuanImage 3.0 layer range.

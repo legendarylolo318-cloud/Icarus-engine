@@ -210,6 +210,8 @@ QiNeed AnimaPipeline::need(int64_t n_text, int64_t width, int64_t height,
     nd.full = fixed + full.weight_bytes() + full.scratch_bytes() + full.block_bytes() + te_size_->layer_bytes() +
               te_size_->activation_bytes(T) + std::max({full.activation_bytes(hw, n), vae.scratch_bytes(h, w), base});
     vram_into(nd);
+    const uint64_t net_m = (cfg_remote_ ? cfg_remote_->net_mib() : 0) + (vae_remote_ ? vae_remote_->net_mib() : 0);
+    nd.net_mib = net_m << 20;
     return nd;
 }
 
@@ -350,9 +352,33 @@ void AnimaPipeline::sample(float* x, int64_t h, int64_t w, const std::vector<flo
         if (b < 0 || b >= d.blocks())
             throw std::invalid_argument("image engine: skip layer guidance's block " + std::to_string(b) +
                                         " is not one of the model's " + std::to_string(d.blocks()));
-    Guidance g(spec, s_, h * w * d.token_values(), d.token_values(), true, cfg, sigmas);
-    flow_sample(s_, [&](const float* xx, float sigma, int nn, float* out) { d.forward(xx, sigma, h, w, nn, out); }, x,
-                h * w * d.token_values(), n, sigmas, cfg, er, shift, seed, step, after, peek, &g,
+    const int64_t hw = h * w, N = hw * d.token_values();
+    cfg_lost_ = false;
+    if (cfg_remote_) {   // the helper's branch at this job's precision, or guidance here
+        std::string e;
+        if (!cfg_remote_->begin_job(d.q8(), e)) {
+            cfg_lost_ = true;
+            std::fprintf(stderr, "icarus-image: image helper CFG: %s (guidance runs here)\n", e.c_str());
+        }
+    }
+    Guidance g(spec, s_, hw * d.token_values(), d.token_values(), true, cfg, sigmas);
+    flow_sample(s_,
+                [&](const float* xx, float sigma, int nn, float* out) {
+                    if (nn == 2 &&
+                        try_remote_cfg(s_, N, xx, sigma, h, w, {}, cfg_remote_.get(), cfg_lost_,
+                                       [&] { d.forward(xx, sigma, h, w, 1, out); },
+                                       [&] {
+                                           d.swap_context();
+                                           try { d.forward(xx, sigma, h, w, 1, out + N); }
+                                           catch (...) { d.swap_context(); throw; }
+                                           d.swap_context();
+                                       },
+                                       out)) {
+                        return;
+                    }
+                    d.forward(xx, sigma, h, w, nn, out);
+                },
+                x, hw * d.token_values(), n, sigmas, cfg, er, shift, seed, step, after, peek, &g,
                 [&](const float* xx, float sigma, float* out) {
                     d.forward(xx, sigma, h, w, 1, out, &g.skip_layers());
                 });
@@ -431,6 +457,12 @@ std::vector<uint8_t> AnimaPipeline::generate(const QiRequest& r, QiTimes* times,
         sets.push_back({1, last_neg_states_.data(), (int64_t) last_neg_states_.size() / C, &r.neg_t5_ids,
                         &r.neg_t5_weights});
     if (!sets.empty()) d.set_contexts(sets);
+    if (set1) {
+        std::string cerr;
+        if (cfg_remote_ && !cfg_remote_->set_cfg_context(last_neg_states_.data(), (int64_t) last_neg_states_.size() / C,
+                                                         C, r.neg_t5_ids, r.neg_t5_weights, cerr))
+            std::fprintf(stderr, "icarus-image: WARNING: CFG helper context failed (%s)\n", cerr.c_str());
+    }
     if (set0) ctx_key_[0] = k0;
     if (set1) ctx_key_[1] = k1;
     if (!guided && d.context_rows(1) > 0) {
@@ -459,6 +491,7 @@ std::vector<uint8_t> AnimaPipeline::generate(const QiRequest& r, QiTimes* times,
     }
     std::vector<float> out((size_t) (4 * HW));
     std::vector<uint8_t> mask_px;
+    std::vector<uint8_t> img;
     try {
         if (mask) {
             mask_px = resize_nearest(r.mask, r.width, r.height);
@@ -486,16 +519,21 @@ std::vector<uint8_t> AnimaPipeline::generate(const QiRequest& r, QiTimes* times,
         preview.release();
         const auto t2 = clock::now();
         if (stage) stage("decode");
-        uint64_t room = decode_room(p, d, vae_->scratch_bytes(2 * h, 2 * w));
-        if (vae_->scratch_bytes(2 * h, 2 * w) > room && te_) {
-            room += te_->layers_vram();
-            te_.reset();
-        }
         tokens_to_latent(x, h, w, L, z, s_);
-        vae_->decode(z, 2 * h, 2 * w, rgba, room);
-        p.vae_tiled = vae_->scratch_bytes(2 * h, 2 * w) > room;
-        if (vae_->scratch_bytes(2 * h, 2 * w) > p.vae) vae_->drop_scratch();
-        gpu::copy(out.data(), rgba, out.size() * 4);
+        if (!try_remote_vae_decode(N, z, 2 * h, 2 * w, r.width, r.height, vae_remote_.get(), vae_lost_, img)) {
+            uint64_t room = decode_room(p, d, vae_->scratch_bytes(2 * h, 2 * w));
+            if (vae_->scratch_bytes(2 * h, 2 * w) > room && te_) {
+                room += te_->layers_vram();
+                te_.reset();
+            }
+            vae_->decode(z, 2 * h, 2 * w, rgba, room);
+            p.vae_tiled = vae_->scratch_bytes(2 * h, 2 * w) > room;
+            if (vae_->scratch_bytes(2 * h, 2 * w) > p.vae) vae_->drop_scratch();
+            gpu::copy(out.data(), rgba, out.size() * 4);
+            img = rgba8(out, HW);
+        } else {
+            p.vae_tiled = false;
+        }
         const auto t3 = clock::now();
         if (parts) {
             const auto sec = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
@@ -518,8 +556,11 @@ std::vector<uint8_t> AnimaPipeline::generate(const QiRequest& r, QiTimes* times,
     gpu::free(x);
     gpu::free(rgba);
     gpu::free(z);
-    if (plan_out != nullptr) *plan_out = p;
-    std::vector<uint8_t> img = rgba8(out, HW);
+    if (plan_out != nullptr) {
+        if (cfg_remote_) cfg_remote_->fill_plan(p);
+        if (vae_remote_) vae_remote_->fill_plan(p);
+        *plan_out = p;
+    }
     if (mask) keep_pixels(img, resize_nearest(*base, r.width, r.height), mask_px);
     return img;
 }

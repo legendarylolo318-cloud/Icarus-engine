@@ -2852,6 +2852,52 @@ def moss_ref(data: bytes, pixels: int = 1024 * 1024, grow: bool = True) -> bytes
     return out.getvalue()
 
 
+NET_MODES = ("auto", "pipeline", "cfg", "offload", "off")
+NET_WIRES = ("fp16", "bf16", "fp32")
+
+
+def net_image_args(cfg: dict) -> list[str]:
+    """The engine's --net-image-* options from the config's image helper (setup's --image-net-*): another PC runs part
+    of the image model (its layers past a cut, guidance's second context, or the VAE).  None without a helper or with
+    the mode off: the engine then builds nothing of it."""
+    helper = str(cfg.get("net_helper") or "").strip()
+    mode = str(cfg.get("net_mode") or "auto")
+    if not helper or helper == "no" or mode == "off":
+        return []
+    if mode not in NET_MODES:
+        raise ValueError(f'images "net_mode" must be one of {", ".join(NET_MODES)}, not {mode!r}')
+    out = ["--net-image-helper", helper, "--net-image-mode", mode]
+    split = cfg.get("net_split")   # the first layer the helper runs (pipeline), else the planner's choice
+    if split:
+        if isinstance(split, bool) or not isinstance(split, int) or split < 1:
+            raise ValueError(f'images "net_split" must be a layer number of 1 or more, not {split!r}')
+        out += ["--net-image-split", str(split)]
+    wire = cfg.get("net_wire")
+    if wire:
+        if wire not in NET_WIRES:
+            raise ValueError(f'images "net_wire" must be one of {", ".join(NET_WIRES)}, not {wire!r}')
+        out += ["--net-image-wire", str(wire)]
+    return out
+
+
+def net_line(line: str, net: dict) -> bool:
+    """An engine's INFO line of its image helper (net_helper=<addr> state=<s>, net_stats=<addr> <JSON>) into `net`
+    (address, state, stats, at); False for any other line."""
+    if line.startswith("INFO net_helper="):
+        fields = _kv(line)
+        net.update(address=fields.get("net_helper"), state=fields.get("state"), at=time.time())
+        return True
+    if line.startswith("INFO net_stats="):
+        head, _, body = line.partition(" {")
+        try:
+            stats = json.loads("{" + body) if body else {}
+        except ValueError:
+            stats = {}
+        net.update(address=head.split("=", 1)[1], stats=stats, stats_at=time.time())
+        return True
+    return False
+
+
 def _kv(line: str) -> dict:
     out: dict = {}
     for part in line.split()[1:]:
@@ -3004,6 +3050,8 @@ class ImageEngine:
         self.heard: float | None = None             # the last line's time while a request waits for the engine
         # the PART and TILE lines, and STAGE where a request takes no stage callback (ImageGen._engine_progress)
         self.on_progress: Callable[[str], None] | None = None
+        # the image helper as the engine last said (net_line): address, state, stats; empty without one
+        self.net: dict = {}
 
     def command(self) -> list[str]:
         cmd = [str(self.cfg["exe"]), "--dit", str(self.cfg["diffusion_model"]), "--vae", str(self.cfg["vae"])]
@@ -3023,7 +3071,7 @@ class ImageEngine:
             cmd += ["--lora-bake", "0"]
         if self.cfg.get("lora_block_map"):   # Anima-2.9B: the release's adapters bound to its blocks
             cmd += ["--lora-block-map", ",".join(str(int(b)) for b in self.cfg["lora_block_map"])]
-        return cmd + ["--serve"]
+        return cmd + net_image_args(self.cfg) + ["--serve"]
 
     def alive(self) -> bool:
         """Connected, and the daemon has not closed the connection (another server's job may have ended it, GpuTurn):
@@ -3212,6 +3260,8 @@ class ImageEngine:
                 finally:
                     self.send("RESUME")
             elif downgrades.from_info_line(got, "image engine"):
+                pass
+            elif net_line(got, self.net):   # the image helper's state and load, said while the engine was idle
                 pass
             elif got.startswith(want):
                 return _kv(got)
@@ -4339,7 +4389,29 @@ class ImageGen:
             out["step"], out["steps"] = self.progress
         if self.last:
             out["last"] = self.last
+        net = self.net_status()
+        if net:
+            out["net_helper"] = net.get("state") or "unknown"
+            out["net_helper_address"] = net.get("address")
         return out
+
+    def net_status(self, max_age: float = 5.0) -> dict:
+        """The image helper's state (net_line's fields), asked of the engine (NETSTATUS) when what it last said is
+        older than `max_age` s and no request has the engine; {} without a helper in the config."""
+        if not net_image_args(self.cfg):
+            return {}
+        net = self.engine.net
+        fresh = time.time() - max(net.get("at", 0.0), net.get("stats_at", 0.0)) < max_age
+        if not fresh and self.engine.alive() and self.lock.lock.acquire(blocking=False):
+            try:
+                got = self.engine.ask("NETSTATUS", "NETSTATUS", 10.0)
+                if got.get("helper"):
+                    net.update(address=got["helper"], state=got.get("state"), at=time.time())
+            except ImageJobFailed:
+                pass
+            finally:
+                self.lock.lock.release()
+        return dict(net)
 
 
 class ImageModels:

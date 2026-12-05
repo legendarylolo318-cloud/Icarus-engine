@@ -17,6 +17,7 @@
 // is the protocol alone, host-side and testable without a GPU.
 #include "strata/core/blob_store.hpp"
 #include "strata/core/net_frame.hpp"
+#include "strata/core/net_link.hpp"
 #include "strata/core/net_listener.hpp"
 #include "strata/core/net_tls.hpp"
 #include "strata/platform/sha256.hpp"
@@ -58,7 +59,22 @@ struct LoadSpec {
     uint64_t vram_budget = 0, ram_budget = 0;   ///< what the helper may take (0: what it has free)
     std::vector<Shard> shards;        ///< in order: the files the share is built from (a layer range: one a layer)
 };
-enum class ModelKind : uint32_t { test = 0, hunyuanimage3 = 1 };
+enum class ModelKind : uint32_t {
+    test = 0, hunyuanimage3 = 1, qi = 2, moss = 3, mf = 4, anima = 5, component = 6
+};
+/// The model's name as the helper's log shows it ("an unknown model" for one this build does not know).
+inline const char* model_kind_name(uint32_t k) {
+    switch ((ModelKind) k) {
+    case ModelKind::test: return "test";
+    case ModelKind::hunyuanimage3: return "HunyuanImage 3.0";
+    case ModelKind::qi: return "Qwen-Image";
+    case ModelKind::moss: return "MOSS";
+    case ModelKind::mf: return "Mage-Flow";
+    case ModelKind::anima: return "Anima";
+    case ModelKind::component: return "VAE decoder";
+    }
+    return "an unknown model";
+}
 
 /// What the helper says of itself (HelloOk, InfoOk).
 struct HelperInfo {
@@ -128,7 +144,10 @@ public:
     bool connect(const std::string& host, uint16_t port, std::shared_ptr<core::net::Tls> tls, int timeout_ms,
                  std::string& err, bool& refused);
     void close();
+    /// Closes the socket immediately without sending Bye (for drops/timeouts).
+    void drop() { sock_.close(); timeout_.reset(); }
     bool connected() const { return sock_.valid(); }
+    bool idle_closed() { return !sock_.valid() || sock_.wait_readable(0); }
     const HelperInfo& info() const { return info_; }
     bool measure(core::net::LinkSpeed& out, int pings, size_t bytes, std::string& err);
     bool stats(std::string& out, std::string& err);
@@ -141,17 +160,24 @@ public:
     bool run(uint32_t stage, const std::vector<uint8_t>& meta, const float* in, int64_t n_in, float* out, int64_t n_out,
              core::net::Wire wire, bool zstd, std::string& err, RunStats* stats = nullptr);
     bool release(std::string& err);
-    /// The time limit of each send and receive (ms).
-    void set_timeout(int ms) { sock_.set_timeout(ms); }
+    /// The time limit of each send and receive (ms), or 0 to return to the adaptive 50x slowest-reply rule.
+    void set_timeout(int ms);
+    int reply_timeout_ms() const;
 
 private:
     bool ask(Msg q, std::vector<uint8_t>& tx, Msg want, std::string& err);
     platform::TcpSocket sock_;
     std::shared_ptr<core::net::Tls> tls_;
     HelperInfo info_;
+    core::net::LinkTimeout timeout_{1, 30000, 3000, 30000};
+    int fixed_timeout_ms_ = 0;
     std::vector<uint8_t> tx_, rx_;
     uint32_t tag_ = 0;
 };
+
+/// Single-file SHA-256 cached by file size and mtime under `cache_dir` (used for GGUF / whole-component blobs).
+bool hash_file_cached(const std::string& path, const std::filesystem::path& cache_dir, platform::Sha256Digest& id,
+                      uint64_t& size_out, std::string& err);
 
 /// Asks a helper what it has free without a session (setup's question, the planner's probe).
 bool ask_helper(const std::string& host, uint16_t port, core::net::Tls* tls, HelperInfo& out, core::net::LinkSpeed* link,

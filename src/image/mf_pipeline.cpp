@@ -164,6 +164,7 @@ MfDit& MfPipeline::use_dit(bool edit, bool q8) {
         const bool ok = d->open(edit ? edit_path_ : dit_path_, s_, err, false, q8, &host);
         host.clear();
         if (!ok) throw std::runtime_error(err);
+        d->set_cfg_remote(cfg_remote_);
         want = std::move(d);
     }
     want->set_block_budget(want->block_min());
@@ -231,6 +232,8 @@ QiNeed MfPipeline::need(int64_t n_text, int64_t width, int64_t height,
     nd.full = fixed - dit.weight_bytes() + full.weight_bytes() + full.block_bytes() + te.layer_min() + lora +
               std::max({full.activation_bytes(hw, n, max_text), vae.scratch_bytes(h, w), te_act, edit});
     vram_into(nd);
+    const uint64_t net_m = (cfg_remote_ ? cfg_remote_->net_mib() : 0) + (vae_remote_ ? vae_remote_->net_mib() : 0);
+    nd.net_mib = net_m << 20;
     return nd;
 }
 
@@ -500,6 +503,11 @@ std::vector<uint8_t> MfPipeline::generate(const QiRequest& r, QiTimes* times, Qi
             last_neg_ids_ = r.neg_ids;
         }
         d.set_context(1, last_neg_states_.data() + r.drop * C, n_neg);
+        if (cfg_remote_ && !editing) {
+            std::string cerr;
+            if (!cfg_remote_->set_cfg_context(last_neg_states_.data() + r.drop * C, n_neg, C, {}, {}, cerr))
+                std::fprintf(stderr, "icarus-image: WARNING: CFG helper context failed (%s)\n", cerr.c_str());
+        }
     } else {
         d.set_context(1, nullptr, 0);
     }
@@ -521,6 +529,7 @@ std::vector<uint8_t> MfPipeline::generate(const QiRequest& r, QiTimes* times, Qi
     // a mask: the tokens with a pixel of the mask less than opaque change, the rest follow the base image's latent
     // from the seed's noise (img_start.hpp)
     std::vector<uint8_t> mask_px;
+    std::vector<uint8_t> img;
     try {
         if (mask) {
             mask_px = resize_nearest(r.mask, r.width, r.height);
@@ -545,18 +554,21 @@ std::vector<uint8_t> MfPipeline::generate(const QiRequest& r, QiTimes* times, Qi
         d.set_refs(nullptr, {});
         const auto t2 = clock::now();
         if (stage) stage("decode");
-        // the VAE beside the DiT's activations when it fits there; else they give way to it, then the encoder's
-        // layers (the next prompt streams them back); what still does not fit, the Flux2 VAE decodes in tiles
-        uint64_t room = decode_room(p, d, vae_->scratch_bytes(h, w));
-        if (vae_->scratch_bytes(h, w) > room && te_->layers_vram() > 0) {
-            room += te_->layers_vram();
-            te_->drop_layers();
-            te_set_ = 0;
+        if (!try_remote_vae_decode(n, x, h, w, r.width, r.height, vae_remote_.get(), vae_lost_, img)) {
+            uint64_t room = decode_room(p, d, vae_->scratch_bytes(h, w));
+            if (vae_->scratch_bytes(h, w) > room && te_->layers_vram() > 0) {
+                room += te_->layers_vram();
+                te_->drop_layers();
+                te_set_ = 0;
+            }
+            vae_->decode(x, h, w, rgba, room);
+            p.vae_tiled = vae_->last_tiled();
+            if (vae_->scratch_bytes(h, w) > p.vae) vae_->drop_scratch();
+            gpu::copy(out.data(), rgba, out.size() * 4);
+            img = rgba8(out, HW);
+        } else {
+            p.vae_tiled = false;
         }
-        vae_->decode(x, h, w, rgba, room);
-        p.vae_tiled = vae_->last_tiled();
-        if (vae_->scratch_bytes(h, w) > p.vae) vae_->drop_scratch();
-        gpu::copy(out.data(), rgba, out.size() * 4);
         const auto t3 = clock::now();
         if (times != nullptr) {
             times->text = std::chrono::duration<double>(t1 - t0).count();
@@ -571,8 +583,11 @@ std::vector<uint8_t> MfPipeline::generate(const QiRequest& r, QiTimes* times, Qi
     }
     gpu::free(x);
     gpu::free(rgba);
-    if (plan_out != nullptr) *plan_out = p;
-    std::vector<uint8_t> img = rgba8(out, HW);
+    if (plan_out != nullptr) {
+        if (cfg_remote_) cfg_remote_->fill_plan(p);
+        if (vae_remote_) vae_remote_->fill_plan(p);
+        *plan_out = p;
+    }
     // a mask's kept part is the base image's own pixels (not through the VAE), blended by the mask's alpha
     if (mask) keep_pixels(img, resize_nearest(*base, r.width, r.height), mask_px);
     return img;

@@ -5,9 +5,10 @@
 
 #include "strata/core/blob_store.hpp"
 #include "strata/core/gpu.hpp"
-#include "strata/core/net_tls.hpp"
+#include "strata/image/hunyuanimage3_dit.hpp"
 #include "strata/image/hunyuanimage3_file.hpp"
-#include "strata/platform/env.hpp"
+#include "strata/image/net_image_plan.hpp"
+#include "strata/platform/memory.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -20,38 +21,8 @@ namespace cn = strata::core::net;
 namespace {
 
 constexpr const char* kLayerPrefix = "model.layers.";
-// A step's answer: the helper's layers at a large image, the first ones streaming their banks from a cold disk.
-// (The timeout rule the expert link has - 50 times the slowest recent reply - comes with the fallback.)
-constexpr int kStepTimeoutMs = 300 * 1000;
 
-bool parse_helper(const std::string& s, std::string& host, uint16_t& port) {
-    host = s;
-    port = net::kDefaultPort;
-    const size_t c = s.rfind(':');
-    if (c != std::string::npos && s.find(':') == c) {   // one colon: HOST:PORT (an IPv6 address needs brackets)
-        host = s.substr(0, c);
-        const int p = std::atoi(s.c_str() + c + 1);
-        if (p <= 0 || p > 65535) return false;
-        port = (uint16_t) p;
-    } else if (!s.empty() && s.front() == '[') {
-        const size_t e = s.find(']');
-        if (e == std::string::npos) return false;
-        host = s.substr(1, e - 1);
-        if (e + 1 < s.size()) {
-            if (s[e + 1] != ':') return false;
-            const int p = std::atoi(s.c_str() + e + 2);
-            if (p <= 0 || p > 65535) return false;
-            port = (uint16_t) p;
-        }
-    }
-    return !host.empty();
-}
-
-std::string gib(uint64_t b) {
-    char t[32];
-    std::snprintf(t, sizeof t, "%.1f GB", (double) b / 1e9);
-    return t;
-}
+std::string gib(uint64_t b) { return format_gb(b); }
 
 }  // namespace
 
@@ -59,100 +30,128 @@ std::string gib(uint64_t b) {
 
 HunyuanImage3NetHost::~HunyuanImage3NetHost() {
     report();
-    client_.close();
 }
 
 void HunyuanImage3NetHost::report() {
     if (!log_ || totals_.steps == 0) return;
-    const Totals t = take_totals();
+    const Totals t = totals_;
     char line[256];
+    const auto wire = link_ ? link_->options().wire : cn::Wire::F16;
     std::snprintf(line, sizeof line,
                   "image helper: %d walks, %.2f s on the link and %.2f s of its compute (%.2f and %.2f a walk), "
                   "%.0f MB sent, %.0f MB back (%s)",
                   t.steps, t.wire_s, t.helper_s, t.wire_s / t.steps, t.helper_s / t.steps, (double) t.sent / 1e6,
-                  (double) t.received / 1e6, cn::wire_name(o_.wire));
+                  (double) t.received / 1e6, cn::wire_name(wire));
     log_(line);
 }
 
 bool HunyuanImage3NetHost::open(const NetImageOptions& o, const std::string& dit, std::string& err,
                                 const std::function<void(const std::string&)>& log) {
-    o_ = o;
+    auto link = std::make_shared<NetImageLink>();
+    if (!link->open(o, err, log, o.mode == net::SplitMode::auto_mode)) return false;
+    return open(std::move(link), dit, err, log);
+}
+
+bool HunyuanImage3NetHost::open(std::shared_ptr<NetImageLink> link, const std::string& dit, std::string& err,
+                                const std::function<void(const std::string&)>& log) {
+    link_ = std::move(link);
+    dit_path_ = dit;
     log_ = log;
-    std::string host;
-    uint16_t port = 0;
-    if (!parse_helper(o.helper, host, port)) {
-        err = "--net-image-helper " + o.helper + ": not HOST[:PORT]";
-        return false;
-    }
-    // the machine's pairing, as the expert link's host has it; XESTRATA_NET_INSECURE=1: plain, for a helper
-    // started with --insecure
-    std::shared_ptr<cn::Tls> tls;
-    const char* plain = strata::env_get("NET_INSECURE");
-    if (plain == nullptr || std::strcmp(plain, "1") != 0) {
-        tls = cn::Tls::open(cn::Tls::default_dir(), err);
-        if (tls == nullptr) return false;
-    }
-    bool refused = false;
-    if (!client_.connect(host, port, tls, 5000, err, refused)) {
-        err = "the image helper at " + o.helper + ": " + err +
-              (refused ? " (is it paired? on the helper: icarus-image --net-image-serve --pair)" : "");
-        return false;
-    }
-    // the model's layers, cut into shards: the helper's share goes as files of its own
+    active_ = false;
+    const NetImageOptions& o = link_->options();
+
     net::ShardedFile sf;
+    uint64_t dense_bytes = 0, bank_bytes = 0;
     {
         HunyuanImage3File f;
         if (!f.open(dit, err, true)) return false;
         n_ = f.layer_count();
+        HunyuanImage3Dit dry_dit;
+        std::string derr;
+        if (dry_dit.open(dit, nullptr, derr, 0, true)) {
+            dense_bytes = dry_dit.dense_bytes();
+            bank_bytes = dry_dit.bank_bytes();
+        }
     }
     if (n_ < 2) {
         err = dit + ": " + std::to_string(n_) + " layers: nothing to split";
         return false;
     }
     if (!sf.open(dit, kLayerPrefix, (int) n_, err)) return false;
-    const net::HelperInfo& hi = client_.info();
-    if (o.split > 0) {
-        k_ = o.split;
-    } else {
-        // what the helper's free memory holds, the layers from the last one back: its VRAM and three quarters of
-        // its RAM (its banks stream from RAM homes and the page cache), less the walk's buffers (2 GiB); one layer
-        // at least, and one stays here
-        const uint64_t reserve = (uint64_t) 2 << 30;
-        const uint64_t room = hi.vram_free + hi.ram_free / 4 * 3;
-        uint64_t used = reserve;
-        int64_t take = 0;
-        for (int64_t l = n_ - 1; l >= 1; --l) {
-            used += sf.bytes((int) (1 + l));
-            if (used > room) break;
-            ++take;
-        }
-        k_ = n_ - std::max<int64_t>(take, 1);
-    }
-    if (k_ < 1 || k_ >= n_) {
-        err = "--net-image-split " + std::to_string(k_) + ": the helper's first layer is between 1 and " +
+
+    if (o.split > 0 && (o.split < 1 || o.split >= n_)) {
+        err = "--net-image-split " + std::to_string(o.split) + ": the helper's first layer is between 1 and " +
               std::to_string(n_ - 1);
         return false;
     }
+
+    // Consult the pure-arithmetic planner (respects Wi-Fi/slow link, swap avoidance, and one-PC-faster checks).
+    net::PlanRequest req;
+    req.requested = o.split > 0 ? net::SplitMode::pipeline : o.mode;
+    req.forced_k = o.split > 0 ? (int) o.split : -1;
+    req.model.layers = (int) n_;
+    req.model.supports_pipeline = true;
+    req.model.fixed_vram = 2800ull << 20;
+    req.model.activation_vram = 1850ull << 20;
+    req.model.pipeline_wire_bytes = (int64_t) 4400 * 4096 * (int64_t) cn::wire_size(o.wire);
+    req.model.per_layer.resize((size_t) n_);
+    const uint64_t per_dense = n_ > 0 ? dense_bytes / (uint64_t) n_ : (210ull << 20);
+    for (int64_t l = 0; l < n_; ++l) {
+        const uint64_t sb = sf.bytes((int) (1 + l));
+        req.model.per_layer[(size_t) l] = {per_dense, sb > per_dense ? sb - per_dense : sb};
+    }
+    (void) bank_bytes;
+
+    size_t vfree = 0, vtotal = 0;
+    gpu::mem_info(&vfree, &vtotal);
+    uint64_t rfree = 0, rcached = 0;
+    platform::free_and_cached(rfree, rcached);
+    req.host.vram_free = vfree;
+    req.host.ram_free = rfree + rcached;
+
+    req.helper.connected = link_->connected();
+    req.helper.vram_free = link_->info().vram_free;
+    req.helper.ram_free = link_->info().ram_free;
+    req.helper.link = link_->link_speed();
+    req.helper.link_slow = link_->slow();
+
+    const net::PlanDecision plan = net::plan_image_split(req);
+    reason_ = plan.reason;
+    if (plan.mode != net::SplitMode::pipeline) {
+        if (o.split > 0 || o.mode == net::SplitMode::pipeline) {
+            err = "the image helper cannot run pipeline split: " + plan.reason;
+            return false;
+        }
+        k_ = n_;
+        active_ = false;
+        if (log) log("image helper not used: " + plan.reason + " (running locally)");
+        return true;
+    }
+
+    k_ = plan.k;
     if (log)
-        log("image helper " + o.helper + ": " + gib(hi.vram_free) + " VRAM and " + gib(hi.ram_free) +
+        log("image helper " + o.helper + ": " + gib(req.helper.vram_free) + " VRAM and " + gib(req.helper.ram_free) +
             " RAM free; it runs layers " + std::to_string(k_) + " to " + std::to_string(n_ - 1) + " of " +
             std::to_string(n_));
+
     std::vector<platform::Sha256Digest> ids;
     const std::filesystem::path cache = core::BlobStore::default_dir("image");
     if (log) log("image helper: the shards' hashes (read once a model file)");
     if (!sf.hashes(ids, cache.empty() ? cache : cache / "hashes", err)) return false;
+
     net::LoadSpec spec;
     spec.model = sf.fingerprint();
     spec.kind = (uint32_t) net::ModelKind::hunyuanimage3;
     spec.layer_begin = (uint32_t) k_;
     spec.layer_end = (uint32_t) n_;
     for (int64_t l = k_; l < n_; ++l) spec.shards.push_back({ids[(size_t) (1 + l)], sf.bytes((int) (1 + l))});
+
     const auto t0 = std::chrono::steady_clock::now();
     auto last = t0;
     const net::ShardSource source = [&](uint32_t i, uint64_t off, uint64_t n, uint8_t* dst, std::string& e) {
         return sf.read((int) (1 + k_ + i), off, n, dst, e);
     };
-    if (!client_.load(spec, source, loaded_, err, [&](uint64_t sent, uint32_t done, uint32_t all) {
+    if (!link_->load(spec, source, loaded_, err, [&](uint64_t sent, uint32_t done, uint32_t all) {
             const auto now = std::chrono::steady_clock::now();
             if (log && (done == all || now - last > std::chrono::seconds(10))) {
                 last = now;
@@ -161,6 +160,13 @@ bool HunyuanImage3NetHost::open(const NetImageOptions& o, const std::string& dit
             }
         })) {
         err = "the image helper's load: " + err;
+        if (o.mode == net::SplitMode::auto_mode && o.split == 0) {
+            k_ = n_;
+            active_ = false;
+            if (log) log(err + "; running locally");
+            err.clear();
+            return true;
+        }
         return false;
     }
     if (log)
@@ -168,12 +174,21 @@ bool HunyuanImage3NetHost::open(const NetImageOptions& o, const std::string& dit
             gib(loaded_.fetched) + " sent, " + gib(loaded_.vram_used) + " of its VRAM, in " +
             std::to_string((int) std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()) +
             " s)");
-    client_.set_timeout(kStepTimeoutMs);
+    active_ = true;
     return true;
 }
 
 bool HunyuanImage3NetHost::sequence(int64_t T, int64_t n_img, const int32_t* pos_y, const int32_t* pos_x,
                                     const int32_t* key_lim, std::string& err) {
+    if (!active_ || !link_ || !link_->connected()) {
+        err = "image helper offline";
+        return false;
+    }
+    link_->between_jobs();
+    if (!link_->connected()) {
+        err = "image helper offline";
+        return false;
+    }
     std::vector<uint8_t> meta;
     cn::put<int64_t>(meta, T);
     cn::put<int64_t>(meta, n_img);
@@ -181,10 +196,12 @@ bool HunyuanImage3NetHost::sequence(int64_t T, int64_t n_img, const int32_t* pos
     cn::put_bytes(meta, pos_y, (size_t) T * sizeof(int32_t));
     cn::put_bytes(meta, pos_x, (size_t) T * sizeof(int32_t));
     if (key_lim != nullptr) cn::put_bytes(meta, key_lim, (size_t) T * sizeof(int32_t));
-    report();   // the last sequence's
+    report();
+    totals_ = {};
     prefix_sent_ = false;
-    if (!client_.run((uint32_t) HunyuanImage3NetStage::sequence, meta, nullptr, 0, nullptr, 0, cn::Wire::F32, false,
-                     err)) {
+    if (!link_->run((uint32_t) HunyuanImage3NetStage::sequence, meta, nullptr, 0, nullptr, 0, cn::Wire::F32, false,
+                    err)) {
+        link_->lose(err);
         err = "the image helper: " + err;
         return false;
     }
@@ -193,6 +210,10 @@ bool HunyuanImage3NetHost::sequence(int64_t T, int64_t n_img, const int32_t* pos
 
 bool HunyuanImage3NetHost::step(float* hid, int64_t T, int64_t hidden, int64_t row0, int64_t out_row0,
                                 std::string& err) {
+    if (!active_ || !link_ || !link_->connected()) {
+        err = "image helper offline";
+        return false;
+    }
     if (!prefix_sent_) row0 = 0;   // the sequence's first walk: every row
     if (row0 < 0 || row0 > T || out_row0 < 0 || out_row0 > T) {
         err = "a step's rows are outside the sequence";
@@ -203,9 +224,12 @@ bool HunyuanImage3NetHost::step(float* hid, int64_t T, int64_t hidden, int64_t r
     cn::put<int64_t>(meta, row0);
     cn::put<int64_t>(meta, out_row0);
     net::RunStats st;
-    if (!client_.run((uint32_t) HunyuanImage3NetStage::step, meta, hid + row0 * hidden, (T - row0) * hidden,
-                     hid + out_row0 * hidden, (T - out_row0) * hidden, o_.wire, o_.zstd, err, &st))
+    const NetImageOptions& o = link_->options();
+    if (!link_->run((uint32_t) HunyuanImage3NetStage::step, meta, hid + row0 * hidden, (T - row0) * hidden,
+                    hid + out_row0 * hidden, (T - out_row0) * hidden, o.wire, o.zstd, err, &st)) {
+        link_->lose(err);
         return false;
+    }
     prefix_sent_ = true;
     totals_.wire_s += (st.ms - st.helper_ms) / 1000.0;
     totals_.helper_s += st.helper_ms / 1000.0;
@@ -213,6 +237,27 @@ bool HunyuanImage3NetHost::step(float* hid, int64_t T, int64_t hidden, int64_t r
     totals_.received += st.received;
     ++totals_.steps;
     return true;
+}
+
+bool HunyuanImage3NetHost::open_fallback(int64_t K, void* stream, std::unique_ptr<HunyuanImage3Dit>& out,
+                                         std::string& err) {
+    if (dit_path_.empty()) {
+        err = "no local model path for fallback";
+        return false;
+    }
+    auto d = std::make_unique<HunyuanImage3Dit>();
+    if (!d->open_range({dit_path_}, K, n_, stream, err)) return false;
+    out = std::move(d);
+    return true;
+}
+
+void HunyuanImage3NetHost::fill_plan(QiPlan& p) {
+    if (!active_) return;
+    p.net_mode = "pipeline";
+    p.net_k = (int) k_;
+    p.net_s = totals_.wire_s;
+    p.net_bytes = totals_.sent + totals_.received;
+    p.helper_ms = totals_.helper_s * 1000.0;
 }
 
 // ------------------------------------------------------------------ the helper --------------------------------------

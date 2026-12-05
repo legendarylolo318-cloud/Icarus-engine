@@ -86,6 +86,8 @@ def this_pc(d: dict) -> list[str]:
 
 def helper(h: dict) -> list[str]:
     kind = "This PC's other GPU" if h.get("local") else "Helper PC"
+    if h.get("role") == "image":   # icarus-image --net-image-serve: part of the image model, not the experts
+        kind = "Image helper (this PC)" if h.get("local") else "Image helper PC"
     age = h.get("age_s")
     late = f"  (last reading {age:.0f} s ago)" if isinstance(age, (int, float)) and age > 6 else ""
     return rows(f"{kind}  {h.get('address', '?')}{late}", h)
@@ -134,7 +136,8 @@ def screen(d: dict, url: str) -> str:
         where = "Runs on this PC (the main PC)"
         if eng.get("model_path"):
             where += f", from {eng['model_path']}"
-        lines.append(where + (": the helpers below compute a part of its experts" if d.get("helpers") else ""))
+        experts = [h for h in d.get("helpers") or [] if h.get("role") != "image"]
+        lines.append(where + (": the helpers below compute a part of its experts" if experts else ""))
     lines += speeds(d)
     lines += [""] + this_pc(d)
     helpers = d.get("helpers")

@@ -132,12 +132,13 @@ uint64_t vram_cap(uint64_t total) {
 }
 
 bool QiPipeline::open(const std::string& dit, const std::string& vae, const std::string& text, std::string& err,
-                      const std::string& vision) {
+                      const std::string& vision, int max_blocks) {
     s_ = core::Runtime::get().create_stream();
     dit_path_ = dit;
     vae_path_ = vae;
     text_path_ = text;
     vision_path_ = vision;
+    max_blocks_ = max_blocks;
     if (!vision.empty()) {
         vision_size_ = std::make_unique<core::Vision>();
         if (!vision_size_->open(vision, s_, err, true)) return false;
@@ -147,7 +148,8 @@ bool QiPipeline::open(const std::string& dit, const std::string& vae, const std:
     te_size_ = std::make_unique<TextEncoder>();
     dit_size_ = std::make_unique<QiDit>();
     vae_size_ = std::make_unique<QiVae>();
-    if (!(te_size_->open(text, kTextTokens, err, UINT64_MAX, true) && dit_size_->open(dit, s_, err, true) &&
+    if (!(te_size_->open(text, kTextTokens, err, UINT64_MAX, true) &&
+          dit_size_->open_range(dit, 0, max_blocks > 0 ? max_blocks : -1, s_, err, true) &&
           vae_size_->open(vae, s_, err, true)))
         return false;
     // the budget a request plans with: what was free before the parts, less a margin, within the small-card limit the
@@ -157,6 +159,21 @@ bool QiPipeline::open(const std::string& dit, const std::string& vae, const std:
     return true;
 }
 
+void QiPipeline::set_remote(std::shared_ptr<QiRemote> remote) {
+    remote_ = std::move(remote);
+    if (dit_) dit_->set_remote(remote_);
+}
+
+void QiPipeline::set_cfg_remote(std::shared_ptr<ImageCfgRemote> remote) {
+    cfg_remote_ = std::move(remote);
+    if (dit_) dit_->set_cfg_remote(cfg_remote_);
+}
+
+void QiPipeline::set_vae_remote(std::shared_ptr<ImageVaeRemote> remote) {
+    vae_remote_ = std::move(remote);
+    vae_lost_ = false;
+}
+
 void QiPipeline::ensure_open() {
     if (dit_ && vae_ && te_) return;
     std::string err;
@@ -164,12 +181,16 @@ void QiPipeline::ensure_open() {
     dit_ = std::make_unique<QiDit>();
     vae_ = std::make_unique<QiVae>();
     gpu::stream_sync(s_);   // the encoder's own stream: what the engine freed on its stream first
-    if (!(te_->open(text_path_, kTextTokens, err) && dit_->open(dit_path_, s_, err) && vae_->open(vae_path_, s_, err))) {
+    if (!(te_->open(text_path_, kTextTokens, err) &&
+          dit_->open_range(dit_path_, 0, max_blocks_ > 0 ? max_blocks_ : -1, s_, err) &&
+          vae_->open(vae_path_, s_, err))) {
         te_.reset();
         dit_.reset();
         vae_.reset();
         throw std::runtime_error(err);
     }
+    dit_->set_remote(remote_);
+    dit_->set_cfg_remote(cfg_remote_);
     te_->set_final_norm(false);   // Qwen-Image's context: the last block's output before the final norm
     dit_->set_block_budget(dit_->block_min());   // nothing resident until a request plans its budget
     te_->set_layer_budget(te_->layer_min());
@@ -228,6 +249,9 @@ QiNeed QiPipeline::need(int64_t n_text, int64_t width, int64_t height,
              std::max({dit.activation_bytes(T), vae.scratch_bytes(h, w), edit});
     vram_into(n);
     const uint64_t room = n.cap > n.least ? n.cap - n.least : 0;
+    const uint64_t net_m = (remote_ ? remote_->net_mib() : 0) + (cfg_remote_ ? cfg_remote_->net_mib() : 0) +
+                           (vae_remote_ ? vae_remote_->net_mib() : 0);
+    n.net_mib = net_m << 20;
     n.host = kv == 0 ? 0 : kv_all - std::min<uint64_t>(room / kv, (uint64_t) dit.blocks()) * kv;
     return n;
 }
@@ -580,6 +604,11 @@ std::vector<uint8_t> QiPipeline::generate(const QiRequest& r, QiTimes* times, Qi
         te_->drop_activations();
         for (QiDit::Ref& f : neg_refs) f.slot -= r.drop;
         dit_->set_context(last_neg_states_.data() + r.drop * C, n_neg_ctx, neg_refs, true);
+        if (cfg_remote_ && neg_refs.empty()) {
+            std::string cerr;
+            if (!cfg_remote_->set_cfg_context(last_neg_states_.data() + r.drop * C, n_neg_ctx, C, {}, {}, cerr))
+                std::fprintf(stderr, "icarus-image: WARNING: CFG helper context failed (%s)\n", cerr.c_str());
+        }
     } else {
         dit_->drop_second_context();
     }
@@ -593,6 +622,7 @@ std::vector<uint8_t> QiPipeline::generate(const QiRequest& r, QiTimes* times, Qi
     // a mask: the latent tokens with a pixel of the mask less than opaque change, the rest follow the base image's
     // latent from the seed's noise (img_start.hpp)
     std::vector<uint8_t> mask_px;
+    std::vector<uint8_t> img;
     if (mask) {
         mask_px = resize_nearest(r.mask, r.width, r.height);
         ls.set_mask(request_latent_mask(r, mask_px, r.width, r.height, 16), noise, dit_->channels(), h * w, false);
@@ -648,31 +678,30 @@ std::vector<uint8_t> QiPipeline::generate(const QiRequest& r, QiTimes* times, Qi
         }
         const auto t2 = clock::now();
         if (stage) stage("decode");
-        // the VAE beside the DiT's activations when it fits there; else they give way to it
-        uint64_t vae_room = decode_room(p, *dit_, vae_->scratch_bytes(h, w));
-        if (vae_->scratch_bytes(h, w) > vae_room && p.layers > 0) {
-            // the encoder's layers too, or their room if they have not taken it (the next prompt that encodes takes it
-            // back; the same prompt's states are kept)
-            te_->drop_layers();
-            te_set_ = 0;
-            vae_room += p.layers;
-            p.vae_tiled = vae_->scratch_bytes(h, w) > vae_room;
+        const int64_t n_lat = dit_->channels() * h * w;
+        if (!try_remote_vae_decode(n_lat, x, h, w, r.width, r.height, vae_remote_.get(), vae_lost_, img)) {
+            uint64_t vae_room = decode_room(p, *dit_, vae_->scratch_bytes(h, w));
+            if (vae_->scratch_bytes(h, w) > vae_room && p.layers > 0) {
+                te_->drop_layers();
+                te_set_ = 0;
+                vae_room += p.layers;
+                p.vae_tiled = vae_->scratch_bytes(h, w) > vae_room;
+            }
+            if (vae_->scratch_bytes(h, w) > vae_room && dit_set_ > dit_->block_min()) {
+                const uint64_t give =
+                    std::min<uint64_t>(vae_->scratch_bytes(h, w) - vae_room, dit_set_ - dit_->block_min());
+                dit_set_ -= give;
+                dit_->set_block_budget(dit_set_);
+                vae_room += give;
+                p.vae_tiled = vae_->scratch_bytes(h, w) > vae_room;
+            }
+            vae_->decode(x, h, w, rgba, vae_room);
+            if (p.vae_tiled || vae_->scratch_bytes(h, w) > p.vae) vae_->drop_scratch();
+            gpu::copy(out.data(), rgba, out.size() * 4);
+            img = rgba8(out, HW);
+        } else {
+            p.vae_tiled = false;
         }
-        if (vae_->scratch_bytes(h, w) > vae_room && dit_set_ > dit_->block_min()) {
-            // and as many of the DiT's resident blocks as the VAE still lacks: this image's sampling is done with
-            // them, and the next one streams them back in (a budget a little short after a shrink tiled the VAE)
-            const uint64_t give = std::min<uint64_t>(vae_->scratch_bytes(h, w) - vae_room, dit_set_ - dit_->block_min());
-            dit_set_ -= give;
-            dit_->set_block_budget(dit_set_);
-            vae_room += give;
-            p.vae_tiled = vae_->scratch_bytes(h, w) > vae_room;
-        }
-        vae_->decode(x, h, w, rgba, vae_room);
-        // a tile's buffers are not worth keeping beside the layers, and buffers past the plan's share for the VAE (the
-        // room the encoder's layers or the DiT's blocks gave it) are that room: the next request takes it back for
-        // them (RTX 4070, 1920x1088: the second image's blocks were refused beside the first one's VAE buffers)
-        if (p.vae_tiled || vae_->scratch_bytes(h, w) > p.vae) vae_->drop_scratch();
-        gpu::copy(out.data(), rgba, out.size() * 4);
         const auto t3 = clock::now();
         if (times != nullptr) {
             times->text = std::chrono::duration<double>(t1 - t0).count();
@@ -688,8 +717,12 @@ std::vector<uint8_t> QiPipeline::generate(const QiRequest& r, QiTimes* times, Qi
     }
     gpu::free(x);
     gpu::free(rgba);
-    if (plan_out != nullptr) *plan_out = p;
-    std::vector<uint8_t> img = rgba8(out, HW);
+    if (plan_out != nullptr) {
+        if (remote_) remote_->fill_plan(p);
+        if (cfg_remote_) cfg_remote_->fill_plan(p);
+        if (vae_remote_) vae_remote_->fill_plan(p);
+        *plan_out = p;
+    }
     // a mask's kept part is the base image's own pixels (not through the VAE), blended by the mask's alpha
     if (mask) keep_pixels(img, resize_nearest(*base, r.width, r.height), mask_px);
     return img;

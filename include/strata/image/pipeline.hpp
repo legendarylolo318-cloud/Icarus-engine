@@ -138,6 +138,11 @@ struct QiPlan {
     uint64_t lora = 0;      // the adapters bound, their A and B on the GPU (part of fixed)
     int lora_n = 0;
     bool vae_tiled = false, text_cached = false;
+    // Network splitting report (empty / 0 when off).
+    std::string net_mode;
+    int net_k = 0;
+    double net_s = 0.0, helper_ms = 0.0;
+    uint64_t net_bytes = 0;
 };
 
 /// The VRAM an image needs (bytes): `least`, the budget it runs in at all (the layers streamed, the MLP in bands, the
@@ -146,8 +151,85 @@ struct QiPlan {
 /// could have (the device's memory less a margin, within STRATA_VRAM_LIMIT_MIB); `host`, what goes to pinned RAM with
 /// `cap` (Qwen-Image's prefix cache past the blocks it leaves room for).
 struct QiNeed {
-    uint64_t least = 0, full = 0, held = 0, free = 0, cap = 0, host = 0;
+    uint64_t least = 0, full = 0, held = 0, free = 0, cap = 0, host = 0, net_mib = 0;
 };
+
+/// Remote CFG unconditional branch evaluator (null when off).
+class ImageCfgRemote {
+public:
+    virtual ~ImageCfgRemote() = default;
+    /// Sets the unconditional prompt context on the helper before sampling begins.
+    virtual bool set_cfg_context(const float* states, int64_t rows, int64_t dim, const std::vector<int32_t>& t5_ids,
+                                 const std::vector<float>& t5_w, std::string& err) {
+        (void) states;
+        (void) rows;
+        (void) dim;
+        (void) t5_ids;
+        (void) t5_w;
+        err.clear();
+        return true;
+    }
+    /// Evaluates the unconditional branch at host latent `x` (`n` floats) for `(sigma, h, w)` into `out` (`n`
+    /// floats).  False with `err` if the helper drops so the host can fall back locally.
+    virtual bool cfg_step(const float* x, int64_t n, float sigma, int64_t h, int64_t w,
+                          const std::vector<int>& skip_layers, float* out, std::string& err) = 0;
+    /// The blocks' precision this PC's DiT runs the job at (8-bit or FP16, chosen by the budget per request): the
+    /// helper's branch runs at the same one.  False with `err` when the helper cannot: guidance then runs here.
+    virtual bool set_precision(bool q8, std::string& err) {
+        (void) q8;
+        err.clear();
+        return true;
+    }
+    /// Whether the helper's worth is timed (auto mode): try_remote_cfg runs a job's first two guided steps here (the
+    /// second timed), the third with the helper (timed), and keeps the helper for the rest of the job only when that
+    /// step was at least 5% faster.  A helper found slower is left out of the next kSkipJobs jobs without a test (the
+    /// machines' load changes slowly), then timed again.  A forced cfg mode always uses the helper.
+    virtual bool adaptive() const { return false; }
+    static constexpr int kSkipJobs = 9;
+    /// The start of a job: its precision (set_precision) and the timing afresh.
+    bool begin_job(bool q8, std::string& err) {
+        timing = {};
+        if (adaptive() && skip_jobs > 0) {
+            --skip_jobs;
+            timing.here = true;
+            timing.timed = false;
+        }
+        return set_precision(q8, err);
+    }
+    /// try_remote_cfg's timing of this job (steps are counted from 1; times from one step's start to the next's).
+    struct Timing {
+        int step = 0;
+        double t0 = -1.0, here_ms = 0.0, split_ms = 0.0;
+        bool here = false;    // the helper was not faster (or is skipped this job): the job runs here
+        bool timed = true;    // this job tests the helper
+    } timing;
+    int skip_jobs = 0;   // jobs left that skip a helper found slower
+    bool tested = false; // a test has run: the first one's helper step carries the helper's warm-up, so it skips none
+    virtual void fill_plan(QiPlan& p) { (void) p; }
+    virtual uint64_t net_mib() const { return 0; }
+};
+
+/// Remote VAE decode offload (null when off).
+class ImageVaeRemote {
+public:
+    virtual ~ImageVaeRemote() = default;
+    virtual bool decode(const float* lat_host, int64_t n_lat, int64_t th, int64_t tw, int64_t w, int64_t h,
+                        std::vector<uint8_t>& rgba_out, std::string& err) = 0;
+    virtual void fill_plan(QiPlan& p) { (void) p; }
+    virtual uint64_t net_mib() const { return 0; }
+};
+
+/// Runs parallel CFG: copies device `xx` to host, runs `remote->cfg_step` on a worker thread while `run_cond()` runs on
+/// GPU `stream`, joins, uploads `out + N` on success or runs `run_uncond()` locally on drop (setting `lost = true`).
+/// Returns false immediately if `remote == nullptr || lost`.
+bool try_remote_cfg(void* stream, int64_t N, const float* xx, float sigma_or_t, int64_t h, int64_t w,
+                    const std::vector<int>& skip, ImageCfgRemote* remote, bool& lost,
+                    const std::function<void()>& run_cond, const std::function<void()>& run_uncond, float* out);
+
+/// Decodes device latent `d_lat` (`n_lat` floats) on `vae_remote`, returning true on success or falling back cleanly
+/// (setting `lost = true`) if the helper drops.
+bool try_remote_vae_decode(int64_t n_lat, const float* d_lat, int64_t th, int64_t tw, int64_t w, int64_t h,
+                           ImageVaeRemote* remote, bool& lost, std::vector<uint8_t>& rgba_out);
 
 /// The room a plan leaves the VAE beside the DiT's activations (a partial image's, a decode's first).
 inline uint64_t vae_beside(const QiPlan& p) { return p.vae > p.activations ? p.vae - p.activations : 0; }
@@ -216,6 +298,9 @@ public:
     virtual void set_need_context(bool, const std::vector<std::pair<int64_t, int64_t>>&, QiRefLayout) {}
     /// Number of MOSS-Image color/depth maps in the request (reset after need).
     virtual void set_need_control(int) {}
+    /// Optional network CFG / VAE offload remotes (null by default).
+    virtual void set_cfg_remote(std::shared_ptr<ImageCfgRemote>) {}
+    virtual void set_vae_remote(std::shared_ptr<ImageVaeRemote>) {}
     virtual std::pair<uint64_t, uint64_t> control_need(const std::string&, int64_t, int64_t) {
         throw std::invalid_argument("image engine: ControlNet is Qwen-Image-2.1's only");
     }

@@ -32,6 +32,8 @@ under Apache 2.0.  Their full texts: the web app's About > Model terms.
 SAM 3.1, which finds a part of a picture by words (setup's --image-sam3-license; asked when not given).
 --tools yes|all|no: the editing tools' weights downloaded now (all: the versions a request chooses as well), or each
 on its first use (setup's --image-tools; asked when not given).
+--net-helper HOST[:PORT]|no, --net-mode, --net-wire: another PC that runs a part of the image model
+(setup's --image-net-*; docs/IMAGE.md).
 """
 from __future__ import annotations
 
@@ -75,6 +77,11 @@ def main(argv=None) -> int:
     ap.add_argument("--tools", choices=["yes", "all", "no"], help="as setup's --image-tools")
     ap.add_argument("--dit-keep", choices=["on", "off"],
                     help="Mage-Flow: keep the DiT not in use (the generation's or the edit's) in RAM (on, the default)")
+    ap.add_argument("--net-helper", metavar="HOST[:PORT]|no", help="as setup's --image-net-helper")
+    ap.add_argument("--net-mode", choices=[v for v, _ in S.OPTION["image-net-mode"]["choices"]],
+                    help="as setup's --image-net-mode")
+    ap.add_argument("--net-wire", choices=[v for v, _ in S.OPTION["image-net-wire"]["choices"]],
+                    help="as setup's --image-net-wire")
     ap.add_argument("--print", action="store_true", help="print the images section instead of writing it")
     ap.add_argument("--json", action="store_true",
                     help="setup.py's --json output (one JSON object a line, for the Windows launcher)")
@@ -100,7 +107,8 @@ def main(argv=None) -> int:
     ns = argparse.Namespace(images=a.model, image_quant=a.quant, image_gpu_policy=a.gpu_policy, yes=a.yes,
                             image_ssd_offload=a.ssd_offload, image_dit_q8=a.dit_q8, image_auto_largest=a.auto_largest,
                             image_dit_keep=a.dit_keep, image_gpu=a.gpu, image_sam3_license=a.sam3_license,
-                            image_lora_training=a.lora_training, image_tools=a.tools)
+                            image_lora_training=a.lora_training, image_tools=a.tools,
+                            image_net_helper=a.net_helper, image_net_mode=a.net_mode, image_net_wire=a.net_wire)
     path = Path(a.config) if a.config else None
     cfg = json.loads(path.read_text(encoding="utf-8-sig")) if path is not None and path.is_file() else {}
     # the RAM the model was set up to leave free (setup's --ram-reserve-gib, its engine's --ram-reserve-mib)

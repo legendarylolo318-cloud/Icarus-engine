@@ -44,6 +44,7 @@
 #include "strata/image/dit_loras.hpp"
 #include "strata/image/dit_product.hpp"
 #include "strata/image/image_lora.hpp"
+#include "strata/image/pipeline.hpp"
 #include "strata/image/qi_stream.hpp"
 #include "strata/kernels/bf16_bits.hpp"
 #include "strata/prefill/gemm.hpp"
@@ -118,6 +119,8 @@ public:
     /// The velocity [n][h w][128] (device FP32) of the latent tokens x [h w][128] (device FP32) at noise level sigma,
     /// for the contexts 0 .. n - 1 (n 1 or 2).
     void forward(const float* x, float sigma, int64_t h, int64_t w, int n, float* out);
+    void set_cfg_remote(std::shared_ptr<ImageCfgRemote> r) { cfg_remote_ = std::move(r); }
+    void swap_context() { std::swap(ctx_[0], ctx_[1]); }
 
     /// Sampling: x [h w][128] (device FP32, the initial noise) stepped through sigmas (descending, the last 0) by
     /// Euler; with cfg > 1 and a negative context, the velocity neg + cfg (pos - neg).  step(i, n) after each step:
@@ -194,6 +197,8 @@ public:
 private:
 
 
+    std::shared_ptr<ImageCfgRemote> cfg_remote_;
+    bool cfg_lost_ = false;
     void install_prepare();
     using W = DitW;
     struct Block {

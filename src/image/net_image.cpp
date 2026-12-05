@@ -277,7 +277,8 @@ bool ImageClient::connect(const std::string& host, uint16_t port, std::shared_pt
     }
     ByteReader r{rx_.data(), rx_.size()};
     if (!get_info(r, info_)) { err = "malformed HelloOk"; close(); return false; }
-    sock_.set_timeout(30000);
+    timeout_.reset();
+    sock_.set_timeout(reply_timeout_ms());
     return true;
 }
 
@@ -290,6 +291,16 @@ void ImageClient::close() {
         framer().send(sock_, b, (uint16_t) Msg::Bye, 0, ignored);
     }
     sock_.close();
+    timeout_.reset();
+}
+
+void ImageClient::set_timeout(int ms) {
+    fixed_timeout_ms_ = ms > 0 ? ms : 0;
+    if (sock_.valid()) sock_.set_timeout(reply_timeout_ms());
+}
+
+int ImageClient::reply_timeout_ms() const {
+    return fixed_timeout_ms_ > 0 ? fixed_timeout_ms_ : timeout_.timeout_ms();
 }
 
 bool ImageClient::ask(Msg q, std::vector<uint8_t>& tx, Msg want, std::string& err) {
@@ -366,7 +377,7 @@ bool ImageClient::load(const LoadSpec& spec, const ShardSource& source, Loaded& 
         ++done;
         if (progress) progress(sent, done, (uint32_t) spec.shards.size());
     }
-    sock_.set_timeout(30000);
+    sock_.set_timeout(reply_timeout_ms());
     if (!ok) {   // the helper may be in the middle of a shard: the link is out of step, a new session starts afresh
         if (err.empty()) err = "the load failed";
         sock_.close();
@@ -377,6 +388,7 @@ bool ImageClient::load(const LoadSpec& spec, const ShardSource& source, Loaded& 
 bool ImageClient::run(uint32_t stage, const std::vector<uint8_t>& meta, const float* in, int64_t n_in, float* out,
                       int64_t n_out, cn::Wire wire, bool zstd, std::string& err, RunStats* stats) {
     if (!sock_.valid()) { err = "not connected"; return false; }
+    sock_.set_timeout(reply_timeout_ms());
     const cn::Framer& f = framer();
     const auto t0 = Clock::now();
     cn::Framer::begin(tx_);
@@ -406,8 +418,10 @@ bool ImageClient::run(uint32_t stage, const std::vector<uint8_t>& meta, const fl
     ByteReader r{rx_.data(), rx_.size()};
     double helper_ms = 0;
     if (h.type != (uint16_t) Msg::RunOk || !r.get(helper_ms)) { err = "malformed RunOk"; return false; }
+    const double total_ms = ms_since(t0);
+    timeout_.record(total_ms);
     if (stats != nullptr) {
-        stats->ms = ms_since(t0);
+        stats->ms = total_ms;
         stats->send_ms = a.ms;
         stats->recv_ms = b.ms;
         stats->helper_ms = helper_ms;
@@ -597,6 +611,49 @@ bool ShardedFile::hashes(std::vector<platform::Sha256Digest>& out, const std::fi
         std::ofstream f(tmp, std::ios::binary);
         if (f.write(reinterpret_cast<const char*>(out.data()), (std::streamsize) (n * 32))) {
             f.close();
+            std::filesystem::rename(tmp, cached, ec);
+        }
+    }
+    return true;
+}
+
+bool hash_file_cached(const std::string& path, const std::filesystem::path& cache_dir, platform::Sha256Digest& id,
+                      uint64_t& size_out, std::string& err) {
+    std::error_code ec;
+    const uint64_t sz = std::filesystem::file_size(path, ec);
+    if (ec) { err = path + ": cannot stat file"; return false; }
+    const int64_t mt = (int64_t) std::filesystem::last_write_time(path, ec).time_since_epoch().count();
+    size_out = sz;
+    std::filesystem::path cached;
+    if (!cache_dir.empty()) {
+        platform::Sha256 hk;
+        hk.update(path.data(), path.size());
+        hk.update(&sz, sizeof sz);
+        hk.update(&mt, sizeof mt);
+        cached = cache_dir / (hex(hk.finish()) + ".sha");
+        std::ifstream cf(cached, std::ios::binary);
+        if (cf.read(reinterpret_cast<char*>(id.data()), 32) && cf.peek() == std::char_traits<char>::eof()) return true;
+    }
+    std::ifstream f(path, std::ios::binary);
+    if (!f) { err = path + ": cannot open"; return false; }
+    platform::Sha256 h;
+    std::vector<uint8_t> buf((size_t) 8 << 20);
+    for (uint64_t o = 0; o < sz;) {
+        const size_t k = (size_t) std::min<uint64_t>(buf.size(), sz - o);
+        if (!f.read(reinterpret_cast<char*>(buf.data()), (std::streamsize) k)) {
+            err = path + ": short read";
+            return false;
+        }
+        h.update(buf.data(), k);
+        o += k;
+    }
+    id = h.finish();
+    if (!cached.empty()) {
+        std::filesystem::create_directories(cache_dir, ec);
+        const std::filesystem::path tmp = cached.string() + ".part";
+        std::ofstream cf(tmp, std::ios::binary);
+        if (cf.write(reinterpret_cast<const char*>(id.data()), 32)) {
+            cf.close();
             std::filesystem::rename(tmp, cached, ec);
         }
     }

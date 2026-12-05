@@ -1236,6 +1236,14 @@ void MossDit::sample(float* x, int64_t h, int64_t w, const std::vector<float>& s
     const int64_t N = h * w * in_ch_;
     Guidance guidance(spec, s_, N, in_ch_, true, n == 2 ? g.cfg : 1.f, sigmas);
     kmean_.reset();
+    cfg_lost_ = false;
+    if (cfg_remote_) {   // the helper's branch at this job's precision, or guidance here
+        std::string e;
+        if (!cfg_remote_->begin_job(q8_, e)) {
+            cfg_lost_ = true;
+            std::fprintf(stderr, "icarus-image: image helper CFG: %s (guidance runs here)\n", e.c_str());
+        }
+    }
     const std::vector<int> before = ctx_[1].skip;
     int at_step = -1;
     auto active = [&](int i) {
@@ -1246,6 +1254,18 @@ void MossDit::sample(float* x, int64_t h, int64_t w, const std::vector<float>& s
         ++at_step;
         ctl_at_ = (double) (first + at_step) / (double) total;
         ctx_[1].skip = active(at_step) ? g.uncond_skip : std::vector<int>{};
+        if (nn == 2 &&
+            try_remote_cfg(s_, N, xx, sigma * 1000.f, h, w, ctx_[1].skip, cfg_remote_.get(), cfg_lost_,
+                           [&] { forward(xx, sigma * 1000.f, h, w, 1, out); },
+                           [&] {
+                               swap_context();
+                               try { forward(xx, sigma * 1000.f, h, w, 1, out + N); }
+                               catch (...) { swap_context(); throw; }
+                               swap_context();
+                           },
+                           out)) {
+            return;
+        }
         forward(xx, sigma * 1000.f, h, w, nn, out);
     };
     auto skip = [&](const float* xx, float sigma, const std::vector<int>& layers, float* out) {

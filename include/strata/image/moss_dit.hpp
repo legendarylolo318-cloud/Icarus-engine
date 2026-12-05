@@ -127,6 +127,8 @@ public:
     /// The velocity [n][h w][128] (device FP32) of the latent tokens x [h w][128] (device FP32) at `timestep` (sigma
     /// times 1000, as the reference pipeline gives it), for the contexts 0 .. n - 1 (n 1 or 2).
     void forward(const float* x, float timestep, int64_t h, int64_t w, int n, float* out);
+    void set_cfg_remote(std::shared_ptr<ImageCfgRemote> r) { cfg_remote_ = std::move(r); }
+    void swap_context() { std::swap(ctx_[0], ctx_[1]); }
 
     /// The color and depth control (darask0's MOSS-Image color-depth adapter, its LoRA applied as the request's): the
     /// input projection widened to the noisy latent's, the color map's and the depth map's tokens side by side
@@ -205,6 +207,8 @@ public:
     void drop_loras();
 
 private:
+    std::shared_ptr<ImageCfgRemote> cfg_remote_;
+    bool cfg_lost_ = false;
     void install_prepare();
     using W = DitW;
     using LoraSlot = DitLoraSlot;

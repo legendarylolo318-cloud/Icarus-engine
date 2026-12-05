@@ -976,7 +976,7 @@ if(STRATA_ENABLE_XE)
                            src/image/qi_dit.cpp src/image/dit_file.cpp src/image/dit_product.cpp
                            src/image/dit_loras.cpp src/image/image_lora.cpp
                            src/image/w8_choice.cpp
-                           src/image/qi_vae.cpp src/image/qi_pipeline.cpp
+                           src/image/qi_vae.cpp src/image/qi_pipeline.cpp src/image/pipeline_remote.cpp
                            src/image/img_start.cpp src/image/img_crop.cpp src/image/img_color.cpp
                            src/image/tile_sides.cpp src/image/img_out.cpp
                            src/upscale/upscale.cpp src/upscale/esrgan.cpp src/upscale/seedvr2_dit.cpp
@@ -1963,7 +1963,7 @@ if(STRATA_NATIVE_EXPERTS)
   # Routed experts on another machine over TCP (docs: NETWORK_MOE_RECON.md): the worker, the host's client, and a
   # two-machine bench with synthetic experts.  CPU only: the worker computes with the pool's native path.
   add_library(strata_net_experts STATIC src/core/net_experts.cpp src/core/blob_store.cpp src/core/net_tls.cpp
-                                        src/core/net_frame.cpp src/core/net_listener.cpp)
+                                        src/core/net_frame.cpp src/core/net_link.cpp src/core/net_listener.cpp)
   target_link_libraries(strata_net_experts PUBLIC strata_kernels_cpu strata_platform)
   # the LAN links' array chunks may go zstd-compressed (net_frame.cpp; libzstd, free)
   find_library(STRATA_ZSTD_LIB zstd REQUIRED)
@@ -1984,10 +1984,11 @@ if(STRATA_NATIVE_EXPERTS)
   endif()
   # the image link (include/strata/image/net_image.hpp): its protocol, host-side; the image engine's helper mode
   # (icarus-image --net-image-serve) and, from the image engine's side, its client
-  add_library(strata_net_image STATIC src/image/net_image.cpp)
+  add_library(strata_net_image STATIC src/image/net_image.cpp src/image/net_image_plan.cpp src/image/net_image_host.cpp)
   target_link_libraries(strata_net_image PUBLIC strata_net_experts)
   if(TARGET strata-image)
-    target_sources(strata-image PRIVATE src/image/net_image_serve.cpp src/image/hunyuanimage3_net.cpp)
+    target_sources(strata-image PRIVATE src/image/net_image_serve.cpp src/image/hunyuanimage3_net.cpp
+                                        src/image/net_image_models.cpp)
     target_link_libraries(strata-image PRIVATE strata_net_image)
     target_compile_definitions(strata-image PRIVATE STRATA_NET_IMAGE=1)
   endif()
@@ -2002,6 +2003,32 @@ if(STRATA_NATIVE_EXPERTS)
     set_tests_properties(net_experts_test PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     # the LAN links' frames, arrays (precisions, zstd, chunks), the shard cache's streamed writes, the image link's
     # session and its shards over loopback, plain and TLS: no GPU, no model
+    add_executable(net_frame_test src/core/net_frame_test.cpp)
+    target_link_libraries(net_frame_test PRIVATE strata_net_experts)
+    add_test(NAME net_frame_test COMMAND net_frame_test)
+    add_executable(net_link_test src/core/net_link_test.cpp)
+    target_link_libraries(net_link_test PRIVATE strata_net_experts)
+    add_test(NAME net_link_test COMMAND net_link_test)
+    set_tests_properties(net_link_test PROPERTIES TIMEOUT 60)
+    add_executable(blob_sync_test src/core/blob_sync_test.cpp)
+    target_link_libraries(blob_sync_test PRIVATE strata_net_experts)
+    add_test(NAME blob_sync_test COMMAND blob_sync_test)
+    add_executable(net_image_plan_test src/image/net_image_plan_test.cpp)
+    target_link_libraries(net_image_plan_test PRIVATE strata_net_image)
+    add_test(NAME net_image_plan_test COMMAND net_image_plan_test)
+    if(TARGET strata_image)
+      # the helper going away during a job: guidance's and the VAE's fallbacks (on the GPU), the link's reconnect
+      add_executable(net_image_fallback_test src/image/net_image_fallback_test.cpp)
+      target_link_libraries(net_image_fallback_test PRIVATE strata_net_image strata_image)
+      add_test(NAME net_image_fallback_test COMMAND net_image_fallback_test)
+      set_tests_properties(net_image_fallback_test PROPERTIES TIMEOUT 120)
+      # Qwen-Image's DiT split by blocks against the whole DiT, in one process (XESTRATA_PARITY_QI_DIT: its .gguf;
+      # skipped without one)
+      add_executable(net_image_parity src/image/net_image_parity.cpp)
+      target_link_libraries(net_image_parity PRIVATE strata_image)
+      add_test(NAME net_image_parity COMMAND net_image_parity)
+      set_tests_properties(net_image_parity PROPERTIES SKIP_RETURN_CODE 77 LABELS slow)
+    endif()
     add_executable(net_image_test src/image/net_image_test.cpp)
     target_link_libraries(net_image_test PRIVATE strata_net_image)
     add_test(NAME net_image_test COMMAND net_image_test)
