@@ -27,9 +27,7 @@
 
 namespace strata::image {
 
-#if defined(STRATA_NET_IMAGE)
-class NetImageLink;
-#endif
+class WanRemote;
 
 /// Wan's sigmas for its dpm++ solver (wan/utils/fm_solvers.py's get_sampling_sigmas): `steps` of them from 1 down,
 /// shifted, then the terminal 0.
@@ -71,17 +69,16 @@ public:
     /// The video's frames, RGB8 [frames][height][width][3].
     std::vector<uint8_t> generate(const WanVideoRequest& r, WanVideoTimes* times = nullptr);
 
-#if defined(STRATA_NET_IMAGE)
-    /// Optional image helper link: when connected, plan_image_split decides whether to run locally or split blocks.
-    void set_net(std::shared_ptr<NetImageLink> link) { net_link_ = std::move(link); }
-#endif
+    /// Optional factory that returns a remote tail runner (blocks [split_k, total_blocks)) when the image helper
+    /// should share an expert, or nullptr to run the expert locally.
+    using RemoteFactory = std::function<std::shared_ptr<WanRemote>(
+        const std::string& dit_path, int64_t T, int n_ctx, uint64_t act_vram, int& split_k, int& total_blocks)>;
+    void set_remote_factory(RemoteFactory fn) { remote_factory_ = std::move(fn); }
 
 private:
     std::string high_, low_, text_, vae_;
     void* s_ = nullptr;
-#if defined(STRATA_NET_IMAGE)
-    std::shared_ptr<NetImageLink> net_link_;
-#endif
+    RemoteFactory remote_factory_;
 };
 
 }  // namespace strata::image

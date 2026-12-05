@@ -14,9 +14,6 @@
 #include "strata/image/umt5_encoder.hpp"
 #include "strata/image/wan_dit.hpp"
 #include "strata/image/wan_video_vae.hpp"
-#if defined(STRATA_NET_IMAGE)
-#include "strata/image/net_image_models.hpp"
-#endif
 
 #include <sycl/sycl.hpp>
 
@@ -214,39 +211,26 @@ std::vector<uint8_t> WanVideoPipeline::generate(const WanVideoRequest& r, WanVid
         WanDit dit;
         std::unique_ptr<WanDit> tail_dit;
         std::vector<float> hid_buf, out_buf;
-#if defined(STRATA_NET_IMAGE)
-        std::unique_ptr<WanNetHost> remote;
+        std::shared_ptr<WanRemote> remote;
+        int split_k = 0, total_blocks = 0;
         bool use_remote = false;
-        if (net_link_ && net_link_->connected()) {
+        if (remote_factory_) {
             WanDit dry;
             if (dry.open(path, nullptr, err, true)) {
-                const uint64_t act_est = dry.activation_bytes(T, n, 0) + 2ull * N * 4 * (uint64_t) (n + 1);
-                auto host = std::make_unique<WanNetHost>();
-                std::string rerr;
-                const auto log = [](const std::string& m) {
-                    std::fprintf(stderr, "image engine (Wan): %s\n", m.c_str());
-                };
-                if (host->open(net_link_, path, T, n, act_est, rerr, log) && host->active()) {
-                    remote = std::move(host);
-                    use_remote = true;
-                } else if (!rerr.empty()) {
-                    std::fprintf(stderr, "image engine (Wan): helper unavailable (%s), running locally\n",
-                                 rerr.c_str());
-                }
+                const uint64_t act_est =
+                    dry.activation_bytes(T, n, std::min<int64_t>(n * T, 1024)) + 2ull * N * 4 * (uint64_t) (n + 1);
+                remote = remote_factory_(path, T, n, act_est, split_k, total_blocks);
+                if (remote && split_k > 0 && split_k < total_blocks) use_remote = true;
             }
         }
         if (use_remote) {
-            if (!dit.open_range(path, 0, remote->split(), s_, err)) throw std::runtime_error(err);
+            if (!dit.open_range(path, 0, split_k, s_, err)) throw std::runtime_error(err);
         } else {
             if (!dit.open(path, s_, err)) throw std::runtime_error(err);
         }
-#else
-        if (!dit.open(path, s_, err)) throw std::runtime_error(err);
-#endif
         open_s = since(ta);
         dit.set_context(0, pos.data(), (int64_t) pos.size() / C_text);
         if (guided) dit.set_context(1, neg.data(), (int64_t) neg.size() / C_text);
-#if defined(STRATA_NET_IMAGE)
         if (use_remote) {
             std::string rerr;
             bool ok = remote->set_context(0, pos.data(), (int64_t) pos.size() / C_text, C_text, rerr);
@@ -255,13 +239,12 @@ std::vector<uint8_t> WanVideoPipeline::generate(const WanVideoRequest& r, WanVid
                 std::fprintf(stderr, "image engine (Wan): helper context failed (%s), falling back locally\n",
                              rerr.c_str());
                 use_remote = false;
-                if (!remote->open_fallback(remote->split(), remote->blocks(), s_, tail_dit, err))
+                if (!remote->open_fallback(split_k, total_blocks, s_, tail_dit, err))
                     throw std::runtime_error(err);
                 tail_dit->set_context(0, pos.data(), (int64_t) pos.size() / C_text);
                 if (guided) tail_dit->set_context(1, neg.data(), (int64_t) neg.size() / C_text);
             }
         }
-#endif
         // the MLP in bands until the activations take at most half the room, the blocks in the rest
         uint64_t room = room_now();
         int64_t rows = 0;
@@ -280,7 +263,6 @@ std::vector<uint8_t> WanVideoPipeline::generate(const WanVideoRequest& r, WanVid
         ta = clock_t_::now();
         FlowForward fwd = [&](const float* xx, float sigma, int nn, float* out) {
             const float t_val = sigma * 1000.f;
-#if defined(STRATA_NET_IMAGE)
             if (use_remote || tail_dit) {
                 const int64_t C = dit.hidden();
                 hid_buf.resize((size_t) (nn * T * C));
@@ -292,7 +274,7 @@ std::vector<uint8_t> WanVideoPipeline::generate(const WanVideoRequest& r, WanVid
                         std::fprintf(stderr, "image engine (Wan): helper dropped (%s), finishing locally\n",
                                      rerr.c_str());
                         use_remote = false;
-                        if (!remote->open_fallback(remote->split(), remote->blocks(), s_, tail_dit, err))
+                        if (!remote->open_fallback(split_k, total_blocks, s_, tail_dit, err))
                             throw std::runtime_error(err);
                         tail_dit->set_mlp_rows(rows);
                         tail_dit->set_block_budget(tail_dit->block_min());
@@ -306,7 +288,6 @@ std::vector<uint8_t> WanVideoPipeline::generate(const WanVideoRequest& r, WanVid
                 gpu::copy(out, out_buf.data(), out_buf.size() * sizeof(float));
                 return;
             }
-#endif
             dit.forward(xx, y.get(), t_val, F, h, w, nn, out);
         };
         auto step = [&](int i, int) { return r.step ? r.step(done_before + i, all) : true; };

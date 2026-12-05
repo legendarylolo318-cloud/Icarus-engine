@@ -1936,7 +1936,26 @@ int serve(si::ImagePipeline& p) {
                 control.release();
                 si::WanVideoPipeline wp;
 #if defined(STRATA_NET_IMAGE)
-                if (g_net_link) wp.set_net(g_net_link);
+                if (g_net_link && g_net_link->connected()) {
+                    wp.set_remote_factory([](const std::string& dit_path, int64_t T, int n_ctx, uint64_t act_vram,
+                                             int& split_k, int& total_blocks) -> std::shared_ptr<si::WanRemote> {
+                        auto host = std::make_shared<si::WanNetHost>();
+                        std::string rerr;
+                        const auto log = [](const std::string& m) {
+                            std::fprintf(stderr, "image engine (Wan): %s\n", m.c_str());
+                            std::fflush(stderr);
+                        };
+                        if (host->open(g_net_link, dit_path, T, n_ctx, act_vram, rerr, log) && host->active()) {
+                            split_k = host->split();
+                            total_blocks = host->blocks();
+                            return host;
+                        }
+                        if (!rerr.empty())
+                            std::fprintf(stderr, "image engine (Wan): helper unavailable (%s), running locally\n",
+                                         rerr.c_str());
+                        return nullptr;
+                    });
+                }
 #endif
                 std::string werr;
                 const std::string vae_path = vae_p == "-" ? std::string() : decoded_path(vae_p);
