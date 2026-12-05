@@ -11,7 +11,7 @@ It goes with the text model (setup asks for the image models with the other fami
 Text and images take turns on one GPU and share its VRAM. What happens to the text model while an image is made (it stays, gives up VRAM for the while, or is unloaded and comes back) is chosen by itself from the VRAM the image needs ([Sharing the GPU's memory](#sharing-the-gpus-memory)).
 
 > **Contents:** [Choosing a model](#choosing-a-model) · [Installing](#installing) · [Sizes and memory](#sizes-and-memory) · [Options](#options) ·
-> [The web page and the chat](#the-web-page-and-the-chat) · [API](#api) · [LoRA](#lora-adapters) · [Sharing the GPU's memory](#sharing-the-gpus-memory) · [Speed](#speed) ·
+> [The web page and the chat](#the-web-page-and-the-chat) · [API](#api) · [LoRA](#lora-adapters) · [Sharing the GPU's memory](#sharing-the-gpus-memory) · [A second PC as a helper](#a-second-pc-as-a-helper) · [Speed](#speed) ·
 > [When something goes wrong](#when-something-goes-wrong) · [Licenses](#licenses)
 
 ## Choosing a model
@@ -128,6 +128,9 @@ Setup's options (given to `icarus --setup`):
 | `--image-dit-keep on\|off` | `on` | Keeps Mage-Flow's image model not in use (the generation or the edit one) in RAM in 8 bits. `off` uses about 4.4 GB less RAM and reads it from the file again at each switch |
 | `--image-gpu-policy auto\|keep\|shrink\|unload` | `auto` | What happens to the text model while an image is made ([below](#sharing-the-gpus-memory)); given together with `--images` |
 | `--image-gpu auto\|same\|<PCI>` | `auto` | The GPU that makes the images: `auto` the one with the most VRAM of the GPUs the text model does not take and that are not the processor's own (else, when the text model takes two GPUs, its second, otherwise the text model's GPU), `same` the text model's GPU, a PCI address (as `--check` lists it) that GPU; given together with `--images` |
+| `--image-net-helper HOST[:PORT]\|no` | — | Another PC that runs part of each image ([A second PC as a helper](#a-second-pc-as-a-helper)); its port is 5557 unless given |
+| `--image-net-mode auto\|pipeline\|cfg\|offload\|off` | `auto` | What the helper runs; given with `--image-net-helper` |
+| `--image-net-wire fp16\|bf16\|fp32` | `fp16` | How the numbers sent to the helper are written; given with `--image-net-helper` |
 
 Mage-Flow in 8 bits multiplies both the weights and the activations in int8 where the GPU's math library has int8 products (contrib-llvm on Intel and NVIDIA, and AMD), in the int8_convrot form; on other GPUs it is Q8_0.
 Qwen-Image-2.1's image model too is multiplied in int8 on a GPU with int8 products.
@@ -151,6 +154,8 @@ The config file's (`xestrata-<model>.json`) `"images"` also has entries to set b
 | `image_tools` | every one | The image tools a chat's model may use (`generate_image`, `edit_image`). A tool left out is offered neither to a chat nor by the Images API |
 | `crop_edit` | `true` | An edit with a mask cuts out the part around the paint, draws it enlarged and puts it back (the mask in "Changing an image" below); `false` draws again at the output's size, as before |
 | `lora_dir` | `loras` beside the image model's file | The folder the LoRA files go in (setup writes the data folder's `models/loras`; every model shares one folder, and each one's listing is narrowed to what its DiT takes. [LoRA](#lora-adapters)) |
+| `net_helper`, `net_mode`, `net_wire` | — | The image helper, as setup's `--image-net-*` write them ([A second PC as a helper](#a-second-pc-as-a-helper)) |
+| `net_split` | chosen | With `net_mode` `pipeline`: the first block the helper runs (Qwen-Image-2.1 and HunyuanImage 3.0) |
 
 HunyuanImage 3.0's `"images"` also has `steps` (8), `guidance` (2.5), `resolutions` (the resolution buckets' parameters), `vision` (the shard with SigLIP2) and `ratio_head` (what it chooses its size with; without it `auto` is 1024x1024); its `max_refs` defaults to 3.
 
@@ -648,6 +653,36 @@ Where the images have a GPU of their own and the text model takes another (two G
 - In the Monitor, while an image is made on the text model's GPU, that GPU's tab carries the Image mark and the speed is the seconds a step.
 
 **The image attention** runs on oneDNN on Intel GPUs and on AOTriton on AMD GPUs (both are in the packages and the 7z), on cuDNN on NVIDIA GPUs where it is installed (contrib-llvm; `icarus --setup` says how), and on Icarus's own kernel otherwise.
+
+## A second PC as a helper
+
+A second PC on the same wired network can run part of each image.
+It is the image engine's own helper, `icarus-image --net-image-serve`, beside the text model's ([NET_EXPERTS](NET_EXPERTS.md)).
+`icarus helper` on that PC starts it with the expert helper where the PC has the image engine, on port 5557.
+The two share one pairing: a main PC paired for the experts is paired for the images too.
+On the helper, `icarus-image --net-image-serve --pair` shows a code for a main PC that is not.
+
+On the main PC, `icarus --setup --image-net-helper HELPER_ADDRESS` (the port is 5557 unless given) writes the helper into the config's `"images"`.
+The helper needs no model files: the main PC sends it the part it runs the first time, and the helper keeps it in its cache.
+
+| `--image-net-mode` | What the helper runs | Models |
+| --- | --- | --- |
+| `pipeline` | The DiT's last blocks, every step: the hidden rows cross the network twice a step | Qwen-Image-2.1, HunyuanImage 3.0 |
+| `cfg` | The negative prompt's pass of each guided step, beside the main PC's own pass: only the latent crosses | Mage-Flow, Anima, MOSS-Image (its DiT in one file) |
+| `offload` | The VAE decode at the end | every model but HunyuanImage 3.0 |
+| `auto` (default) | Whichever is faster than the main PC alone, or nothing | |
+| `off` | Nothing: the image engine runs as without a helper | |
+
+- With `auto`, the layer split is used only when the model does not fit the main PC's VRAM and RAM, or when it is estimated at least 10% faster.
+  `cfg` is timed in each guided job: the first two steps run on the main PC alone, the third with the helper, and the helper keeps the rest of the job only when that step was at least 5% faster.
+  A helper found slower is left out of the next 9 jobs, then timed again; the engine's log says each time.
+- The helper's pass runs at the precision the main PC chose for the job (8 or 16 bits), so the images match the main PC's own.
+- **What to expect on 1 GbE.** A model that fits the main PC is made faster there alone: the network is slower than reading the layers the VRAM does not hold from RAM, and an image step works on thousands of rows at once.
+  Qwen-Image-2.1 Turbo at 1024x1024 took 4.0 s an image alone and 9.1 s with half its blocks on an RTX 4060 laptop (4.6 s of it on the network); `cfg` with Mage-Flow 6.1 s against 4.6 s.
+  The helper is for a model the main PC cannot hold, and for a faster link or helper; `auto` leaves it idle otherwise.
+- **When the helper goes away** during a job, the main PC runs the rest of the job itself, and the image is made all the same. It tries the helper again in the background and takes it back between jobs.
+- The link is encrypted as the expert helper's is ([Encryption and pairing](NET_EXPERTS.md#encryption-and-pairing)). `--insecure` on the helper (which then needs `--allow`) and `XESTRATA_NET_INSECURE=1` on the main PC turn it off, on a network that is yours alone.
+- `/v1/status`'s `image_generation` has `net_helper` (`online`, `slow`, `offline`) and `net_helper_address`, and the Monitor lists the helper as "Image helper PC" with its load. Each image's figures say the mode, the bytes sent and the helper's time (`net_mode`, `net_bytes`, `helper_ms`).
 
 ## Speed
 

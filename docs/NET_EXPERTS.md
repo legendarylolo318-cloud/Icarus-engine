@@ -14,6 +14,8 @@ When a model doesn't fit one PC's VRAM and RAM, a second PC on the same wired ne
   and the main PC warns that the link is slow.
 - **The link is encrypted** (TLS 1.3), and each PC only accepts PCs it was paired with. Still, keep port 5555 closed
   where you don't need it.
+- **Images too.** The same helper can run part of each image (port 5557, the same pairing):
+  [IMAGE](IMAGE.md#a-second-pc-as-a-helper).
 
 ## Start
 
