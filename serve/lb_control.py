@@ -96,9 +96,19 @@ def _control_status(cfg: dict, timeout: float = 1.5):
         return None
 
 
+def _engine_slots(svc) -> int | None:
+    """The engine's parallel-slot count.  StrataEngine holds it as .batch (INFO batch_slots / the run config's
+    "parallel") and knows it even while idle; Service itself has no .batch, so both places are checked."""
+    for obj in (svc, getattr(svc, "engine", None)):
+        n = int(getattr(obj, "batch", 0) or 0)
+        if n > 0:
+            return n
+    return None
+
+
 def status(svc=None) -> dict:
     """GET /lb/status - the Monitor's Reverse-proxy card.  `svc` only contributes the engine's parallel-slot
-    count (svc.batch, known while a model is loaded); everything else is this PC's own load balancer."""
+    count (svc.engine.batch, known even while idle); everything else is this PC's own load balancer."""
     cfg = read_config()
     state = service_state()
     ctl = _control_status(cfg) if state == "active" else None
@@ -116,7 +126,7 @@ def status(svc=None) -> dict:
                         for hp, ok in zip(listed, oks)]
         else:
             backends = []
-    slots = int(getattr(svc, "batch", 0) or 0) or None
+    slots = _engine_slots(svc)
     pcs = len(backends) or None
     return {"enabled": state == "active",
             "listen": f"{cfg['listen']['host']}:{cfg['listen']['port']}",

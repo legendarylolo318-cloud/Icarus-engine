@@ -150,6 +150,24 @@ class LbControlTest(unittest.TestCase):
 
         self.assertEqual(lb_control.status(Idle())["slots"], None)
 
+        class Eng:
+            batch = 3
+
+        class SvcLike:                       # the real Service: no .batch of its own, the engine has it
+            engine = Eng()
+
+        st = lb_control.status(SvcLike())
+        self.assertEqual(st["slots"], 3)
+        self.assertEqual(st["pool_ceiling"], 3 * st["pcs"] if st["pcs"] else None)
+
+        class DeadEng:
+            batch = 0
+
+        class SvcDead:
+            engine = DeadEng()
+
+        self.assertEqual(lb_control.status(SvcDead())["slots"], None)
+
     def test_status_prefers_the_control_plane_when_active(self):
         CtlHandler.payload = {"listen": "127.0.0.1:8096", "mode": "least-connections", "uptime_s": 2.0,
                               "backends": [{"host": "127.0.0.1", "port": 1, "connections": 4, "ok": True}]}
