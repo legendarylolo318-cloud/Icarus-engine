@@ -4177,7 +4177,7 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
     if (b.recurrent) {
         float* state = gdn_state_[(size_t) b.gdn];
         float* hist = gdn_conv_[(size_t) b.gdn];
-        const bool paired = !attn_no_q8 && b.qkv.type == b.z.type && q8_in(b.qkv) &&
+        const bool paired = b.qkv.type == b.z.type && q8_in(b.qkv) &&
                             k::native_mmvq_pair(b.qkv.type, b.qkv.data, b.z.data, xq_, qkv_, z_, (int) N, (int) C, T,
                                                 cs, (int) ZV);
         if (!paired) {
