@@ -11,7 +11,7 @@
 // tr, esc, toast, headers, icon, fmt and ctxfmt are the app's own. It renders into #view-models, which the shell
 // provides (with no such container it stays idle). The few styles it needs are injected here, scoped to
 // #view-models, from tokens.css's --st-* custom properties (with fallbacks), so no other file is touched.
-/* global tr, $, esc, toast, headers, icon, fmt, ctxfmt */
+/* global tr, $, esc, toast, headers, icon, fmt, ctxfmt, store */
 "use strict";
 (() => {
   const V = (window.IcarusViews = window.IcarusViews || {});
@@ -23,6 +23,7 @@
     error: "",           // the last fetch error's text ("" = none)
     fails: 0,            // consecutive fetch failures: a flaky poll must not flicker the error card
     active: null,        // the registry's active model id
+    collapsed: loadCollapsed(),   // folder headers the user folded away (kept across reloads)
     models: [],          // the registry's models (objects only)
     query: "",           // the search box, lowercased
     pending: new Set(),  // model ids with a load/unload POST in flight
@@ -126,6 +127,11 @@
 #view-models .mv-btn{height:30px;padding:0 10px;font-size:var(--st-fs-sm);border-radius:var(--st-r-sm);font-weight:600}
 #view-models .mv-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 #view-models .mv-install-btn{height:38px}
+#view-models .mv-dir td{padding:10px 10px 4px;font-size:var(--st-fs-xs);letter-spacing:.03em;color:var(--st-ink-muted);border-top:1px solid var(--st-line-soft);background:var(--st-surface-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#view-models .mv-dir{cursor:pointer;user-select:none}
+#view-models .mv-dir:hover td{color:var(--st-ink-soft)}
+#view-models .mv-dir:focus-visible{outline:2px solid var(--st-focus);outline-offset:-2px}
+#view-models .mv-caret{display:inline-block;width:1.3em;color:var(--st-ink-muted)}
 `;
   function injectCss() {
     if (document.getElementById("models-view-css")) return;
@@ -196,8 +202,17 @@
     $("models-retry").onclick = () => refresh();
     $("models-empty-install").onclick = () => toggleInstall(true);
     $("models-tbody").onclick = (e) => {
+      const hd = e.target.closest("tr.mv-dir");
+      if (hd) { toggleDir(hd.dataset.dir || ""); return; }
       const b = e.target.closest("button[data-act]");
       if (b && !b.disabled) doAction(b.dataset.act, b.dataset.id);
+    };
+    $("models-tbody").onkeydown = (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const hd = e.target.closest("tr.mv-dir");
+      if (!hd) return;
+      e.preventDefault();
+      toggleDir(hd.dataset.dir || "");
     };
     $("models-jobs").onclick = (e) => {
       const b = e.target.closest("button[data-dismiss]");
@@ -316,20 +331,65 @@
     );
   }
 
+  // The folder each model came from: the GGUF's directory (a pack's row groups with its packs folder, so
+  // sibling packs sit together).  Empty when the row has no path (its files moved away).
+  const dirOf = (m) => {
+    const p = String(m.path || "");
+    const i = p.lastIndexOf("/");
+    return i > 0 ? p.slice(0, i) : "";
+  };
+
+  // Folded-away folder headers survive a reload (store prefixes the key with "xestrata."); a corrupt or
+  // missing value simply starts with everything expanded.
+  function loadCollapsed() {
+    const v = store.get("models.collapsedDirs", []);
+    return new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+  }
+  function saveCollapsed() {
+    store.set("models.collapsedDirs", [...state.collapsed].sort());
+  }
+  function toggleDir(d) {
+    if (state.collapsed.has(d)) state.collapsed.delete(d);
+    else state.collapsed.add(d);
+    saveCollapsed();
+    renderTable();
+  }
+  const dirHeader = (d, closed) =>
+    `<tr class="mv-dir${closed ? " mv-dir--closed" : ""}" data-dir="${esc(d)}" role="button" tabindex="0"` +
+    ` aria-expanded="${closed ? "false" : "true"}"` +
+    ` title="${esc(closed ? tr("models.dir.expand", "Show the models of this folder") : tr("models.dir.collapse", "Hide the models of this folder"))}">` +
+    `<td colspan="8"><span class="mv-caret" aria-hidden="true">${closed ? "▸" : "▾"}</span>${esc(d || tr("models.dir.unknown", "Unknown location"))}</td></tr>`;
+
   function renderTable() {
-    const rows = filtered();
+    const rows = filtered().slice().sort((a, b) => {
+      const da = dirOf(a), db = dirOf(b);
+      if (da !== db) return da < db ? -1 : 1;
+      const la = a.status === "loaded" || a.status === "loading" ? 0 : 1;
+      const lb = b.status === "loaded" || b.status === "loading" ? 0 : 1;
+      if (la !== lb) return la - lb;
+      return String(a.title || a.id).localeCompare(String(b.title || b.id));
+    });
     // rebuild only when something a row shows actually changed (the shell refreshes about every second)
     const sig = JSON.stringify([
-      state.active, state.loaded, state.error, state.query,
+      state.active, state.loaded, state.error, state.query, [...state.collapsed].sort(),
       rows.map((m) => [String(m.id), m.status, has(m.fit) ? m.fit.fits : null,
                        m.fit ? m.fit.predicted_tps : null, m.fit ? m.fit.predicted_tps_helper : null,
                        state.pending.has(String(m.id))]),
     ]);
     if (sig === state.sig) return;
     state.sig = sig;
-    $("models-tbody").innerHTML = rows.length
-      ? rows.map(rowHtml).join("")
-      : `<tr><td colspan="8" class="muted">${esc(tr("models.noMatch", "No models match your search"))}</td></tr>`;
+    let html = "", last = null;
+    for (const m of rows) {
+      const d = dirOf(m);
+      const closed = state.collapsed.has(d);
+      if (d !== last) {
+        last = d;
+        html += dirHeader(d, closed);
+      }
+      if (!closed) html += rowHtml(m);   // a folded folder keeps its header and hides its models
+    }
+    $("models-tbody").innerHTML = html ||
+      `<tr><td colspan="8" class="muted">${esc(tr("models.noMatch", "No models match your search"))}</td></tr>`;
   }
 
   // ------------------------------------------------------------------ install jobs

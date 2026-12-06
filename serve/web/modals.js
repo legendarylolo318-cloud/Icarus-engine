@@ -281,7 +281,7 @@ dialog.icm-dialog::backdrop { background: color-mix(in srgb, var(--st-bg) 62%, t
     if (k.kind === "number") return Number(s);
     return s;
   }
-  const flagNorm = (x) => (x == null ? null : Array.isArray(x) ? x.join(", ") : x);
+  const flagNorm = (x) => (x == null || x === "" ? null : Array.isArray(x) ? x.join(", ") : x);
   const flagSame = (a, b) => {
     const x = flagNorm(a), y = flagNorm(b);
     return x == null && y == null ? true : String(x) === String(y);

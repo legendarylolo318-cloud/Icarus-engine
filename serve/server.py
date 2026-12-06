@@ -77,6 +77,7 @@ from serve.frontend import (CALL_START, THINK_END, ChatTemplate, Event, GlmOutpu
                             openai_to_messages, require_messages, tool_choice_of, unmark_think_literals)
 from serve.mcp import McpCancelled, McpHub, hub_from_config  # noqa: E402
 from serve import hardware, runconfig, sampling  # noqa: E402
+from serve import net_pool  # noqa: E402
 from serve import places  # noqa: E402
 from serve import downgrades  # noqa: E402
 from serve import model_terms  # noqa: E402
@@ -9043,6 +9044,13 @@ def make_handler(svc: Service):
                 self._json(200, s)
             elif path in self.TRANSLATE_GET:
                 self._translate_get(path, parse_qs(urlsplit(self.path).query))
+            elif path == "/models/registry":               # the Models view's registry (serve/net_pool.py)
+                self._json(200, net_pool.registry(svc, net_pool.run_config(svc),
+                                                  "rescan" in parse_qs(urlsplit(self.path).query)))
+            elif path.startswith("/models/install/"):      # an install job's progress
+                j = net_pool.job_view(path[len("/models/install/"):])
+                self._json(200 if j is not None else 404,
+                           j if j is not None else {"error": {"message": "no such install job"}})
             elif path in ("/v1/models", "/models"):
                 if self._authorized():
                     self._json(200, {"object": "list", "data": self._models()})
@@ -9470,6 +9478,25 @@ def make_handler(svc: Service):
                 except (EngineStarting, EngineDied, EngineStuck) as e:
                     # 台帳 0793（upstream 085860e4f4）: 起動できない engine の /load も理由付きの 503
                     self._json(503, {"error": {"type": "server_error", "message": str(e)}})
+                return
+            if path in ("/models/install", "/models/load", "/models/unload"):  # the Models view (serve/net_pool.py)
+                if not self._own_page("a model can be installed, loaded or unloaded"):
+                    return
+                body = self._body()
+                try:
+                    req = json.loads(body or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "send a JSON object"}})
+                    return
+                if path == "/models/unload":
+                    code, obj = net_pool.model_unload(svc)
+                elif path == "/models/load":
+                    code, obj = net_pool.model_load(svc, net_pool.run_config(svc), req)
+                else:
+                    code, obj = net_pool.install(svc, net_pool.run_config(svc), req)
+                self._json(code, obj)
                 return
             try:
                 if path == "/v1/images/edits":                # a form (OpenAI's multipart) or JSON: read there
