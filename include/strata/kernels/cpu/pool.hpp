@@ -188,6 +188,8 @@ public:
     };
     /// The workers that drain now (the rest wait on `idle_cv_`); `workers()` is how many there are.
     int active() const { return active_.load(std::memory_order_relaxed); }
+    /// Mark the current decode layer call as polluted by cold file-tier I/O so the worker-count tuner drops its sample.
+    void decode_tune_skip_sample();
     /// The start-up line about where the workers and the host run ("CPU workers on logical processors 2,4,...,30 (15
     /// workers, one per physical core; host on 0)"); "" without workers.
     std::string placement_line() const;
@@ -251,11 +253,11 @@ private:
     struct DecodeTune {
         bool on = false, done = false;
         std::vector<int> cands;                  // the counts tried, in turns
-        std::vector<std::vector<double>> block;  // each count's blocks: mean us between layer calls
-        int ci = 0, step = 0, calls = 0, round = 0, n = 0, warm = 0;
-        double sum_us = 0;
+        std::vector<std::vector<double>> block;  // each count's blocks: p25 us between pure-RAM layer calls
+        std::vector<double> samples;             // current block's clean inter-call times (us)
+        int ci = 0, step = 0, calls = 0, round = 0, skips = 0, warm = 0;
         std::chrono::steady_clock::time_point last{};
-        bool have_last = false;
+        bool have_last = false, skip_next = false;
     } tune_;
     int decode_active_ = 0;   // the decode's count: all until decode_tune_tick settles it
     bool prefill_ = false;

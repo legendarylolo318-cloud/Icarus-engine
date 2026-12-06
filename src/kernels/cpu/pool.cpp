@@ -918,27 +918,46 @@ void ExpertPool::set_prefill(bool on) {
     set_active(on ? n_ : decode_active_);
 }
 
-// The decode's count: the mean time from one decode layer call to the next (all of the layer: the pool's barrier with
-// the stalls of a worker the file tier's or the network's threads pushed off its core, and the GPU's share), each
-// candidate in blocks of kBlock calls, the candidates in turns kRounds times, each round starting one candidate later
+void ExpertPool::decode_tune_skip_sample() {
+    if (!tune_.on || prefill_) return;
+    tune_.have_last = false;
+    tune_.skip_next = true;
+}
+
+// The decode's count: the lower-quartile (p25) time from one pure-RAM decode layer call to the next (all of the layer:
+// the pool's barrier with the stalls of a worker the file tier's or the network's threads pushed off its core, and the
+// GPU's share), ignoring layers with cold file-tier SSD reads so random disk misses do not skew the pick.  Each
+// candidate runs in blocks of kBlock clean calls, in turns kRounds times, each round starting one candidate later
 // (no count always last in a round), after kWarm calls of warm-up (the first tokens' page cache and clocks); the
-// fastest count's median block.  Gaps of 20 ms or more (between requests) are not a layer's.
+// fastest count's median block is kept.  Gaps of 20 ms or more (between requests) are not a layer's.
 void ExpertPool::decode_tune_tick() {
-    constexpr int kBlock = 48, kRounds = 6, kWarm = 480;
+    constexpr int kBlock = 48, kRounds = 6, kWarm = 480, kMaxSkips = kBlock * 4;
     if (tune_.warm < kWarm) {
         ++tune_.warm;
+        tune_.skip_next = false;
         return;
     }
-    const auto now = std::chrono::steady_clock::now();
-    if (tune_.have_last) {
-        const double us = std::chrono::duration<double, std::micro>(now - tune_.last).count();
-        if (us < 20000.0) { tune_.sum_us += us; ++tune_.n; }
+    if (tune_.skip_next) {
+        tune_.skip_next = false;
+        tune_.have_last = false;
+        if (++tune_.skips < kMaxSkips) return;
+        // Safety cap when nearly every layer hits disk: advance the block with whatever clean samples were collected.
+        tune_.calls = kBlock - 1;
+    } else {
+        const auto now = std::chrono::steady_clock::now();
+        if (tune_.have_last) {
+            const double us = std::chrono::duration<double, std::micro>(now - tune_.last).count();
+            if (us < 20000.0) tune_.samples.push_back(us);
+        }
+        tune_.last = now;
+        tune_.have_last = true;
     }
-    tune_.last = now;
-    tune_.have_last = true;
     if (++tune_.calls < kBlock) return;
-    if (tune_.n > 0) tune_.block[(size_t) tune_.ci].push_back(tune_.sum_us / tune_.n);
-    tune_.calls = 0; tune_.n = 0; tune_.sum_us = 0;
+    if (!tune_.samples.empty()) {
+        std::sort(tune_.samples.begin(), tune_.samples.end());
+        tune_.block[(size_t) tune_.ci].push_back(tune_.samples[tune_.samples.size() / 4]);
+    }
+    tune_.calls = 0; tune_.skips = 0; tune_.samples.clear();
     const int nc = (int) tune_.cands.size();
     if (++tune_.step == nc) { tune_.step = 0; ++tune_.round; }
     tune_.ci = (tune_.round + tune_.step) % nc;

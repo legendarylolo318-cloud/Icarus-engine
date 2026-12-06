@@ -253,6 +253,8 @@ public:
     }
     /// Wait for any background reads started by `prefetch_begin` to finish.
     virtual void prefetch_wait() {}
+    /// Cumulative cold file-tier reads (SSD misses) seen by this source; 0 for in-memory sources.
+    virtual int64_t file_reads() const { return 0; }
     /// After `prefetch_begin`: the expert's gate, up and down rows in place (`p[3]`), when it was left there.  False:
     /// ask `blob`.
     virtual bool zc_roles(int64_t layer, int64_t expert, const uint8_t** p) { (void) layer; (void) expert; (void) p; return false; }
@@ -800,7 +802,7 @@ public:
     uint64_t avoided_exchange_copy_bytes() const { return exchange_storage_.avoided_bytes(); }
     /// With the compact copy ready: blobs read from the mapped file since (what the plain mmap mode may read from
     /// the SSD).  0 in a steady resident mode; lend-region experts that did not fit the RAM count here.
-    int64_t file_reads() const { return file_reads_.load(std::memory_order_relaxed); }
+    int64_t file_reads() const override { return file_reads_.load(std::memory_order_relaxed); }
     /// CS-T per-tier counters: blobs served from the RAM copy, and the bytes read from the mapped files (the blobs
     /// `file_reads` counts, plus the prompt path's copies of them).
     int64_t ram_reads() const { return ram_reads_.load(std::memory_order_relaxed); }

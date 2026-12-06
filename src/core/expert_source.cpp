@@ -3714,6 +3714,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         for (int64_t t = 0; t < n_tok; ++t) act_quant_q8_1(x_f + (size_t) t * W, (int) W, d.act_multi[(size_t) t]);
     }
     const auto c2 = std::chrono::steady_clock::now();
+    const int64_t freads0 = d.src->file_reads();
     int64_t n_pending = 0;
     if (any_cpu) {   // the experts the CPU computes, fetched together (the GGUF in place reads them on several threads)
         static thread_local std::vector<int64_t> miss;
@@ -3810,12 +3811,15 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         }
     const auto c3 = std::chrono::steady_clock::now();
     pt("run", njobs);
+    const bool cold_io = n_pending > 0 || d.src->file_reads() != freads0;
     if (njobs > 0) {
+        if (cold_io) d.pool->decode_tune_skip_sample();
         if (native) d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data(), njobs);
         else d.pool->run_split_multi(d.jobs_multi.data(), njobs);
     }
     if (n_pending > 0) {
         d.src->prefetch_wait();
+        d.pool->decode_tune_skip_sample();   // cold SSD wait: drop the deferred batch and the next layer's interval
         if (!deferred.empty()) {
             int njobs2 = 0;
             for (const auto& de : deferred) {
@@ -3846,7 +3850,10 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             }
             if (njobs2 > 0)
                 d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data(), njobs2);
+            d.pool->decode_tune_skip_sample();   // next layer's entry interval includes this cold deferred compute
         }
+    } else if (cold_io) {
+        d.pool->decode_tune_skip_sample();
     }
     if (d.remote_count > 0 || d.net != nullptr) {
         static thread_local std::string remote_error;
