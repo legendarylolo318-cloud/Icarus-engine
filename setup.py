@@ -9,8 +9,11 @@
 The first time it asks four questions - which model (the original Qwen3.8-Flash-Next or the Swift 1.5 fine-tune),
 which size, how much context, and whether the model should also read images - then installs everything and starts
 the model on http://127.0.0.1:8095 (OpenAI- and Anthropic-compatible API; a small page there shows that it runs).
-Every later start skips straight to running the model: nothing that is already downloaded, installed or prepared is
-done again.
+Every later start skips straight to running: nothing that is already downloaded, installed or prepared is done
+again.  A start without flags comes up as a router shell - no model is loaded, the web UI loads one (its Models
+tab, or POST /models/load) and the server swaps itself into the model's own config; inference answers 503
+model_not_loaded until then.  --setup (or --model/--family) installs another model or changes settings and starts
+it directly.
 
 What the first run does (each step is skipped when it is already done):
 
@@ -9177,6 +9180,66 @@ def start(cfg_path: Path, port: int | None, gpu: int | list | None = None, open_
     return subprocess.call(cmd, env=env)
 
 
+def router_config(have: list, port: int | None, host: str | None, api_key: str | None,
+                  browser: bool | None) -> tuple[Path, dict]:
+    """The config for a router-mode start (ROUTER-MODE-plan step 3): {"router": true} plus what the shell still
+    needs - where it listens (host, port) and its key.  They come from this start's flags, else from the most
+    recently used model's config, else the defaults; the saved model itself is deliberately NOT carried over -
+    the shell loads nothing and the UI (or POST /models/load) loads models.  Written 0600 like every config
+    (#33: it can hold the api_key), and it is deliberately not named xestrata-*: model_config_files() globs
+    that prefix, and a router config is not a model."""
+    old = saved_config(have[0]) if have else {}
+    cfg: dict = {"router": True,
+                 "host": host or old.get("host") or "127.0.0.1",
+                 "port": int(port or old.get("port") or 8095)}
+    key = api_key or old.get("api_key")
+    if key:
+        cfg["api_key"] = key
+    if browser is not None:
+        cfg["open_browser"] = browser
+    elif old.get("open_browser") is not None:
+        cfg["open_browser"] = old["open_browser"]
+    path = CONF / "router.json"
+    write_config(path, cfg)
+    return path, cfg
+
+
+def start_router(have: list, port: int | None = None, host: str | None = None,
+                 api_key: str | None = None, browser: bool | None = None) -> int:
+    """The no-flag start: the server comes up as a router shell - no model is loaded, inference answers 503
+    model_not_loaded, and the UI (or POST /models/load) loads one, which swaps this process into the model's own
+    config (serve/router_swap.py).  Nothing model-specific happens here: no GPU pick, no engine update, no
+    warm-up - the shell never starts the engine, so there is nothing to warm."""
+    cfg_path, cfg = router_config(have, port, host, api_key, browser)
+    p = int(cfg["port"])
+    got = server_on_port(p, cfg.get("api_key"))
+    if got is not None and got[0] == "xestrata":
+        # An Icarus server already owns the port - a shell, or a model the UI loaded.  Either way, not started twice.
+        ok(f"an Icarus server is already running on port {p}; not started again" +
+           (" (the systemd service: systemctl --user stop icarus)" if systemd_service_active() else
+            " (stop it there, or start on another port with --port)"))
+        if cfg.get("open_browser") is not False and not JSON_OUT:
+            import webbrowser
+            webbrowser.open(f"http://127.0.0.1:{p}/")
+        if JSON_OUT:
+            emit({"type": "attached", "url": f"http://127.0.0.1:{p}"})
+        return 0
+    cmd = [sys.executable, str(ROOT / "serve" / "server.py"), "--engine", "xestrata", "--config", str(cfg_path),
+           "--port", str(p)]
+    if cfg.get("open_browser") is not False:
+        cmd.append("--open")
+    say()
+    say("  " + "-" * 100)
+    say(f"  Starting router mode ({cfg_path.name}): no model is loaded yet.")
+    say(f"  The server is up in seconds.  The UI at http://127.0.0.1:{p}/ - load a model from the Models tab")
+    say("  (or POST /models/load); inference answers 503 model_not_loaded until then.")
+    say(f"  To install another model or change settings: {SETUP_CMD} --setup.")
+    say("  Closing this window stops the server.")
+    say("  " + "-" * 100)
+    if JSON_OUT:
+        emit({"type": "router", "url": f"http://127.0.0.1:{p}", "config": str(cfg_path)})
+    return subprocess.call(cmd)
+
 def tiny_png(w=64, h=48) -> bytes:
     """A small two-colour PNG, for the warm-up's image request."""
     import zlib
@@ -11631,24 +11694,12 @@ def main() -> int:
                                                 "ple_io": a.ple_io, "route_tail_skip": a.route_tail_skip, "net_helper": a.net_helper,
                                "net_helper_insecure": a.net_helper_insecure})
     if have and not (a.setup or a.model or a.family or a.check or a.no_start):
-        update_installed_engine()
-        if len(have) == 1:
-            return start(have[0], a.port, run_gpu, yes=a.yes, layer_split=a.layer_split,
-                         keep={"host": a.host, "api_key": a.api_key, "draft_vocab": a.draft_vocab,
-                               "vram_reserve_mib": a.vram_reserve_mib, "open_browser": a.browser, "ple_io": a.ple_io,
-                               "route_tail_skip": a.route_tail_skip, "net_helper": a.net_helper,
-                               "net_helper_insecure": a.net_helper_insecure})
-        say()
-        for i, c in enumerate(have, 1):
-            say(f"  {i}) {json.loads(c.read_text(encoding='utf-8-sig')).get('model_name', c.stem)}")
-        say(f"  {len(have) + 1}) install another model / change settings")
-        pick = int(ask("Which one?", [str(i) for i in range(1, len(have) + 2)], "1", a.yes))
-        if pick <= len(have):
-            return start(have[pick - 1], a.port, run_gpu, yes=a.yes, layer_split=a.layer_split,
-                         keep={"host": a.host, "api_key": a.api_key, "draft_vocab": a.draft_vocab,
-                               "vram_reserve_mib": a.vram_reserve_mib, "open_browser": a.browser, "ple_io": a.ple_io,
-                               "route_tail_skip": a.route_tail_skip, "net_helper": a.net_helper,
-                               "net_helper_insecure": a.net_helper_insecure})
+        # ROUTER-MODE-plan step 3, and the user's pick: "always pure router mode" - a no-flag start comes up as
+        # a router shell, the saved model is NOT preloaded, and the UI (or POST /models/load) loads one, which
+        # swaps the server into the model's own config.  --setup (or --model/--family) still sets a model up and
+        # starts it directly.  The engine is not recompiled here: the shell never starts the engine, and a stale
+        # engine is the wizard's business (--setup updates it before a model starts).
+        return start_router(have, a.port, host=a.host, api_key=a.api_key, browser=a.browser)
 
     # ---- 1. the PC
     step(1, "checking your PC")
