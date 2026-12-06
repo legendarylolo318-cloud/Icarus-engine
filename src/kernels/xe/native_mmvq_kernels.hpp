@@ -577,10 +577,11 @@ sycl::event launch_kernel(sycl::queue& q, const void* weights, const void* x_q8_
 // are its rows, written to y2: two products of the same activations in one launch, each row's arithmetic unchanged.
 template<typename F, int NCOLS, int RPG>
 sycl::event launch_row(sycl::queue& q, const void* weights, const void* x_q8_1, float* y, int n_in, int n_out,
-                       const void* weights2 = nullptr, float* y2 = nullptr) {
+                       const void* weights2 = nullptr, float* y2 = nullptr, int n_out2 = 0) {
     static_assert(WARP % F::T == 0, "a block's lanes must divide the sub-group");
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
-    const int rows_all = weights2 ? 2 * n_out : n_out;
+    const int m2 = weights2 ? (n_out2 > 0 ? n_out2 : n_out) : 0;
+    const int rows_all = n_out + m2;
     const std::size_t groups = (std::size_t(rows_all) + RPG - 1) / RPG;
     return q.parallel_for(sycl::nd_range<1>(groups * RPG * WARP, std::size_t(RPG) * WARP),
                           [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(WARP)]] {
@@ -590,10 +591,12 @@ sycl::event launch_row(sycl::queue& q, const void* weights, const void* x_q8_1, 
         if (row >= rows_all) return;                        // whole sub-groups only, and no barrier follows
         const void* wsrc = weights;
         float* ydst = y;
+        int y_stride = n_out;
         if (row >= n_out) {   // the second matrix
             row -= n_out;
             wsrc = weights2;
             ydst = y2;
+            y_stride = m2;
         }
         const auto* w = static_cast<const typename F::Block*>(wsrc);
         const int blocks_per_row = n_in / F::DIV;
@@ -611,7 +614,7 @@ sycl::event launch_row(sycl::queue& q, const void* weights, const void* x_q8_1, 
         }
         for (int j = 0; j < NCOLS; ++j) {
             const float s = warp_sum(sg, tmp[j]);
-            if (lane == 0) ydst[std::size_t(j) * n_out + row] = s;
+            if (lane == 0) ydst[std::size_t(j) * y_stride + row] = s;
         }
     });
 }
