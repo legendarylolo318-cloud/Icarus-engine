@@ -52,11 +52,12 @@ inline float combine(Part part, const float* w, int k, const float* shared, cons
 // expert order), else token tk's k rows in turn
 sycl::event launch(sycl::queue& queue, const float* parts, const float* weights, const float* shared, float* output,
                    int64_t n_embd, int k, int n_tok, const float* shared_gate = nullptr,
-                   const int32_t* slot = nullptr) {
+                   const int32_t* slot = nullptr, bool add_to_output = false) {
     return for_rows_cols(queue, n_tok, n_embd, [=](int64_t tk, int64_t col) {
-        output[tk * n_embd + col] = combine([&](int e) {
+        const float v = combine([&](int e) {
             return parts[(slot ? int64_t(slot[tk * k + e]) : tk * k + e) * n_embd + col];
         }, weights + tk * k, k, shared ? shared + tk * n_embd + col : nullptr, shared_gate ? shared_gate + tk : nullptr);
+        output[tk * n_embd + col] = add_to_output ? output[tk * n_embd + col] + v : v;
     });
 }
 sycl::queue& explicit_stream(void* stream) {
@@ -76,7 +77,7 @@ bool native_moe_fuse_hits() {
 
 void native_moe_combine_multi_hits(const float* parts, const float* hits, const int32_t* dst, const int32_t* count,
                                    const float* weights, const float* shared, float* output, int64_t n_embd, int64_t k,
-                                   int n_tok, void* stream, const float* shared_gate) {
+                                   int n_tok, void* stream, const float* shared_gate, bool add_to_output) {
     if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1 || (shared_gate && !shared) || !hits || !dst || !count)
         throw std::invalid_argument("native MoE combine (hits) requires a stream, width, 1..15 experts, tokens, hits");
     constexpr int WG = 256;
@@ -97,11 +98,12 @@ void native_moe_combine_multi_hits(const float* parts, const float* hits, const 
             const float* p = parts + tk * k * n_embd;
             const float* hp = hits + tk * k * n_embd;
             const uint8_t* ht = &hit[(size_t) (tk * k)];
-            output[tk * n_embd + col] = combine([&](int e) {
+            const float v = combine([&](int e) {
                 const int64_t o = int64_t(e) * n_embd + col;
                 return ht[e] ? p[o] + hp[o] : p[o];   // moe_hit_add's sum, then its product
             }, weights + tk * k, int(k), shared ? shared + tk * n_embd + col : nullptr,
                shared_gate ? shared_gate + tk : nullptr);
+            output[tk * n_embd + col] = add_to_output ? output[tk * n_embd + col] + v : v;
         });
     });
 }
@@ -109,7 +111,7 @@ void native_moe_combine_multi_hits(const float* parts, const float* hits, const 
 void native_moe_combine_multi_hits_mapped(const float* ymiss, const float* hits, const int32_t* dst,
                                           const int32_t* count, const float* weights, const float* shared,
                                           float* output, int64_t n_embd, int64_t k, int n_tok, void* stream,
-                                          const float* shared_gate) {
+                                          const float* shared_gate, bool add_to_output) {
     if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1 || (shared_gate && !shared) || !ymiss || !hits || !dst
             || !count)
         throw std::invalid_argument("native MoE combine (mapped hits) requires a stream, width, 1..15 experts, tokens, hits");
@@ -152,7 +154,8 @@ void native_moe_combine_multi_hits_mapped(const float* ymiss, const float* hits,
                     }
                     sum += sv;
                 }
-                reinterpret_cast<f32x4*>(output + tk * n_embd)[col4] = sum;
+                f32x4* out4 = reinterpret_cast<f32x4*>(output + tk * n_embd);
+                out4[col4] = add_to_output ? out4[col4] + sum : sum;
             });
         });
         return;
@@ -174,11 +177,12 @@ void native_moe_combine_multi_hits_mapped(const float* ymiss, const float* hits,
             const volatile float* ym = ymiss + tk * k * n_embd;
             const float* hp = hits + tk * k * n_embd;
             const uint8_t* ht = &hit[(size_t) (tk * k)];
-            output[tk * n_embd + col] = combine([&](int e) {
+            const float v = combine([&](int e) {
                 const int64_t o = int64_t(e) * n_embd + col;
                 return ht[e] ? (0.0f + hp[o]) : ym[o];
             }, weights + tk * k, int(k), shared ? shared + tk * n_embd + col : nullptr,
                shared_gate ? shared_gate + tk : nullptr);
+            output[tk * n_embd + col] = add_to_output ? output[tk * n_embd + col] + v : v;
         });
     });
 }
@@ -200,10 +204,11 @@ void native_moe_combine(const float* parts, const float* weights, const float* s
 
 void native_moe_combine_multi(const float* parts, const float* weights, const float* shared, float* output,
                               int64_t n_embd, int64_t k, int n_tok, void* stream, const float* shared_gate,
-                              const int32_t* slot) {
+                              const int32_t* slot, bool add_to_output) {
     if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1 || (shared_gate && !shared))
         throw std::invalid_argument("native MoE combine (multi) requires a stream, width, 1..15 experts, tokens");
-    launch(explicit_stream(stream), parts, weights, shared, output, n_embd, int(k), n_tok, shared_gate, slot);
+    launch(explicit_stream(stream), parts, weights, shared, output, n_embd, int(k), n_tok, shared_gate, slot,
+           add_to_output);
 }
 
 

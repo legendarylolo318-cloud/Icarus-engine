@@ -149,7 +149,7 @@ public:
     /// out = the weighted sum of the n rows' experts (the VRAM hits added in the same launch where
     /// native_moe_fuse_hits), plus `shared` (scaled by the sigmoid of `shared_gate` where given), one launch.
     void combine(int grp, int tb, int n, const float* w, const float* shared, float* out, const float* shared_gate,
-                 strata::gpu::Stream cs);
+                 strata::gpu::Stream cs, bool add_to_output = false);
 
     /// Device (max_t * k, n_embd): the experts' outputs, row t * k + j for token t's j-th routed expert.
     float* parts(int tb = 0) const { return parts_ + (size_t) tb * (size_t) (sh_.k * sh_.n_embd); }
