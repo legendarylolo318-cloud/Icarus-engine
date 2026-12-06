@@ -79,6 +79,8 @@ from serve.mcp import McpCancelled, McpHub, hub_from_config  # noqa: E402
 from serve import hardware, runconfig, sampling  # noqa: E402
 from serve import net_pool  # noqa: E402
 from serve import net_pairs  # noqa: E402  (the Helper PC column's pairing routes; see serve/net_pairs.py)
+from serve import net_discover  # noqa: E402  (the LAN hello behind /helpers/discover; see serve/net_discover.py)
+from serve import lb_control  # noqa: E402  (the Monitor's Reverse-proxy card; see serve/lb_control.py)
 from serve import places  # noqa: E402
 from serve import downgrades  # noqa: E402
 from serve import model_terms  # noqa: E402
@@ -9060,6 +9062,8 @@ def make_handler(svc: Service):
             elif path == "/helpers/discover":              # helper PCs on this LAN whose worker port answers
                 code, obj = net_pairs.discover("force" in parse_qs(urlsplit(self.path).query))
                 self._json(code, obj)
+            elif path == "/lb/status":                       # the Monitor's Reverse-proxy card (serve/lb_control.py)
+                self._json(200, lb_control.status(svc))
             elif path in ("/v1/models", "/models"):
                 if self._authorized():
                     self._json(200, {"object": "list", "data": self._models()})
@@ -9531,6 +9535,25 @@ def make_handler(svc: Service):
                     else:
                         code, obj = net_pairs.local_role(req)
                 except Exception as e:                     # a pairing route must never take the server down
+                    code, obj = 500, {"error": {"type": "server_error", "message": f"that did not work: {e}"}}
+                self._json(code, obj)
+                return
+            if path == "/lb/enable":
+                # the Monitor's Reverse-proxy card: start/stop icarus-lb.service (serve/lb_control.py).  It
+                # changes this PC's services, so like the helpers it only answers this page.
+                if not self._own_page("the reverse proxy can be changed from this page"):
+                    return
+                body = self._body()
+                try:
+                    req = json.loads(body or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "send a JSON object"}})
+                    return
+                try:
+                    code, obj = lb_control.enable(req)
+                except Exception as e:                     # a proxy switch must never take the server down
                     code, obj = 500, {"error": {"type": "server_error", "message": f"that did not work: {e}"}}
                 self._json(code, obj)
                 return
@@ -12056,6 +12079,10 @@ def origin_allowed(origin: str, host, names, origins=()) -> bool:
 def serve(svc: Service, host="127.0.0.1", port=8095) -> ThreadingHTTPServer:
     svc.host_names = host_names_for(host, svc.allowed_hosts, svc.trusted_origins)
     svc.start_telemetry()
+    try:                                             # the LAN hello: answers Scan LAN's broadcast (never fatal)
+        net_discover.start()
+    except Exception as e:
+        print(f"[icarus] the discovery responder did not start: {e}")
     httpd = Server((host, port), make_handler(svc))
     httpd.svc = svc
     threading.Thread(target=httpd.serve_forever, daemon=True).start()

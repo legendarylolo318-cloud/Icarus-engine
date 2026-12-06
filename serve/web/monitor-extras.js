@@ -170,7 +170,8 @@
           + `<span style="display:inline-flex;align-items:center;gap:var(--st-s-2)">${esc(tr("mon.lb.conns", "{n} live connections", { n: conns == null ? "–" : conns }))} ${state}</span></div>`);
       }
     }
-    return head2 + rows.join("");
+    return head2 + rows.join("")
+      + `<div class="muted small">${esc(tr("mon.lb.hint", "Use when several PCs share one pool: clients connect here and each backend contributes its own parallel capacity, e.g. Hermes delegating sub-agents to every server started with --parallel 3."))}</div>`;
   }
 
   function slotsHtml() {
@@ -189,16 +190,19 @@
     const el = $("mon-role"); if (!el) return;
     const html = roleHtml();
     if (rendered.role !== html) { rendered.role = html; el.innerHTML = html; }
+    if (role) el.hidden = false;            // the container ships hidden: show it once a real role is known
   }
   function renderLb() {
     const el = $("mon-lb"); if (!el) return;
     const html = lbHtml();
     if (rendered.lb !== html) { rendered.lb = html; el.innerHTML = html; }
+    if (lb) el.hidden = false;              // a status object means there is something to show
   }
   function renderSlots() {
     const el = $("mon-slots"); if (!el) return;
     const html = slotsHtml();
     if (rendered.slots !== html) { rendered.slots = html; el.innerHTML = html; }
+    if (lb) el.hidden = false;              // same source as the LB card: shown together or not at all
   }
 
   // ------------------------------------------------------------------ lifecycle

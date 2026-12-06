@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from serve import net_helper, net_pool, places
+from serve import net_discover, net_helper, net_pool, places
 from serve import settings as settings_mod
 
 _ROOT = Path(__file__).resolve().parents[1]   # the repo root: serve/'s parent, engine/ beside it
@@ -313,15 +313,29 @@ def local_role(req):
 
 
 def discover(force=False):
-    """GET /helpers/discover - the helper PCs on this LAN whose worker port answers (net_helper.look_for_helpers:
-    a TCP connect scan of this PC's /24, 60 s cached, ~1 s the first time).  Candidates come back as HOST:PORT,
-    which the Pair form takes as-is."""
+    """GET /helpers/discover - the helper PCs on this LAN.  First a UDP hello to port 41795 (net_discover:
+    every current Icarus answers with its address and, when its helper service runs, the worker port to pair
+    with), then net_helper.look_for_helpers' TCP connect scan underneath for servers too old to answer.  60 s
+    cached, a few seconds the first time.  Candidates come back as HOST:PORT, which the Pair form takes as-is."""
     global _scan_cache
     if not force and time.time() - _scan_cache[0] < _SCAN_TTL:
         return 200, {"candidates": _scan_cache[1], "cached": True}
+    found = []
+    try:
+        for a in net_discover.broadcast(timeout=3.0):
+            hp, addr = a.get("helper_port"), str(a.get("address") or "")
+            if addr and isinstance(hp, int) and hp > 0:
+                found.append(f"{addr}:{hp}")
+    except Exception:
+        pass                             # no announcers answered: the scan below still covers the LAN
     try:
         hosts = net_helper.look_for_helpers(wait=0.5)
     except Exception:
         hosts = []
-    _scan_cache = (time.time(), [f"{h}:{net_helper.PORT}" for h in hosts])
+    found += [f"{h}:{net_helper.PORT}" for h in hosts]
+    cands = []
+    for c in found:
+        if c not in cands:
+            cands.append(c)
+    _scan_cache = (time.time(), cands)
     return 200, {"candidates": _scan_cache[1], "cached": False}

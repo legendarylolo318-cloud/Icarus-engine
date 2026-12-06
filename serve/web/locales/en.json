@@ -800,6 +800,7 @@
   "mon.lb.enabled": "Reverse proxy enabled",
   "mon.lb.failed": "Could not change the reverse proxy",
   "mon.lb.failover": "Failover",
+  "mon.lb.hint": "Use when several PCs share one pool: clients connect here and each backend contributes its own parallel capacity, e.g. Hermes delegating sub-agents to every server started with --parallel 3.",
   "mon.lb.inactive": "Inactive",
   "mon.lb.listen": "Listen",
   "mon.lb.ok": "OK",
