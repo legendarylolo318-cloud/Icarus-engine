@@ -4457,8 +4457,7 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
         k::native_mmvq(b.sh_down.type, b.sh_down.data, xq_, shared_, (int) FS, (int) N, T, cs);
     }
     if (!moe_experts(ml, T, ring, segs, cs, err)) return false;
-    win_.combine(0, 0, T, w_, has_shared_ ? shared_ : nullptr, moe_out_, has_shared_ ? sh_g_ : nullptr, cs);
-    k::add_inplace(x_, moe_out_, (int64_t) T * N, cs);
+    win_.combine(0, 0, T, w_, has_shared_ ? shared_ : nullptr, x_, has_shared_ ? sh_g_ : nullptr, cs, true);
     steer(b, T, x_, cs);
     tap_block(b, T, cs);
     return true;

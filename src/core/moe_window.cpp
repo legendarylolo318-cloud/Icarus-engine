@@ -901,7 +901,7 @@ void MoeWindow::add_hits(int grp, int tb, int n, strata::gpu::Stream cs) {
 }
 
 void MoeWindow::combine(int grp, int tb, int n, const float* w, const float* shared, float* out,
-                        const float* shared_gate, strata::gpu::Stream cs) {
+                        const float* shared_gate, strata::gpu::Stream cs, bool add_to_output) {
     using namespace strata::kernels;
     const int64_t N = sh_.n_embd, K = sh_.k, capx = (int64_t) sh_.max_t * K;
     const int32_t* pl = plan_dev(grp);
@@ -910,15 +910,16 @@ void MoeWindow::combine(int grp, int tb, int n, const float* w, const float* sha
         mapped_combine_grp_ = -1;
         const float* ymiss = m_ymiss_ + (size_t) tb * K * N;
         native_moe_combine_multi_hits_mapped(ymiss, hit_out(tb), p_dst, pl + 1, w, shared, out, N, K, n, cs,
-                                             shared_gate);
+                                             shared_gate, add_to_output);
         return;
     }
     if (native_moe_fuse_hits()) {   // the hit rows added inside the combine (the same bits, a launch fewer)
-        native_moe_combine_multi_hits(parts(tb), hit_out(tb), p_dst, pl + 1, w, shared, out, N, K, n, cs, shared_gate);
+        native_moe_combine_multi_hits(parts(tb), hit_out(tb), p_dst, pl + 1, w, shared, out, N, K, n, cs, shared_gate,
+                                      add_to_output);
         return;
     }
     moe_hit_add(parts(tb), hit_out(tb), p_dst, pl + 1, (int64_t) n * K, N, cs);
-    native_moe_combine_multi(parts(tb), w, shared, out, N, K, n, cs, shared_gate);
+    native_moe_combine_multi(parts(tb), w, shared, out, N, K, n, cs, shared_gate, nullptr, add_to_output);
 }
 
 // ---------------------------------------------------------------- the host
