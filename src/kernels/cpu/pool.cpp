@@ -431,9 +431,9 @@ static int default_worker_cap() {
     return cap;
 }
 
-// Startup DRAM-bandwidth saturation probe: finds the smallest worker count in [max_n/2, max_n] that achieves >= 97%
-// of peak streaming read bandwidth across `cores`, leaving spare cores for GPU submission, file I/O, and network I/O
-// without over-subscribing memory channels.  Runs once per process (~15 ms).
+// Startup DRAM-bandwidth probe: only reduces below `max_n` when a smaller worker count genuinely beats `max_n`
+// (> 5% higher median streaming bandwidth across `cores`), avoiding over-subscription regression on hybrid/high-core
+// topologies while keeping all physical cores on symmetric CPUs where ALU throughput scales to `max_n`.
 int probe_bw_workers(const std::vector<int>& cores, int max_n, bool pin) {
     if (max_n <= 8) return max_n;
     static std::mutex mu;
@@ -457,43 +457,47 @@ int probe_bw_workers(const std::vector<int>& cores, int max_n, bool pin) {
     std::sort(cands.begin(), cands.end());
 
     std::vector<double> gbps(cands.size(), 0.0);
-    double peak = 0.0;
     std::atomic<uint64_t> sink{0};
 
     for (size_t ci = 0; ci < cands.size(); ++ci) {
         const int w = cands[ci];
-        std::atomic<int> ready{0};
-        std::atomic<bool> go{false};
-        std::vector<std::thread> th;
-        th.reserve((size_t) w);
-        const size_t chunk = kWords / (size_t) w;
-        for (int i = 0; i < w; ++i) {
-            const int core = pin && i < (int) cores.size() ? cores[(size_t) i] : -1;
-            const size_t a = (size_t) i * chunk;
-            const size_t b = (i + 1 == w) ? kWords : a + chunk;
-            th.emplace_back([&, core, a, b] {
-                pin_this_thread(core);
-                ready.fetch_add(1, std::memory_order_release);
-                while (!go.load(std::memory_order_acquire)) _mm_pause();
-                uint64_t s = 0;
-                for (int pass = 0; pass < 2; ++pass)
+        double trials[3] = {0.0, 0.0, 0.0};
+        for (int tr = 0; tr < 3; ++tr) {
+            std::atomic<int> ready{0};
+            std::atomic<bool> go{false};
+            std::vector<std::thread> th;
+            th.reserve((size_t) w);
+            const size_t chunk = kWords / (size_t) w;
+            for (int i = 0; i < w; ++i) {
+                const int core = pin && i < (int) cores.size() ? cores[(size_t) i] : -1;
+                const size_t a = (size_t) i * chunk;
+                const size_t b = (i + 1 == w) ? kWords : a + chunk;
+                th.emplace_back([&, core, a, b] {
+                    pin_this_thread(core);
+                    ready.fetch_add(1, std::memory_order_release);
+                    while (!go.load(std::memory_order_acquire)) _mm_pause();
+                    uint64_t s = 0;
                     for (size_t p = a; p < b; p += 8) s += buf[p];
-                sink.fetch_add(s, std::memory_order_relaxed);
-            });
+                    sink.fetch_add(s, std::memory_order_relaxed);
+                });
+            }
+            while (ready.load(std::memory_order_acquire) < w) _mm_pause();
+            const auto t0 = std::chrono::steady_clock::now();
+            go.store(true, std::memory_order_release);
+            for (auto& t : th) t.join();
+            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            trials[tr] = sec > 1e-6 ? ((double) kBytes / 1e9) / sec : 0.0;
         }
-        while (ready.load(std::memory_order_acquire) < w) _mm_pause();
-        const auto t0 = std::chrono::steady_clock::now();
-        go.store(true, std::memory_order_release);
-        for (auto& t : th) t.join();
-        const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        gbps[ci] = sec > 1e-6 ? (2.0 * (double) kBytes / 1e9) / sec : 0.0;
-        if (gbps[ci] > peak) peak = gbps[ci];
+        std::sort(trials, trials + 3);
+        gbps[ci] = trials[1];
     }
 
-    int best = max_n;
-    for (size_t ci = 0; ci < cands.size(); ++ci) {
-        if (gbps[ci] >= peak * 0.97) { best = cands[ci]; break; }
+    const double full_bw = gbps.back();
+    size_t best_ci = cands.size() - 1;
+    for (size_t ci = 0; ci + 1 < cands.size(); ++ci) {
+        if (gbps[ci] > gbps[best_ci]) best_ci = ci;
     }
+    const int best = gbps[best_ci] > full_bw * 1.05 ? cands[best_ci] : max_n;
     std::fprintf(stderr, "icarus: CPU pool DRAM-BW probe:");
     for (size_t ci = 0; ci < cands.size(); ++ci)
         std::fprintf(stderr, " %d=%.1f", cands[ci], gbps[ci]);
