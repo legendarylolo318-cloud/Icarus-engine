@@ -312,8 +312,8 @@ void DraftPolicy::add_cost(int t, double round_ms) {
     if (calib_on_) calib_add(bk_, t, round_ms);
     if (fixed_) return;
     double w = 1.0;
-    // a round far above what is known for its width (a graph capture, a stall) counts as a tenth of a sample
-    if (cost_aware() && cost_n_[bk_][t] >= kProbes && round_ms > 3.0 * cost_[bk_][t]) w = 0.1;
+    // a round far above what is known for its width (a graph capture, a cold-miss stall) counts as a tenth of a sample
+    if (cost_n_[bk_][t] >= kProbes && round_ms > 3.0 * cost_[bk_][t]) w = 0.1;
     const double alpha = cost_aware() ? std::max(kCostAlpha * w, w / (cost_n_[bk_][t] + w)) : kCostAlpha;
     cost_[bk_][t] = cost_n_[bk_][t] > 0 ? (1.0 - alpha) * cost_[bk_][t] + alpha * round_ms : round_ms;
     cost_n_[bk_][t] += w;
