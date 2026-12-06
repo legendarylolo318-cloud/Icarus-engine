@@ -53,6 +53,7 @@ inline float warp_sum(const sycl::sub_group& sg, float v) {
 // y_aux[k * ldy_aux] (upstream b08cf3e1's router + shared gate launch).
 struct MmvfAux {
     const uint16_t* w = nullptr;
+    const float* wf = nullptr;
     float* y = nullptr;
     int64_t ldy = 0;
 };
@@ -62,17 +63,21 @@ template<int BLOCK_SIZE, int NT, bool EXACT = false, class W = uint16_t>
 sycl::event launch_mmvf(sycl::queue& q, const float* x, int64_t ldx, const W* w, float* y, int64_t ldy,
                         int n_in, int64_t n_out, int n_tok_arg, MmvfAux aux = {}) {
     const int n_tok = EXACT ? NT : n_tok_arg;
+    const bool has_aux = std::is_same_v<W, uint16_t> ? aux.w != nullptr : aux.wf != nullptr;
     return q.submit([&](sycl::handler& h) {
         sycl::local_accessor<float, 1> partials(sycl::range<1>(NT * 32), h);
-        h.parallel_for(sycl::nd_range<1>((size_t) (n_out + (aux.w ? 1 : 0)) * BLOCK_SIZE, BLOCK_SIZE),
+        h.parallel_for(sycl::nd_range<1>((size_t) (n_out + (has_aux ? 1 : 0)) * BLOCK_SIZE, BLOCK_SIZE),
                        [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(WARP)]] {
             const sycl::sub_group sg = it.get_sub_group();
             const int t = (int) it.get_local_id(0);
             const size_t rowi = it.get_group(0);
             const bool is_aux = (int64_t) rowi == n_out;
             const W* row = w + rowi * n_in;
-            if constexpr (std::is_same_v<W, uint16_t>)
+            if constexpr (std::is_same_v<W, uint16_t>) {
                 if (is_aux && aux.w != nullptr) row = aux.w;   // the extra row exists only with aux.w
+            } else {
+                if (is_aux && aux.wf != nullptr) row = aux.wf;
+            }
             if constexpr (BLOCK_SIZE > 32) {
                 if (t < 32)
                     for (int k = 0; k < NT; ++k) partials[k * 32 + t] = 0.0f;
@@ -479,29 +484,37 @@ void f32_gemm_rows(const float* x, int64_t ldx, const float* w, float* y, int64_
 }
 
 void f32_gemv_fp32_mmvf_multi(const float* x, int64_t ldx, const float* w, float* y, int64_t ldy, int64_t n_in,
-                              int64_t n_out, int n_tok, void* stream) {
+                              int64_t n_out, int n_tok, void* stream, const float* w_aux, float* y_aux,
+                              int64_t ldy_aux) {
     if (n_tok > kVerifyNarrowT && n_tok <= kWindowMaxT) {   // a wide window: its first 8 rows and the rest
-        f32_gemv_fp32_mmvf_multi(x, ldx, w, y, ldy, n_in, n_out, kVerifyNarrowT, stream);
+        f32_gemv_fp32_mmvf_multi(x, ldx, w, y, ldy, n_in, n_out, kVerifyNarrowT, stream, w_aux, y_aux, ldy_aux);
         f32_gemv_fp32_mmvf_multi(x + kVerifyNarrowT * ldx, ldx, w, y + kVerifyNarrowT * ldy, ldy, n_in, n_out,
-                                 n_tok - kVerifyNarrowT, stream);
+                                 n_tok - kVerifyNarrowT, stream, w_aux,
+                                 y_aux ? y_aux + kVerifyNarrowT * ldy_aux : nullptr, ldy_aux);
         return;
     }
     if (n_tok < 1 || n_tok > 8 || n_in <= 0 || (n_in & 1) != 0 || n_in > std::numeric_limits<int>::max() ||
         n_out <= 0 || n_out > std::numeric_limits<int>::max() || (ldx & 1) != 0 || x == nullptr || w == nullptr ||
         y == nullptr || (reinterpret_cast<uintptr_t>(x) & 7u) != 0 || (reinterpret_cast<uintptr_t>(w) & 7u) != 0 ||
-        (reinterpret_cast<uintptr_t>(y) & 3u) != 0)
+        (reinterpret_cast<uintptr_t>(y) & 3u) != 0 ||
+        (w_aux != nullptr && (y_aux == nullptr || (reinterpret_cast<uintptr_t>(w_aux) & 7u) != 0 ||
+                              (reinterpret_cast<uintptr_t>(y_aux) & 3u) != 0)))
         throw std::invalid_argument("f32_gemv_fp32_mmvf_multi: 1..8 rows, even n_in/ldx, aligned pointers");
     auto& q = queue_for(stream);
     const int ni = (int) n_in;
+    MmvfAux aux;
+    aux.wf = w_aux;
+    aux.y = y_aux;
+    aux.ldy = ldy_aux;
     switch (mmvf_block_size(n_in)) {
-        case 32: launch_mmvf<32, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok); break;
-        case 64: launch_mmvf<64, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok); break;
-        case 96: launch_mmvf<96, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok); break;
-        case 128: launch_mmvf<128, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok); break;
-        case 160: launch_mmvf<160, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok); break;
-        case 192: launch_mmvf<192, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok); break;
-        case 224: launch_mmvf<224, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok); break;
-        default: launch_mmvf<256, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok); break;
+        case 32: launch_mmvf<32, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok, aux); break;
+        case 64: launch_mmvf<64, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok, aux); break;
+        case 96: launch_mmvf<96, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok, aux); break;
+        case 128: launch_mmvf<128, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok, aux); break;
+        case 160: launch_mmvf<160, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok, aux); break;
+        case 192: launch_mmvf<192, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok, aux); break;
+        case 224: launch_mmvf<224, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok, aux); break;
+        default: launch_mmvf<256, 8>(q, x, ldx, w, y, ldy, ni, n_out, n_tok, aux); break;
     }
     if (!stream) core::Runtime::get().finish(q);
 }
