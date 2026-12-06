@@ -401,6 +401,49 @@ class MockEngine:
             yield t
 
 
+class RouterNoModel(RuntimeError):
+    """Router mode ("router": true) with no model loaded: inference is refused with 503 model_not_loaded.  The
+    dispatch gate (ROUTER_NO_MODEL_PATHS in _post) is the usual answer; this is for a path that reaches the engine
+    anyway - NullEngine.generate raises it, so nothing can answer a request without a model."""
+
+
+ROUTER_NO_MODEL = ("router mode: no model is loaded - load one from the Models tab, or POST /models/load "
+                   "{\"id\": ...}")
+
+# the POST paths that need a model: inference and the engine's load controls.  Everything else - the web UI, the
+# model registry, /models/load, /models/unload, /helpers/*, /lb/*, /metrics, /v1/status, /health - works in the
+# shell, so the page can load models and report state while no model runs.
+ROUTER_NO_MODEL_PATHS = frozenset((
+    "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
+    "/v1/images/generations", "/v1/vram", "/v1/load", "/v1/unload", "/load", "/unload",
+))
+
+
+class NullEngine:
+    """Router mode's placeholder engine: the server is a shell - no model process, no model in memory.  The UI loads
+    models through POST /models/load, which re-executes this server into the model's own run config
+    (serve/router_swap.py); until then inference answers 503 model_not_loaded.  It answers the liveness questions
+    the UI, the registry and the swap's drain ask - alive() False, unloaded, close(), max_context, batch, info -
+    and raises RouterNoModel from generate(): the gate answers first, this is the belt to its braces.  No restart()
+    and no vram(): the hasattr guards turn those into "no auto-load" and "cannot resize" instead of a crash."""
+
+    unloaded = True                        # a lazy engine's mark: /props and _models read it as "not running"
+    max_context = 0                        # nothing to report until a model is loaded
+
+    def __init__(self):
+        self.info: dict = {}               # v1_status and metrics read engine.info: all absent in the shell
+        self.batch = 0
+
+    def alive(self) -> bool:
+        return False
+
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+        raise RouterNoModel(ROUTER_NO_MODEL)
+
+    def close(self):
+        pass                               # nothing to stop: no engine process was ever started
+
+
 class EngineDied(RuntimeError):
     """The engine process ended in the middle of a request (issue #27: on Linux, the out-of-memory killer)."""
 
@@ -4794,6 +4837,9 @@ class Service:
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
                  fit_max_tokens: bool = True):
         self.engine, self.tok, self.template, self.model, self.vision = engine, tokenizer, template, model_name, vision
+        # router mode (config "router": true): the server starts as a shell with a NullEngine - inference answers
+        # 503 model_not_loaded until the UI loads a model (POST /models/load re-executes into the model's config)
+        self.router_shell = False
         self.vision_error: str | None = None           # why the configured encoder did not start (images off)
         self.text_only: str | None = None              # why this model reads no images by design (the CPU's forward)
         self.vision_fallback: str | None = None        # why a later encoder serves instead of the configured one
@@ -5853,6 +5899,7 @@ class Service:
         vision_error = self.vision_error or (getattr(self.vision, "dead", None) if self.vision is not None else None)
         return {
             "service": "strata", "model": self.model,
+            "router": bool(getattr(self, "router_shell", False)),   # router mode: a shell until the UI loads a model
             "loaded": self.loaded(), "auto_load": hasattr(self.engine, "restart"),
             "structured_output": {"formats": ["json_object", "json_schema"], "method": "prompt_and_validate",
                                   "constrained_decoding": False, "stream_buffered": True},
@@ -9112,6 +9159,18 @@ def make_handler(svc: Service):
             """GET /v1/models' list: the text model (its status: loaded, loading, or unloaded and loaded on use, as
             llama-server's router lists them), each alias under its own id (#297), and the image models.  OpenAI's
             created and owned_by: the server's start and "xestrata"."""
+            if svc.router_shell:
+                # router shell: nothing runs - list what the registry can load, so OpenAI clients see the ids and
+                # POST /models/load brings one up (the 503 model_not_loaded gate says the same for inference)
+                try:
+                    rows = net_pool.registry(svc, net_pool.run_config(svc)).get("models") or []
+                except Exception:                          # the registry never raises; belt and braces
+                    rows = []
+                common = {"object": "model", "created": int(svc.started_at), "owned_by": "xestrata"}
+                return [{"id": str(r.get("id") or ""), **common, "status": {"value": "unloaded"},
+                         "meta": {"n_ctx": 0},
+                         "router": {"load": "POST /models/load", "loaded": False}}
+                        for r in rows if r.get("id")]
             status = "loaded" if svc.loaded() else "unloaded" \
                 if svc.idle_unload_s or getattr(svc.engine, "unloaded", False) else "loading"
             common = {"object": "model", "created": int(svc.started_at), "owned_by": "xestrata"}
@@ -9406,6 +9465,12 @@ def make_handler(svc: Service):
                 self._loras_post(path)                   # its own page checks (an upload is not JSON)
                 return
             if path.startswith("/v1/") and self._foreign_page():
+                return
+            if svc.router_shell and path in ROUTER_NO_MODEL_PATHS:
+                # router mode with no model loaded: inference and the engine's load controls refuse until the UI
+                # loads one (POST /models/load re-executes this server into the model's own run config)
+                self._json(503, {"error": {"type": "server_error", "code": "model_not_loaded",
+                                           "message": ROUTER_NO_MODEL}})
                 return
             if path == "/settings":
                 self._settings()
@@ -12828,7 +12893,8 @@ def _main() -> int:
     if a.engine == "xestrata" and (_rt := rttime_limit_note()):   # upstream #3238: said before the first unexplained -9
         print("[icarus] WARNING: " + _rt, flush=True)
     cfg = read_config(a.config) if a.config else {}
-    split_joined_args(cfg)
+    router_shell = bool(cfg.get("router"))            # router mode ("router": true): start as a shell - no engine,
+    split_joined_args(cfg)                            # no model until the UI loads one (POST /models/load)
     if a.replicas is not None:
         cfg["replicas"] = a.replicas
     if a.split_serve is not None:
@@ -12847,7 +12913,7 @@ def _main() -> int:
     # otherwise.  The cards' VRAM, the RAM, their number and the model's size choose here, and the log says what each
     # choice is.  An explicit value in the config is the user's own and is left as it is.
     plan = None
-    if a.engine == "xestrata" and cfg:
+    if a.engine == "xestrata" and cfg and not router_shell:   # the shell has no model to size a load for
         plan = autotune.resolve(cfg, autotune.read(cfg))
         cfg = plan.cfg
         print("[icarus] the machine's choices:", flush=True)
@@ -12862,13 +12928,24 @@ def _main() -> int:
         a.tokenizer = cfg["tokenizer"]
     tok = ByteTokenizer()
     tpath = Path(a.tokenizer)
-    if a.engine == "xestrata" and not (tpath / "vocab.json").exists():
-        ap.error(f"the model's tokenizer is missing ({tpath / 'vocab.json'}); run setup again")
-    if (tpath / "vocab.json").exists():
-        import strata_tokenizer as ST
-        tok = ST.Tokenizer.from_dir(tpath)
+    # router mode starts with no model: the byte tokenizer stands in - no pack or vocab check, because the model's
+    # own run config (which POST /models/load re-executes into) names its own tokenizer
+    if not router_shell:
+        if a.engine == "xestrata" and not (tpath / "vocab.json").exists():
+            ap.error(f"the model's tokenizer is missing ({tpath / 'vocab.json'}); run setup again")
+        if (tpath / "vocab.json").exists():
+            import strata_tokenizer as ST
+            tok = ST.Tokenizer.from_dir(tpath)
     hub = hub_from_config(cfg, a.mcp_config)            # before the minutes of loading: a bad entry stops here
-    if a.engine == "xestrata":
+    if router_shell:
+        # Router mode: the server starts as a shell - no engine, no model.  The UI's POST /models/load re-executes
+        # this process into the model's own run config (serve/router_swap.py); until a model is loaded, inference
+        # answers 503 model_not_loaded.  The xestrata-only locals the start's tail reads (groups, split_serve,
+        # effort_end) get their "none" values here, as the mock branch does for effort_end.
+        engine, vision, sampling_defaults = NullEngine(), None, {}
+        vision_error = vision_fallback = None
+        effort_end = groups = split_serve = None
+    elif a.engine == "xestrata":
         if not cfg:
             ap.error("--engine xestrata needs --config")
         vision = None
@@ -13005,7 +13082,7 @@ def _main() -> int:
     if not tpl.exists():
         ap.error(f"no chat template: {tpath / 'chat_template.jinja'} is missing (prepare the model again with setup)")
     svc = Service(engine, tok, ChatTemplate(tpl),
-                  model_name=cfg.get("model_name", "qwen3.8-flash-next"), vision=vision,
+                  model_name="" if router_shell else cfg.get("model_name", "qwen3.8-flash-next"), vision=vision,
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or (not a.no_fit_max_tokens
                                                       and cfg.get("fit_max_tokens") is not False))
@@ -13019,8 +13096,12 @@ def _main() -> int:
     if (tpath / "vocab.json").exists():
         svc.tokenizer_dir = str(tpath.resolve())
     svc.public_urls = True                             # #28: a request's image URL only from a public address
-    if a.engine == "xestrata":                          # the model card's sampling when nothing else is said
+    if a.engine == "xestrata" and not router_shell:    # the model card's sampling when nothing else is said
         svc.model_arch = card_family(cfg)
+    svc.router_shell = router_shell                    # the shell flag the handlers, /v1/status and _models read
+    if router_shell:
+        print("[icarus] router mode: no model loaded - inference answers 503 model_not_loaded; load one from the "
+              "Models tab, or POST /models/load {\"id\": ...}", flush=True)
     svc.answer_room = cfg.get("answer_room") is not False
     svc.mtp_greedy = cfg.get("mtp_greedy") is True and "--mtp" in eargs   # opt-in, off by default
     svc.reasoning_close_retry = cfg.get("reasoning_close_retry") is True    # #1053: opt-in, off by default
