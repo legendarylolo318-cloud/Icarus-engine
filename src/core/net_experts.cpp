@@ -495,7 +495,14 @@ bool Client::finish(float* partial, std::string& err) {
     const auto t0 = Clock::now();
     Header h;
     pending_ = false;
-    if (!recv_msg(sock_, h, rx_, err)) return false;
+    // the reply is usually a fraction of a millisecond away (a layer's experts over a LAN): polled for up to 1.5x the
+    // recent waits (50 us to 2 ms) before the receive blocks.  XESTRATA_NET_SPIN=0: it blocks at once.
+    static const bool spin_on = [] { const char* v = strata::env_get("NET_SPIN"); return v == nullptr || v[0] != '0'; }();
+    if (spin_on) sock_.set_spin_us((int) std::clamp(wait_ema_us_ * 1.5, 50.0, 2000.0));
+    const bool got = recv_msg(sock_, h, rx_, err);
+    sock_.set_spin_us(0);
+    if (!got) return false;
+    wait_ema_us_ = 0.9 * wait_ema_us_ + 0.1 * std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
     received_ += kHeader + rx_.size();
     if (h.type == (uint16_t) Msg::Error) { err = "worker: " + std::string(rx_.begin(), rx_.end()); return false; }
     if (h.type != (uint16_t) Msg::Result || h.window != window_) {

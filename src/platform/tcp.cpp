@@ -105,6 +105,20 @@ long long now_ms() {
 
 /// Waits until the socket can be read (or written) or `deadline_ms` (now_ms()'s clock) passes: false then.
 bool TcpSocket::wait_for(bool writable, long long deadline_ms) {
+    if (!writable && spin_us_ > 0) {   // set_spin_us: polls that do not block first
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(spin_us_);
+        do {
+#if defined(_WIN32)
+            WSAPOLLFD f{to_raw(fd_), POLLRDNORM, 0};
+            const int r = WSAPoll(&f, 1, 0);
+#else
+            pollfd f{to_raw(fd_), POLLIN, 0};
+            const int r = poll(&f, 1, 0);
+            if (r < 0 && errno == EINTR) continue;
+#endif
+            if (r != 0) return true;
+        } while (std::chrono::steady_clock::now() < until);
+    }
     for (;;) {
         const long long left = deadline_ms - now_ms();
         if (left <= 0) return false;

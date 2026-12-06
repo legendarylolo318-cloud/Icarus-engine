@@ -27,9 +27,12 @@ class TcpSocket {
 public:
     TcpSocket() = default;
     ~TcpSocket() { close(); }
-    TcpSocket(TcpSocket&& o) noexcept : fd_(o.fd_), timeout_ms_(o.timeout_ms_), layer_(std::move(o.layer_)) { o.fd_ = -1; }
+    TcpSocket(TcpSocket&& o) noexcept
+        : fd_(o.fd_), timeout_ms_(o.timeout_ms_), spin_us_(o.spin_us_), layer_(std::move(o.layer_)) { o.fd_ = -1; }
     TcpSocket& operator=(TcpSocket&& o) noexcept {
-        if (this != &o) { close(); fd_ = o.fd_; timeout_ms_ = o.timeout_ms_; layer_ = std::move(o.layer_); o.fd_ = -1; }
+        if (this != &o) {
+            close(); fd_ = o.fd_; timeout_ms_ = o.timeout_ms_; spin_us_ = o.spin_us_; layer_ = std::move(o.layer_); o.fd_ = -1;
+        }
         return *this;
     }
     TcpSocket(const TcpSocket&) = delete;
@@ -47,6 +50,9 @@ public:
     /// The time limit of each send_all() and recv_all() that follows, the whole buffer in it (-1: none, the default).  Past
     /// it they return false with "timed out" in `err`; the stream is then out of step and only close() is left.
     void set_timeout(int timeout_ms) { timeout_ms_ = timeout_ms; }
+    /// A receive that would wait first polls without blocking for up to `us` microseconds (0: it blocks at once): a
+    /// reply expected within that time is taken without the system's wake-up of a sleeping thread.
+    void set_spin_us(int us) { spin_us_ = us; }
     /// The system probes a silent peer after `idle_s` (then every 5 s, 4 times) and ends the connection of one that is
     /// gone without a word (power off, cable out).  A peer that is only idle stays connected.
     void set_keepalive(int idle_s);
@@ -70,6 +76,7 @@ private:
     bool wait_for(bool writable, long long deadline_ms);
     intptr_t fd_ = -1;
     int timeout_ms_ = -1;
+    int spin_us_ = 0;
     std::unique_ptr<SocketLayer> layer_;
 };
 

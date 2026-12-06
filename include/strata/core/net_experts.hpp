@@ -199,6 +199,7 @@ private:
     Elem pending_out_ = Elem::F32;
     uint32_t pending_layer_ = 0;
     double ms_begin_ = 0, ms_wait_ = 0, worker_ms_ = 0;
+    double wait_ema_us_ = 300.0;   // finish()'s recent waits, for its spin
     uint64_t sent_ = 0, received_ = 0, requests_ = 0;
     std::vector<uint8_t> tx_, rx_;
     uint64_t hold_sent_ = 0;
