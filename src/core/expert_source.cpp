@@ -3084,6 +3084,9 @@ bool cpu_cal_jobs(ExpertDispatch& d, int64_t n_layers, int64_t& layer, CpuCalJob
 // 1 and 8 of cj's experts a call on `pool`: the first call's time and each further expert's
 bool cpu_cal_time(strata::kernels::cpu::ExpertPool& pool, CpuCalJobs& cj, double& c0, double& c, std::string& why) {
     constexpr int kCall = CpuCalJobs::kCall;
+    // every worker, as the pool started: the decode's own count is timed on the decode (ExpertPool::decode_tune_tick),
+    // and the split's later updates measure the decode's calls
+    const strata::kernels::cpu::ExpertPool::PrefillScope all_workers(&pool);
     // three rounds, each after 100 ms of calls that keep the clocks up (an idle CPU takes tens of ms to raise them; a
     // decode keeps them up): 1 and 8 experts a call in turns, 32 calls each, the median; the lowest round.  One round's
     // mean read an expert 4-8x slow in 2 of 32 starts on the RX 9060 XT's machine (0.18 and 0.39 against 0.05 ms, the

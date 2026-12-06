@@ -6037,6 +6037,7 @@ bool Prefill::run_layer_major(const int64_t* tokens, int64_t n, int64_t pos0, st
 }
 
 bool Prefill::run(const int64_t* tokens, int64_t n, int64_t pos0, std::string& err) {
+    const kernels::cpu::ExpertPool::PrefillScope all_workers(cpu_pool_);   // the prompt's CPU share: every worker
     // layer-major prefill: STRATA_PREFILL_LAYER_MAJOR=1 (off unset); a prompt it does not take reads chunk-major,
     // with a line once per reason
     if (hand_in_ == nullptr && impl_ && lm_on()) {

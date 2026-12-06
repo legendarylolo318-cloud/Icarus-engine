@@ -431,82 +431,6 @@ static int default_worker_cap() {
     return cap;
 }
 
-// Startup DRAM-bandwidth probe: only reduces below `max_n` when a smaller worker count genuinely beats `max_n`
-// (> 5% higher median streaming bandwidth across `cores`), avoiding over-subscription regression on hybrid/high-core
-// topologies while keeping all physical cores on symmetric CPUs where ALU throughput scales to `max_n`.
-int probe_bw_workers(const std::vector<int>& cores, int max_n, bool pin) {
-    if (max_n <= 8) return max_n;
-    static std::mutex mu;
-    static int cached_max = -1;
-    static int cached_best = -1;
-    std::lock_guard<std::mutex> lk(mu);
-    if (cached_max == max_n && cached_best > 0) return cached_best;
-
-    constexpr size_t kBytes = 64u << 20;   // 64 MiB: exceeds L3 so reads stream from DRAM
-    constexpr size_t kWords = kBytes / sizeof(uint64_t);
-    std::vector<uint64_t> buf(kWords, 1ull);
-
-    std::vector<int> cands;
-    auto add_cand = [&](int w) {
-        if (w >= 4 && w <= max_n && std::find(cands.begin(), cands.end(), w) == cands.end()) cands.push_back(w);
-    };
-    add_cand(max_n / 2);
-    add_cand((max_n * 2 + 1) / 3);
-    add_cand((max_n * 3 + 2) / 4);
-    add_cand(max_n);
-    std::sort(cands.begin(), cands.end());
-
-    std::vector<double> gbps(cands.size(), 0.0);
-    std::atomic<uint64_t> sink{0};
-
-    for (size_t ci = 0; ci < cands.size(); ++ci) {
-        const int w = cands[ci];
-        double trials[3] = {0.0, 0.0, 0.0};
-        for (int tr = 0; tr < 3; ++tr) {
-            std::atomic<int> ready{0};
-            std::atomic<bool> go{false};
-            std::vector<std::thread> th;
-            th.reserve((size_t) w);
-            const size_t chunk = kWords / (size_t) w;
-            for (int i = 0; i < w; ++i) {
-                const int core = pin && i < (int) cores.size() ? cores[(size_t) i] : -1;
-                const size_t a = (size_t) i * chunk;
-                const size_t b = (i + 1 == w) ? kWords : a + chunk;
-                th.emplace_back([&, core, a, b] {
-                    pin_this_thread(core);
-                    ready.fetch_add(1, std::memory_order_release);
-                    while (!go.load(std::memory_order_acquire)) _mm_pause();
-                    uint64_t s = 0;
-                    for (size_t p = a; p < b; p += 8) s += buf[p];
-                    sink.fetch_add(s, std::memory_order_relaxed);
-                });
-            }
-            while (ready.load(std::memory_order_acquire) < w) _mm_pause();
-            const auto t0 = std::chrono::steady_clock::now();
-            go.store(true, std::memory_order_release);
-            for (auto& t : th) t.join();
-            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            trials[tr] = sec > 1e-6 ? ((double) kBytes / 1e9) / sec : 0.0;
-        }
-        std::sort(trials, trials + 3);
-        gbps[ci] = trials[1];
-    }
-
-    const double full_bw = gbps.back();
-    size_t best_ci = cands.size() - 1;
-    for (size_t ci = 0; ci + 1 < cands.size(); ++ci) {
-        if (gbps[ci] > gbps[best_ci]) best_ci = ci;
-    }
-    const int best = gbps[best_ci] > full_bw * 1.05 ? cands[best_ci] : max_n;
-    std::fprintf(stderr, "icarus: CPU pool DRAM-BW probe:");
-    for (size_t ci = 0; ci < cands.size(); ++ci)
-        std::fprintf(stderr, " %d=%.1f", cands[ci], gbps[ci]);
-    std::fprintf(stderr, " GB/s -> %d workers (override with --pool-workers)\n", best);
-    cached_max = max_n;
-    cached_best = best;
-    return best;
-}
-
 ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, int first_core, int tasks, bool generic)
     : tasks_(tasks), host_works_(host_works) {
     if (tasks < 0 || tasks > kMaxTasks) throw std::invalid_argument("expert pool tasks must be in 0..4096");
@@ -534,11 +458,26 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, int first_core,
         }
     }
     const int auto_cap = (int) std::min<size_t>(cores.size(), (size_t) default_worker_cap());
-    n_ = n_workers > 0 ? n_workers
-                       : explicit_cores_ ? (int) cores.size()
-                                         : (!generic ? probe_bw_workers(cores, auto_cap, pin) : auto_cap);
+    n_ = n_workers > 0 ? n_workers : explicit_cores_ ? (int) cores.size() : auto_cap;
     if (generic && n_workers > 0) n_ = n_workers - 1;
     if (!generic && n_ < 1) n_ = 1;
+    active_.store(n_, std::memory_order_relaxed);
+    decode_active_ = n_;
+    // The decode's worker count, measured on the decode itself (decode_tune_tick): an automatic count of more than
+    // eight on a pool of the engine's own.  A start-up bandwidth probe chose it before, and on the Core Ultra 7 270K
+    // Plus (8 P + 16 E cores) it read 122-205 GB/s from a dual-channel DDR5 that streams about 110, so its pick moved
+    // between 17 and 23 workers from one start to the next; Ornith-1.5-122B over the network decoded 28.8 tok/s with
+    // 17 and 19.5 with 23 (the same tokens), while its prompt ran 52.5 against 78.4 tok/s, so the prompt keeps them
+    // all (set_prefill).  XESTRATA_POOL_TUNE=0: every worker always.
+    static const bool tune_env = [] { const char* v = strata::env_get("POOL_TUNE"); return v == nullptr || v[0] != '0'; }();
+    if (!generic && n_workers <= 0 && !explicit_cores_ && n_ > 8 && tune_env) {
+        tune_.on = true;
+        for (int w : {n_ / 2, (n_ * 2 + 1) / 3, (n_ * 3 + 2) / 4, n_})
+            if (w >= 4 && std::find(tune_.cands.begin(), tune_.cands.end(), w) == tune_.cands.end()) tune_.cands.push_back(w);
+        tune_.block.assign(tune_.cands.size(), {});
+        decode_active_ = tune_.cands[0];   // the first block's count
+        active_.store(decode_active_, std::memory_order_relaxed);
+    }
     scratch_.resize((size_t) n_);
     wstate_.reset(new std::atomic<int32_t>[(size_t) n_]);
     for (int i = 0; i < n_; ++i) wstate_[(size_t) i].store(kParked);
@@ -585,6 +524,10 @@ ExpertPool::~ExpertPool() {
     stop_.store(true, std::memory_order_release);
     // Bump the epoch so a PARKED worker notices the stop flag rather than sleeping through it.
     publish();
+    {
+        std::lock_guard<std::mutex> lk(idle_mu_);
+        idle_cv_.notify_all();
+    }
     for (auto& t : threads_) t.join();
 }
 
@@ -624,8 +567,18 @@ void ExpertPool::worker(int id) {
         uint32_t spins = 0;
         const uint64_t um = umwait_cycles(), um_esc = umwait_escalate();
         const uint64_t um_t0 = um != 0 && um_esc != 0 ? __rdtsc() : 0;
+        auto idle = [&] {   // past the active count (set_active): wait for it to grow, still counted as parked
+            std::unique_lock<std::mutex> lk(idle_mu_);
+            wstate_[(size_t) id].store(kSleeping, std::memory_order_relaxed);
+            idle_cv_.wait(lk, [&] {
+                return id < active_.load(std::memory_order_acquire) || stop_.load(std::memory_order_relaxed);
+            });
+            wstate_[(size_t) id].store(kParked, std::memory_order_relaxed);
+            seen = epoch_.load(std::memory_order_acquire);   // a batch published meanwhile is the others' to drain
+        };
         while (epoch_.load(std::memory_order_acquire) == seen) {
             if (stop_.load(std::memory_order_relaxed)) return;
+            if (id >= active_.load(std::memory_order_relaxed)) { idle(); continue; }
             if (um != 0) {   // STRATA_POOL_UMWAIT: wake on the publish's write to epoch_, or after `um` cycles
                 const uint64_t now = __rdtsc();
                 const unsigned st = um_esc != 0 ? (now - um_t0 < um_esc ? 1u : 0u) : umwait_state();
@@ -646,6 +599,7 @@ void ExpertPool::worker(int id) {
             wstate_[(size_t) id].store(kParked, std::memory_order_relaxed);
         }
         if (stop_.load(std::memory_order_acquire)) return;
+        if (id >= active_.load(std::memory_order_acquire)) { idle(); continue; }
         // acquire: the batch this epoch published (`head`, and the description before it) is visible from here
         seen = epoch_.load(std::memory_order_acquire);
         parked_.fetch_sub(1, std::memory_order_acq_rel);   // leaving the park
@@ -948,8 +902,79 @@ void ExpertPool::run_split_multi(ExpertJobMulti* jobs, int n) {
     ms_drain_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+void ExpertPool::set_active(int n) {
+    n = std::clamp(n, 1, n_);
+    const int was = active_.exchange(n, std::memory_order_acq_rel);
+    if (n > was) {   // the workers waiting on idle_cv_ that are active again
+        std::lock_guard<std::mutex> lk(idle_mu_);
+        idle_cv_.notify_all();
+    }
+}
+
+void ExpertPool::set_prefill(bool on) {
+    if (on == prefill_) return;
+    prefill_ = on;
+    tune_.have_last = false;   // the time across the prompt is not a decode layer's
+    set_active(on ? n_ : decode_active_);
+}
+
+// The decode's count: the mean time from one decode layer call to the next (all of the layer: the pool's barrier with
+// the stalls of a worker the file tier's or the network's threads pushed off its core, and the GPU's share), each
+// candidate in blocks of kBlock calls, the candidates in turns kRounds times, each round starting one candidate later
+// (no count always last in a round), after kWarm calls of warm-up (the first tokens' page cache and clocks); the
+// fastest count's median block.  Gaps of 20 ms or more (between requests) are not a layer's.
+void ExpertPool::decode_tune_tick() {
+    constexpr int kBlock = 48, kRounds = 6, kWarm = 480;
+    if (tune_.warm < kWarm) {
+        ++tune_.warm;
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (tune_.have_last) {
+        const double us = std::chrono::duration<double, std::micro>(now - tune_.last).count();
+        if (us < 20000.0) { tune_.sum_us += us; ++tune_.n; }
+    }
+    tune_.last = now;
+    tune_.have_last = true;
+    if (++tune_.calls < kBlock) return;
+    if (tune_.n > 0) tune_.block[(size_t) tune_.ci].push_back(tune_.sum_us / tune_.n);
+    tune_.calls = 0; tune_.n = 0; tune_.sum_us = 0;
+    const int nc = (int) tune_.cands.size();
+    if (++tune_.step == nc) { tune_.step = 0; ++tune_.round; }
+    tune_.ci = (tune_.round + tune_.step) % nc;
+    if (tune_.round < kRounds) {
+        decode_active_ = tune_.cands[(size_t) tune_.ci];
+        set_active(decode_active_);
+        tune_.have_last = false;   // the first call of a block follows a change of count
+        return;
+    }
+    size_t best = tune_.cands.size() - 1;
+    double best_us = 1e300;
+    std::string line;
+    for (size_t c = 0; c < tune_.cands.size(); ++c) {
+        std::vector<double>& b = tune_.block[c];
+        double med = 1e300;
+        if (!b.empty()) {
+            std::sort(b.begin(), b.end());
+            med = b[b.size() / 2];
+        }
+        if (med < best_us) { best_us = med; best = c; }
+        char buf[48];
+        std::snprintf(buf, sizeof buf, " %d=%.0f", tune_.cands[c], med);
+        line += buf;
+    }
+    decode_active_ = tune_.cands[best];
+    set_active(decode_active_);
+    tune_.on = false;
+    tune_.done = true;
+    std::fprintf(stderr, "icarus: CPU pool decode workers, us a layer call:%s -> %d of %d (the prompt takes all; "
+                         "--pool-workers N fixes the count, XESTRATA_POOL_TUNE=0 keeps all)\n",
+                 line.c_str(), decode_active_, n_);
+}
+
 void ExpertPool::run_split_multi_native(const NativeFmt& f, ExpertJobMulti* jobs, int n) {
     if (n <= 0) return;
+    if (tune_.on && !prefill_) decode_tune_tick();
     // The row partition is shared by the batch, although its expert formats and blob lengths may differ.
     for (int e = 0; e < n; ++e)
         if (jobs[e].fmt != nullptr && (jobs[e].fmt->n_ff != f.n_ff || jobs[e].fmt->n_embd != f.n_embd)) std::abort();

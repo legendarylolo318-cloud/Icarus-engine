@@ -172,6 +172,22 @@ public:
     const std::vector<int>& worker_cpus() const { return worker_cpus_; }
     /// True when the workers sit where `--pool-cores` said (the list, less what could not be used).
     bool explicit_cores() const { return explicit_cores_; }
+    /// The prompt's scope (Prefill::run, PlainModel::forward_run): every worker drains while it is on; off, the
+    /// decode's count (decode_tune below) and the workers past it wait on a condition variable of their own at once,
+    /// instead of spinning on `epoch_` for kSpinBeforeSleep beside the decode's workers.  Host thread only.
+    void set_prefill(bool on);
+    bool prefill() const { return prefill_; }
+    /// set_prefill(true) for a scope, the state before it restored at its end (a prompt or a start-up timing).
+    struct PrefillScope {
+        explicit PrefillScope(ExpertPool* p) : pool(p), was(p != nullptr && p->prefill()) { if (pool) pool->set_prefill(true); }
+        ~PrefillScope() { if (pool) pool->set_prefill(was); }
+        PrefillScope(const PrefillScope&) = delete;
+        PrefillScope& operator=(const PrefillScope&) = delete;
+        ExpertPool* pool;
+        bool was;
+    };
+    /// The workers that drain now (the rest wait on `idle_cv_`); `workers()` is how many there are.
+    int active() const { return active_.load(std::memory_order_relaxed); }
     /// The start-up line about where the workers and the host run ("CPU workers on logical processors 2,4,...,30 (15
     /// workers, one per physical core; host on 0)"); "" without workers.
     std::string placement_line() const;
@@ -228,6 +244,21 @@ public:
 
 private:
     int phase_tasks(int64_t rows) const;
+    void set_active(int n);
+    /// One decode layer call (run_split_multi_native outside the prompt's scope): the decode's worker count, timed
+    /// on the engine's own calls at the start (decode_tune_tick).
+    void decode_tune_tick();
+    struct DecodeTune {
+        bool on = false, done = false;
+        std::vector<int> cands;                  // the counts tried, in turns
+        std::vector<std::vector<double>> block;  // each count's blocks: mean us between layer calls
+        int ci = 0, step = 0, calls = 0, round = 0, n = 0, warm = 0;
+        double sum_us = 0;
+        std::chrono::steady_clock::time_point last{};
+        bool have_last = false;
+    } tune_;
+    int decode_active_ = 0;   // the decode's count: all until decode_tune_tick settles it
+    bool prefill_ = false;
     int tasks_ = 0;
     void worker(int id);
     void drain(int id, ExpertScratch& scratch, uint32_t epoch);
@@ -282,6 +313,11 @@ private:
     alignas(64) std::atomic<uint32_t> sleepers_{0};
     std::mutex sleep_mu_;
     std::condition_variable sleep_cv_;
+    // set_active: a worker `id >= active_` waits on `idle_cv_` (not counted in `sleepers_`, so the token path's
+    // publish never wakes it) and stays counted in `parked_` while it does
+    alignas(64) std::atomic<int> active_{0};
+    std::mutex idle_mu_;
+    std::condition_variable idle_cv_;
     std::chrono::microseconds spin_before_sleep_{kSpinBeforeSleep};
     std::vector<std::thread> threads_;
     std::vector<int> worker_cpus_;

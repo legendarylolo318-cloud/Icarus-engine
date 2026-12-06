@@ -5079,6 +5079,7 @@ bool PlainModel::forward(const int32_t* tokens, int T, int64_t pos, int32_t* out
 
 bool PlainModel::forward_run(const int32_t* tokens, int64_t n, int64_t pos, int32_t* out, float* logits,
                              std::string& err, const std::function<void(int64_t)>& progress) {
+    const strata::kernels::cpu::ExpertPool::PrefillScope all_workers(pool_);   // the prompt: every CPU worker
     if (cpu_ != nullptr) {   // one run; out and logits the last window's rows
         if (n < 1) { err = "plain model: no tokens to run"; return false; }
         const int last = (int) ((n - 1) % opt_.max_t) + 1;
