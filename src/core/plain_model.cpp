@@ -4430,14 +4430,14 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
     const bool sh_q8 = has_shared_ && q8_in(b.sh_gate) && q8_in(b.sh_up) && q8_in(b.sh_down);
     if (sh_q8) k::native_qsa_rms_norm_weighted_q8_1(x_, b.post_norm, hn_, xq_, (int) N, T, eps, cs);
     else k::native_qsa_rms_norm_weighted(x_, b.post_norm, hn_, (int) N, T, eps, cs);
-    k::f32_gemv_fp32_mmvf_multi(hn_, N, b.router, rlog_, E, N, E, T, cs);
+    k::f32_gemv_fp32_mmvf_multi(hn_, N, b.router, rlog_, E, N, E, T, cs, has_shared_ ? b.sh_gate_inp : nullptr,
+                                has_shared_ ? sh_g_ : nullptr, 1);
     moe_ring(ml, T, ring, rlog_, cs);
     if (has_shared_ && !sh_q8) {   // in FP32 between the products
         proj(b.sh_gate, hn_, sh_gate_, T, true);
         proj(b.sh_up, hn_, sh_up_, T, true);
         k::native_swiglu_f32(sh_gate_, sh_up_, sh_gate_, (int) FS, T, cs);
         proj(b.sh_down, sh_gate_, shared_, T, true);
-        k::f32_gemv_fp32_mmvf_multi(hn_, N, b.sh_gate_inp, sh_g_, 1, N, 1, T, cs);
     } else if (has_shared_) {
         if (!k::native_mmvq_pair(b.sh_gate.type, b.sh_gate.data, b.sh_up.data, xq_, sh_gate_, sh_up_, (int) N,
                                  (int) FS, T, cs)) {
@@ -4446,7 +4446,6 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
         }
         k::native_swiglu_q8_1(sh_gate_, sh_up_, xq_, (int) FS, T, cs);
         k::native_mmvq(b.sh_down.type, b.sh_down.data, xq_, shared_, (int) FS, (int) N, T, cs);
-        k::f32_gemv_fp32_mmvf_multi(hn_, N, b.sh_gate_inp, sh_g_, 1, N, 1, T, cs);
     }
     if (!moe_experts(ml, T, ring, segs, cs, err)) return false;
     win_.combine(0, 0, T, w_, has_shared_ ? shared_ : nullptr, moe_out_, has_shared_ ? sh_g_ : nullptr, cs);
