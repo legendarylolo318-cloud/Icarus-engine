@@ -66,6 +66,24 @@
 .helper-add .st-btn { flex: none; }
 .helper-add__note { flex-basis: 100%; font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
 
+/* Phase 2 pairing (serve/net_pairs.py, 2026-12-06): pairing states as badge variants, this PC's kv row,
+   the pair/check actions, and the scan / pairing-code tools under the add row */
+.helper-badge--warn { background: var(--st-warn-tint); color: var(--st-warn-text); border-color: transparent; }
+.helper-badge--danger { background: var(--st-danger-tint); color: var(--st-danger-text); border-color: transparent; }
+.helper-row__body--kv { grid-template-columns: 1fr; }
+.helper-row__kvs { grid-column: 1 / -1; display: grid; gap: var(--st-s-1); }
+.helper-row__kv { display: flex; justify-content: space-between; gap: var(--st-s-3); }
+.helper-row__acts { grid-column: 1 / -1; display: flex; gap: var(--st-s-2); }
+.helper-row__acts .st-btn { height: 24px; padding: 0 8px; font-size: var(--st-fs-xs); }
+.helper-tools { display: flex; flex-wrap: wrap; gap: var(--st-s-2); padding: var(--st-s-2) var(--st-s-3) 0; }
+.helper-tools .st-btn { flex: none; }
+.helper-chips { display: flex; flex-wrap: wrap; gap: var(--st-s-2); padding: var(--st-s-2) var(--st-s-3) 0; }
+.helper-chip { cursor: pointer; font-family: var(--st-font-mono); }
+.helper-code { margin: var(--st-s-2) var(--st-s-3) 0; padding: var(--st-s-3); border: 1px solid var(--st-line);
+  border-radius: var(--st-r-md); background: var(--st-surface-2); }
+.helper-code__code { font-family: var(--st-font-mono); font-size: var(--st-fs-lg); letter-spacing: .08em; word-break: break-all; }
+.helper-code__cmd { font-family: var(--st-font-mono); word-break: break-all; }
+
 /* Part C (monitor-extras.js) containers keep their own look; a little air above them */
 #mon-role:not([hidden]), #mon-lb:not([hidden]), #mon-slots:not([hidden]) { margin-top: var(--st-s-4); }
 

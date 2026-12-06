@@ -117,7 +117,7 @@ function showTab(name) {
   const where = tab === "about" && aboutSub !== "overview" ? `about/${aboutSub}` : tab;   // #about/terms opens that tab
   if (location.hash.slice(1) !== where) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${where}`);
   if (tab === "chat") $("input").focus();
-  if (tab === "monitor") loadMcp();
+  if (tab === "monitor") { loadMcp(); fetchHelpers(); }
   if (tab === "about") { loadConfig(); loadUpdate(); showAboutSub(); }
   if (tab === "video") vidJobs();
   if (tab === "translate") { trnLoad(); $("trn-input").focus(); }
@@ -258,12 +258,37 @@ $("model-select").onchange = async () => {
 const helperHist = new Map();   // address -> {vram: […], ram: […]} — the last 60 of each
 const helperOpen = new Set();   // addresses whose row is expanded
 const helperId = (addr) => `hs-${String(addr).replace(/[^a-z0-9]+/gi, "-")}`;
+// Phase 2 (serve/net_pairs.py): GET /helpers answers with this PC's role, its helper service's state, the
+// GPUs the run config names as helpers, and every paired helper's live pairing verdict (ok / unpaired / old /
+// away / checking).  Fetched on its own clock (15 s) because each pair is probed by a cached subprocess on the
+// server; an older server.py answers 404, helpersView stays null, and the column then renders the engine's live
+// rows alone - exactly the Phase 1 behaviour.
+let helpersView = null;
+async function fetchHelpers() {
+  try {
+    const r = await fetch("helpers", {headers: headers()});
+    if (!r.ok) { helpersView = null; return; }
+    helpersView = await r.json();
+  } catch (e) { /* unreachable: the next tick tries again */ }
+}
+const HELPER_STATES = {
+  ok:               ["mon.paired", "Paired", "helper-badge--ok"],
+  unpaired:         ["mon.notPaired", "Not paired", "helper-badge--warn"],
+  old:              ["mon.oldBuild", "Older build", "helper-badge--warn"],
+  away:             ["mon.away", "Away", ""],
+  checking:         ["mon.checking", "Checking…", ""],
+  "bad-address":    ["mon.problem", "Problem", "helper-badge--danger"],
+  error:            ["mon.problem", "Problem", "helper-badge--danger"],
+  "helper-running": ["mon.helperRunning", "Helper running", "helper-badge--ok"],
+  "helper-idle":    ["mon.helperIdle", "Helper idle", "helper-badge--warn"],
+  "main-pc":        ["mon.mainPc", "Main PC", ""],
+};
 function renderHelpers(list) {
   const box = $("helper-list");
   if (!box) return;
   list = Array.isArray(list) ? list : [];
   const empty = $("helper-empty");
-  if (empty) empty.hidden = list.length > 0;
+  const pairs = helpersView && Array.isArray(helpersView.pairs) ? helpersView.pairs : [];
   const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
   for (const s of list) {
     const hist = helperHist.get(s.address) || {};
@@ -282,7 +307,85 @@ function renderHelpers(list) {
         ? `<svg class="st-metric__spark" id="${sparkId}" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`
         : `<div class="st-progress usage-bar"><div class="st-progress__bar" style="width:${used == null || !total ? 0 : Math.min(100, (100 * used) / total)}%"></div></div>`}
     </div>`;
-  box.innerHTML = list.map((s) => {
+  const badge = (state) => {
+    const st = HELPER_STATES[state] || HELPER_STATES.checking;
+    return `<span class="st-badge ${st[2]}">${esc(tr(st[0], st[1]))}</span>`;
+  };
+  const kvs = (rows) => rows.filter((r) => r[1] != null && r[1] !== "").map((r) =>
+    `<div class="helper-row__kv"><span class="muted small">${esc(r[0])}</span><span class="small">${esc(r[1])}</span></div>`).join("");
+  const chev = (open) => `<svg class="st-icon st-icon--sm helper-row__chev${open ? " helper-row__chev--open" : ""}" aria-hidden="true"><use href="web/sprite.svg#i-chevron"/></svg>`;
+  const hostOf = (a) => String(a || "").split(":")[0];
+
+  // this PC's own row: the helper service and the GPUs the run config names as helpers.  Kept out of the
+  // Usage 2x2 on purpose - the helper GPUs stay separate from the webserver's (the user's call, 2026-12-06).
+  const localRow = () => {
+    const svc = helpersView.helper_service || {};
+    const gpus = ((lastMetrics || {}).hardware || {}).gpus || [];
+    const open = helperOpen.has("__local");
+    const b = svc.on ? badge("helper-running")
+      : helpersView.local_role === "helper" ? badge("helper-idle") : badge("main-pc");
+    const lines = [[tr("mon.helperSvc", "Helper service"),
+      `${svc.unit || "icarus-helper.service"} - ${svc.on ? tr("mon.running", "running") : tr("mon.stopped", "stopped")}${svc.on ? ` :${svc.port || 5555}` : ""}`]];
+    for (const pci of helpersView.gpu_helpers || []) {
+      const g = gpus.find((x) => String(x.pci).toLowerCase() === String(pci).toLowerCase());
+      lines.push([tr("mon.helperGpus", "Helper GPUs"), g
+        ? `${g.name} - ${gb(g.mem_used)} / ${gb(g.mem_total, 0)} GB - ${Math.round(g.util || 0)}%`
+        : `${pci} - ${tr("mon.notDetected", "not detected")}`]);
+    }
+    if (!(helpersView.gpu_helpers || []).length) lines.push([tr("mon.helperGpus", "Helper GPUs"), tr("mon.noHelperGpus", "none named in the run config")]);
+    return `<div class="helper-row" data-addr="__local">
+      <button type="button" class="helper-row__head" aria-expanded="${open ? "true" : "false"}">
+        <span class="helper-row__title">${esc(tr("mon.thisPc", "This PC"))}</span>
+        ${b}
+        <span class="st-metric__sub helper-row__sub">${esc(helpersView.address || "")}</span>
+        ${chev(open)}
+      </button>
+      <div class="helper-row__body helper-row__body--kv"${open ? "" : " hidden"}>${kvs(lines)}</div>
+    </div>`;
+  };
+  // a paired helper: its verdict, what the worker reported when it was last ok, its live tiles when the
+  // engine also reports stats for that address, and the two actions (re-probe now / remove from the list)
+  const pairRow = (p, live) => {
+    const addr = p.address;
+    const open = helperOpen.has(addr);
+    const lines = [];
+    if (p.state === "ok") {
+      if (p.rtt_ms != null) lines.push([tr("mon.detailRtt", "Round trip"), `${Number(p.rtt_ms).toFixed(1)} ms`]);
+      if (p.mb_s != null) lines.push([tr("mon.detailLink", "Link"), `${Math.round(p.mb_s)} MB/s`]);
+      if (p.expert_gb != null) lines.push([tr("mon.detailExperts", "Can hold"), `${p.expert_gb} GB`]);
+      if (p.ram_free_gb != null) lines.push([tr("mon.detailRam", "Free RAM"), `${p.ram_free_gb} GB`]);
+      if (p.vram_free_gb != null) lines.push([tr("mon.detailVram", "Free VRAM"), `${p.vram_free_gb} GB`]);
+      if (p.too_slow) lines.push([tr("mon.detailSlow", "Link"), tr("mon.detailSlowNote", "too slow to be worth using")]);
+    } else if (p.detail) {
+      lines.push([tr("mon.detailWhy", "Detail"), String(p.detail)]);
+    }
+    const acts = `<div class="helper-row__acts">
+      <button type="button" class="st-btn st-btn--secondary" data-recheck="${esc(addr)}">${esc(tr("mon.recheck", "Check again"))}</button>
+      <button type="button" class="st-btn st-btn--danger" data-unpair="${esc(addr)}">${esc(tr("mon.unpair", "Remove"))}</button>
+    </div>`;
+    const tiles = live
+      ? tile(live.gpu_name || tr("mon.helperPc", "Helper PC"), num(live.vram_used), num(live.vram_total), null)
+        + tile("RAM", num(live.ram_used), num(live.ram_total), `${helperId(live.address)}-ram`)
+      : "";
+    return `<div class="helper-row" data-addr="${esc(addr)}">
+      <button type="button" class="helper-row__head" aria-expanded="${open ? "true" : "false"}">
+        <span class="helper-row__title">${esc(tr("mon.helperPc", "Helper PC"))}</span>
+        ${badge(p.state)}
+        <span class="st-metric__sub helper-row__sub">${esc(addr)}</span>
+        ${chev(open)}
+      </button>
+      <div class="helper-row__body"${open ? "" : " hidden"}>
+        ${lines.length ? `<div class="helper-row__kvs">${kvs(lines)}</div>` : ""}
+        ${live ? `<div class="muted small helper-row__gpu">${esc(live.gpu_name || "")}</div>`
+               : `<div class="muted small" style="grid-column:1/-1">${esc(tr("mon.noLiveStats", "no live stats - the helper's engine is not running"))}</div>`}
+        ${tiles}
+        ${acts}
+      </div>
+    </div>`;
+  };
+  // a live row the engine reports but this PC has no pairing verdict for (its own worker, or a helper that
+  // paired from the other side): rendered the way Phase 1 did, Paired and all
+  const liveRow = (s) => {
     const open = helperOpen.has(s.address);
     const title = s.local ? tr("mon.helperGpu", "This PC's other GPU") : tr("mon.helperPc", "Helper PC");
     return `<div class="helper-row" data-addr="${esc(s.address)}">
@@ -290,7 +393,7 @@ function renderHelpers(list) {
         <span class="helper-row__title">${esc(title)}</span>
         <span class="st-badge helper-badge--ok">${esc(tr("mon.paired", "Paired"))}</span>
         ${s.local ? "" : `<span class="st-metric__sub helper-row__sub">${esc(s.address)}</span>`}
-        <svg class="st-icon st-icon--sm helper-row__chev${open ? " helper-row__chev--open" : ""}" aria-hidden="true"><use href="web/sprite.svg#i-chevron"/></svg>
+        ${chev(open)}
       </button>
       <div class="helper-row__body"${open ? "" : " hidden"}>
         ${s.gpu_name ? `<div class="muted small helper-row__gpu">${esc(s.gpu_name)}</div>` : ""}
@@ -298,7 +401,19 @@ function renderHelpers(list) {
         ${tile("RAM", num(s.ram_used), num(s.ram_total), `${helperId(s.address)}-ram`)}
       </div>
     </div>`;
-  }).join("");
+  };
+
+  const rows = [];
+  if (helpersView) rows.push(localRow());
+  const drawn = new Set();
+  for (const p of pairs) {
+    const live = list.find((s) => hostOf(s.address) === hostOf(p.address)) || null;
+    if (live) drawn.add(live.address);
+    rows.push(pairRow(p, live));
+  }
+  for (const s of list) if (!drawn.has(s.address)) rows.push(liveRow(s));
+  box.innerHTML = rows.join("");
+  if (empty) empty.hidden = rows.length > 0;
   // the history was kept above. Now draw the open rows' RAM sparklines
   for (const s of list) {
     if (!helperOpen.has(s.address)) continue;
@@ -306,23 +421,104 @@ function renderHelpers(list) {
   }
 }
 {
-  // sketch 10: a row's head expands or collapses it. The add-pair row has no server endpoint yet (verified
-  // 2026-12-05: server.py has no pairing route), so it explains itself instead of failing silently.
+  // Phase 2: a row's head expands or collapses it; pair rows carry Check again / Remove actions that hit
+  // POST /helpers/check and /helpers/unpair (serve/net_pairs.py).  The add-pair row posts to /helpers/pair;
+  // Scan LAN fills the address box from /helpers/discover; Show pairing code reveals this PC's helper-service
+  // code from /helpers/pair-code.  All of them degrade to a toast when the server answers 404 (older build).
   const listEl = $("helper-list");
   if (listEl) listEl.addEventListener("click", (e) => {
+    const act = e.target.closest("[data-unpair], [data-recheck]");
+    if (act) {
+      const unpair = act.hasAttribute("data-unpair");
+      helperAction(unpair ? "unpair" : "check", act.getAttribute(unpair ? "data-unpair" : "data-recheck"));
+      return;
+    }
     const head = e.target.closest(".helper-row__head");
     if (!head) return;
-    const addr = head.parentElement.getAttribute("data-addr");
+    const addr = head.parentElement.getAttribute("data-addr");   // "__local" expands this PC's own row too
     if (!addr) return;
     if (helperOpen.has(addr)) helperOpen.delete(addr);
     else helperOpen.add(addr);
     paintLive();
   });
+  const chipsEl = $("helper-chips");
+  if (chipsEl) chipsEl.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-fill]");
+    if (!chip) return;
+    const addrEl = $("helper-addr");
+    if (addrEl) addrEl.value = chip.getAttribute("data-fill");
+  });
+  async function helperAction(kind, addr) {
+    try {
+      const r = await fetch(`helpers/${kind}`, {method: "POST", headers: headers(true), body: JSON.stringify({address: addr})});
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { toast("error", tr("mon.pairTitle", "Helper pairing"), String((j.error && j.error.message) || `HTTP ${r.status}`)); return; }
+      if (kind === "unpair") {
+        toast("info", tr("mon.helperPc", "Helper PC"), j.removed
+          ? tr("mon.unpairedDone", "Removed - the helper keeps its record until its next --pair or setup.py --helper off")
+          : String(j.note || "not in the pair list"));
+      }
+    } catch (e) { toast("error", tr("mon.pairTitle", "Helper pairing"), String(e)); }
+    fetchHelpers();
+  }
   const addForm = $("helper-add");
-  if (addForm) addForm.addEventListener("submit", (e) => {
+  if (addForm) addForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    toast("warn", tr("mon.pairTitle", "Helper pairing"),
-      tr("mon.pairUnavailable", "Pairing a helper is not available on this server yet — it arrives with the router host. Helpers that are already paired show above."));
+    const addrEl = $("helper-addr"), codeEl = $("helper-code");
+    const address = ((addrEl && addrEl.value) || "").trim(), code = ((codeEl && codeEl.value) || "").trim();
+    if (!address || !code) { toast("warn", tr("mon.pairTitle", "Helper pairing"), tr("mon.pairNeed", "enter the helper's IP:PORT and the code its worker shows")); return; }
+    const btn = addForm.querySelector("button");
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("helpers/pair", {method: "POST", headers: headers(true), body: JSON.stringify({address, code})});
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) {
+        const where = j.address || address;
+        toast("info", tr("mon.pairTitle", "Helper pairing"), tr("mon.pairDone", "Paired with {address}", {address: where}));
+        if (addrEl) addrEl.value = "";
+        if (codeEl) codeEl.value = "";
+        helperOpen.add(where);   // a fresh pair is worth a look
+      } else {
+        toast("error", tr("mon.pairTitle", "Helper pairing"), String((j.error && j.error.message) || `HTTP ${r.status}`));
+      }
+    } catch (err) { toast("error", tr("mon.pairTitle", "Helper pairing"), String(err)); }
+    if (btn) btn.disabled = false;
+    fetchHelpers();
+  });
+  const scanBtn = $("helper-scan");
+  if (scanBtn) scanBtn.addEventListener("click", async () => {
+    const chips = $("helper-chips");
+    scanBtn.disabled = true;
+    try {
+      const r = await fetch("helpers/discover?force=1", {headers: headers()});
+      const j = r.ok ? await r.json() : {candidates: []};
+      const c = (j && j.candidates) || [];
+      if (chips) {
+        chips.hidden = false;
+        chips.innerHTML = c.length
+          ? c.map((h) => `<button type="button" class="st-badge helper-chip" data-fill="${esc(h)}">${esc(h)}</button>`).join("")
+          : `<span class="muted small">${esc(tr("mon.noCandidates", "No helper answered on this LAN"))}</span>`;
+      }
+    } catch (e) { /* the next click tries again */ }
+    scanBtn.disabled = false;
+  });
+  const codeBtn = $("helper-show-code");
+  if (codeBtn) codeBtn.addEventListener("click", async () => {
+    const out = $("helper-code-out");
+    codeBtn.disabled = true;
+    try {
+      const r = await fetch("helpers/pair-code", {headers: headers()});
+      const j = await r.json().catch(() => ({}));
+      if (out) {
+        out.hidden = false;
+        out.innerHTML = r.ok
+          ? `<div class="helper-code__code">${esc(j.code || "")}</div>
+             <div class="muted small">${esc(tr("mon.codeNote", "Good for ten minutes, one host"))} - ${esc(j.address || "")}</div>
+             <div class="muted small helper-code__cmd">${esc(j.command || "")}</div>`
+          : `<span class="muted small">${esc(String((j.error && j.error.message) || `HTTP ${r.status}`))}</span>`;
+      }
+    } catch (e) { /* the next click tries again */ }
+    codeBtn.disabled = false;
   });
 }
 // gaps: a missing sample breaks the line (the decode speed while an image job has the GPU), else it counts as 0
@@ -3352,7 +3548,8 @@ async function start() {
   });
   showTab(location.hash.slice(1) || "chat");
   poll();
-  setInterval(() => { if (!switching) loadSwitcher(); }, 15000);   // a switch started elsewhere shows here too
+  fetchHelpers();   // Phase 2: the Helper PC column's own data (GET /helpers); 404 on an older server just leaves it null
+  setInterval(() => { if (!switching) loadSwitcher(); fetchHelpers(); }, 15000);   // a switch started elsewhere shows here too; helpers re-probe on the server's own clock
   requestAnimationFrame(fitHeader);
 }
 start();

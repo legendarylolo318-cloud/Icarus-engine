@@ -807,9 +807,11 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 
         <div class="mon-col">
           <div class="mon-heading" data-i18n="mon.helperPc">Helper PC</div>
-          <!-- each helper's row (app.js renderHelpers): title, Paired tag, address — click to expand its own
-               GPU/RAM tiles. The footer row is the sketch's add-pair row (IP:PORT + code); the server has no
-               pairing endpoint yet, so it explains itself rather than failing silently. -->
+          <!-- each helper's row (app.js renderHelpers): title, pairing badge, address — click to expand its
+               detail, its live GPU/RAM tiles and the Check again / Remove actions. The footer row is the
+               sketch's add-pair row (IP:PORT + code -> POST /helpers/pair); under it the Phase 2 tools: a
+               LAN scan that fills the address box (GET /helpers/discover) and this PC's helper-service
+               pairing code (GET /helpers/pair-code). -->
           <div class="helper-panel" id="helper-panel">
             <div class="helper-list" id="helper-list"></div>
             <div class="muted small" id="helper-empty" data-i18n="mon.noHelper">No helper paired</div>
@@ -818,6 +820,12 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
               <input class="st-input" id="helper-code" type="text" placeholder="Pairing code" data-i18n-placeholder="mon.pairCode" aria-label="Pairing code">
               <button class="st-btn st-btn--secondary" type="submit" data-i18n="mon.pair">Pair</button>
             </form>
+            <div class="helper-tools">
+              <button class="st-btn st-btn--secondary" type="button" id="helper-scan" data-i18n="mon.scan">Scan LAN</button>
+              <button class="st-btn st-btn--secondary" type="button" id="helper-show-code" data-i18n="mon.showCode">Show pairing code</button>
+            </div>
+            <div class="helper-chips" id="helper-chips" hidden></div>
+            <div class="helper-code" id="helper-code-out" hidden></div>
           </div>
         </div>
       </div>

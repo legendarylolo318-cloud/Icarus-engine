@@ -78,6 +78,7 @@ from serve.frontend import (CALL_START, THINK_END, ChatTemplate, Event, GlmOutpu
 from serve.mcp import McpCancelled, McpHub, hub_from_config  # noqa: E402
 from serve import hardware, runconfig, sampling  # noqa: E402
 from serve import net_pool  # noqa: E402
+from serve import net_pairs  # noqa: E402  (the Helper PC column's pairing routes; see serve/net_pairs.py)
 from serve import places  # noqa: E402
 from serve import downgrades  # noqa: E402
 from serve import model_terms  # noqa: E402
@@ -9051,6 +9052,14 @@ def make_handler(svc: Service):
                 j = net_pool.job_view(path[len("/models/install/"):])
                 self._json(200 if j is not None else 404,
                            j if j is not None else {"error": {"message": "no such install job"}})
+            elif path == "/helpers":                       # the Helper PC column's pairing state (serve/net_pairs.py)
+                self._json(200, net_pairs.helpers_view(svc))
+            elif path == "/helpers/pair-code":             # this PC as a helper: a fresh pairing code
+                code, obj = net_pairs.pair_code()
+                self._json(code, obj)
+            elif path == "/helpers/discover":              # helper PCs on this LAN whose worker port answers
+                code, obj = net_pairs.discover("force" in parse_qs(urlsplit(self.path).query))
+                self._json(code, obj)
             elif path in ("/v1/models", "/models"):
                 if self._authorized():
                     self._json(200, {"object": "list", "data": self._models()})
@@ -9496,6 +9505,33 @@ def make_handler(svc: Service):
                     code, obj = net_pool.model_load(svc, net_pool.run_config(svc), req)
                 else:
                     code, obj = net_pool.install(svc, net_pool.run_config(svc), req)
+                self._json(code, obj)
+                return
+            if path in ("/helpers/pair", "/helpers/unpair", "/helpers/check", "/helpers/local-role"):
+                # the Helper PC column (serve/net_pairs.py): pairing, removing a pair, a bare state check, and the
+                # role label monitor-extras.js sets.  All of them change this PC's settings or ask another PC, so
+                # like /models they only answer this page.
+                if not self._own_page("helpers can be paired from this page"):
+                    return
+                body = self._body()
+                try:
+                    req = json.loads(body or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "send a JSON object"}})
+                    return
+                try:
+                    if path == "/helpers/pair":
+                        code, obj = net_pairs.pair(req)
+                    elif path == "/helpers/unpair":
+                        code, obj = net_pairs.unpair(req)
+                    elif path == "/helpers/check":
+                        code, obj = net_pairs.check(req)
+                    else:
+                        code, obj = net_pairs.local_role(req)
+                except Exception as e:                     # a pairing route must never take the server down
+                    code, obj = 500, {"error": {"type": "server_error", "message": f"that did not work: {e}"}}
                 self._json(code, obj)
                 return
             try:
