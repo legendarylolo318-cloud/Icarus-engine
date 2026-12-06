@@ -431,6 +431,78 @@ static int default_worker_cap() {
     return cap;
 }
 
+// Startup DRAM-bandwidth saturation probe: finds the smallest worker count in [max_n/2, max_n] that achieves >= 97%
+// of peak streaming read bandwidth across `cores`, leaving spare cores for GPU submission, file I/O, and network I/O
+// without over-subscribing memory channels.  Runs once per process (~15 ms).
+int probe_bw_workers(const std::vector<int>& cores, int max_n, bool pin) {
+    if (max_n <= 8) return max_n;
+    static std::mutex mu;
+    static int cached_max = -1;
+    static int cached_best = -1;
+    std::lock_guard<std::mutex> lk(mu);
+    if (cached_max == max_n && cached_best > 0) return cached_best;
+
+    constexpr size_t kBytes = 64u << 20;   // 64 MiB: exceeds L3 so reads stream from DRAM
+    constexpr size_t kWords = kBytes / sizeof(uint64_t);
+    std::vector<uint64_t> buf(kWords, 1ull);
+
+    std::vector<int> cands;
+    auto add_cand = [&](int w) {
+        if (w >= 4 && w <= max_n && std::find(cands.begin(), cands.end(), w) == cands.end()) cands.push_back(w);
+    };
+    add_cand(max_n / 2);
+    add_cand((max_n * 2 + 1) / 3);
+    add_cand((max_n * 3 + 2) / 4);
+    add_cand(max_n);
+    std::sort(cands.begin(), cands.end());
+
+    std::vector<double> gbps(cands.size(), 0.0);
+    double peak = 0.0;
+    std::atomic<uint64_t> sink{0};
+
+    for (size_t ci = 0; ci < cands.size(); ++ci) {
+        const int w = cands[ci];
+        std::atomic<int> ready{0};
+        std::atomic<bool> go{false};
+        std::vector<std::thread> th;
+        th.reserve((size_t) w);
+        const size_t chunk = kWords / (size_t) w;
+        for (int i = 0; i < w; ++i) {
+            const int core = pin && i < (int) cores.size() ? cores[(size_t) i] : -1;
+            const size_t a = (size_t) i * chunk;
+            const size_t b = (i + 1 == w) ? kWords : a + chunk;
+            th.emplace_back([&, core, a, b] {
+                pin_this_thread(core);
+                ready.fetch_add(1, std::memory_order_release);
+                while (!go.load(std::memory_order_acquire)) _mm_pause();
+                uint64_t s = 0;
+                for (int pass = 0; pass < 2; ++pass)
+                    for (size_t p = a; p < b; p += 8) s += buf[p];
+                sink.fetch_add(s, std::memory_order_relaxed);
+            });
+        }
+        while (ready.load(std::memory_order_acquire) < w) _mm_pause();
+        const auto t0 = std::chrono::steady_clock::now();
+        go.store(true, std::memory_order_release);
+        for (auto& t : th) t.join();
+        const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        gbps[ci] = sec > 1e-6 ? (2.0 * (double) kBytes / 1e9) / sec : 0.0;
+        if (gbps[ci] > peak) peak = gbps[ci];
+    }
+
+    int best = max_n;
+    for (size_t ci = 0; ci < cands.size(); ++ci) {
+        if (gbps[ci] >= peak * 0.97) { best = cands[ci]; break; }
+    }
+    std::fprintf(stderr, "icarus: CPU pool DRAM-BW probe:");
+    for (size_t ci = 0; ci < cands.size(); ++ci)
+        std::fprintf(stderr, " %d=%.1f", cands[ci], gbps[ci]);
+    std::fprintf(stderr, " GB/s -> %d workers (override with --pool-workers)\n", best);
+    cached_max = max_n;
+    cached_best = best;
+    return best;
+}
+
 ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, int first_core, int tasks, bool generic)
     : tasks_(tasks), host_works_(host_works) {
     if (tasks < 0 || tasks > kMaxTasks) throw std::invalid_argument("expert pool tasks must be in 0..4096");
@@ -457,9 +529,10 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, int first_core,
             explicit_cores_ = true;
         }
     }
+    const int auto_cap = (int) std::min<size_t>(cores.size(), (size_t) default_worker_cap());
     n_ = n_workers > 0 ? n_workers
                        : explicit_cores_ ? (int) cores.size()
-                                         : (int) std::min<size_t>(cores.size(), (size_t) default_worker_cap());
+                                         : (!generic ? probe_bw_workers(cores, auto_cap, pin) : auto_cap);
     if (generic && n_workers > 0) n_ = n_workers - 1;
     if (!generic && n_ < 1) n_ = 1;
     scratch_.resize((size_t) n_);
