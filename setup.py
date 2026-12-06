@@ -8700,6 +8700,15 @@ def upgrade_config(cfg_path: Path, cfg: dict) -> dict:
 # English, code and the Cyrillic script.  The ones setup copied before are replaced; a subset made by hand is kept.
 DRAFT_VOCABS = {"cjk": "draft_vocab.bin", "en": "draft_vocab_en.bin", "cyrillic": "draft_vocab_cyrillic.bin",
                 "fr": "draft_vocab_fr.bin"}
+# The tokenizer those subsets' ids belong to: the sha256 of Qwen3.8-Flash-Next's tokenizer/vocab.json.  A model of
+# another shape with its own draft layer and this tokenizer (Qwen4-35B-A3B) drafts over the same subset.
+DRAFT_VOCAB_SOURCE_SHA256 = "4ba64f0332abcfb0b600b7df1537d1e836e68009d5fb7cdb77339738dc6365c4"
+
+
+def draft_vocab_fits(pack: Path) -> bool:
+    """Whether the pack's tokenizer is the one data/draft_vocab*.bin were made for."""
+    vocab = pack / "tokenizer" / "vocab.json"
+    return vocab.is_file() and hashlib.sha256(vocab.read_bytes()).hexdigest() == DRAFT_VOCAB_SOURCE_SHA256
 
 
 def vision_tokens(asked: int | None, vision: str, earlier: Path) -> int:
@@ -12321,6 +12330,10 @@ def main() -> int:
         ok(f"MTP draft layer: {rt}")
         for line in draft_vocab_note(gpu_expert_vram(gpu), draft_vocab):   # #474: a recommendation, nothing changes
             say("  " + line)
+    elif own_mtp and draft_vocab_fits(pack):
+        # the drafts' head over the subset as Flash-Next's: lossless (the model checks every draft over its whole
+        # head).  Qwen4-35B-A3B on the RX 9070 XT: 231.2 -> 239.8 tok/s at the same output (2026-12-06)
+        refresh_draft_vocab(rt, draft_vocab or "cjk")
 
     # the DFlash2 block drafter: a pinned download packed on this PC (tools/dflash2_fetch.py), fetched for auto (the
     # default) and dflash2. With auto the engine measures the MTP, DFlash2 and no drafter at its start and keeps the
