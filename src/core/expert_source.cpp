@@ -1094,6 +1094,7 @@ bool FileExpertSource::registered_on(int device) const {
 }
 
 void FileExpertSource::close() {
+    prefetch_wait();
     io_stop();
     if (complement_arena_ || xstage_) strata::gpu::device_sync();
     for (auto& o : stage_reg_) {   // before the memory goes, and after that GPU's copies from it
@@ -1521,6 +1522,7 @@ void FileExpertSource::claim_todo(int64_t layer, const int64_t* experts, int64_t
 }
 
 int64_t FileExpertSource::prefetch_begin(int64_t layer, const int64_t* experts, int64_t n) {
+    prefetch_wait();
     if (n <= 0 || layer < 0 || layer >= n_layers_) return 0;
     if (!staged() || (io_fill_ && io_pf_)) {
         prefetch(layer, experts, n);
@@ -1529,13 +1531,43 @@ int64_t FileExpertSource::prefetch_begin(int64_t layer, const int64_t* experts, 
     std::vector<Fill> todo;
     const auto t0 = std::chrono::steady_clock::now();
     claim_todo(layer, experts, n, todo, true);
+    if (todo.empty()) return 0;
+    if (todo.size() < (size_t) n) {
+        pending_keys_.clear();
+        pending_keys_.reserve(todo.size());
+        for (const Fill& f : todo) pending_keys_.push_back(f.layer * n_expert_ + f.e);
+        async_t0_ = t0;
+        const bool dec = tl_decode;
+        async_fill_ = std::thread([this, batch = std::move(todo), dec]() {
+            tl_decode = dec;
+            fill_many(batch);
+        });
+        return (int64_t) pending_keys_.size();
+    }
     fill_many(todo);
-    if (io_pf_ && !todo.empty()) {
+    if (io_pf_) {
         io_crit_us_.fetch_add((uint64_t) std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count(),
                               std::memory_order_relaxed);
         io_crit_n_.fetch_add(1, std::memory_order_relaxed);
     }
     return 0;
+}
+
+bool FileExpertSource::prefetch_pending(int64_t layer, int64_t expert) const {
+    if (pending_keys_.empty()) return false;
+    const int64_t key = layer * n_expert_ + expert;
+    return std::find(pending_keys_.begin(), pending_keys_.end(), key) != pending_keys_.end();
+}
+
+void FileExpertSource::prefetch_wait() {
+    if (!async_fill_.joinable()) return;
+    async_fill_.join();
+    pending_keys_.clear();
+    if (io_pf_) {
+        io_crit_us_.fetch_add((uint64_t) std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - async_t0_).count(),
+                              std::memory_order_relaxed);
+        io_crit_n_.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 bool FileExpertSource::zc_roles(int64_t layer, int64_t expert, const uint8_t** p) {
@@ -3679,6 +3711,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         for (int64_t t = 0; t < n_tok; ++t) act_quant_q8_1(x_f + (size_t) t * W, (int) W, d.act_multi[(size_t) t]);
     }
     const auto c2 = std::chrono::steady_clock::now();
+    int64_t n_pending = 0;
     if (any_cpu) {   // the experts the CPU computes, fetched together (the GGUF in place reads them on several threads)
         static thread_local std::vector<int64_t> miss;
         miss.clear();
@@ -3686,9 +3719,12 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             if (kind[i] == -1 && ids[i] >= 0 && ids[i] < d.n_expert &&
                 std::find(miss.begin(), miss.end(), (int64_t) ids[i]) == miss.end())
                 miss.push_back(ids[i]);
-        if (d.cold_mode == 4 && native) (void) d.src->prefetch_begin(d.layers, miss.data(), (int64_t) miss.size());
+        if (d.cold_mode == 4 && native) n_pending = d.src->prefetch_begin(d.layers, miss.data(), (int64_t) miss.size());
         else d.src->prefetch(d.layers, miss.data(), (int64_t) miss.size());
     }
+    struct DeferredEntry { int64_t t; int64_t e; float* row; };
+    static thread_local std::vector<DeferredEntry> deferred;
+    deferred.clear();
     if (d.cold_mode == 4 && d.zc_fmt.size() < d.jobs_multi.size()) d.zc_fmt.resize(d.jobs_multi.size());   // jobs keep pointers
     int njobs = 0;
     for (int64_t t = 0; t < n_tok; ++t)
@@ -3697,6 +3733,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             const int64_t e = ids[i];
             float* row = out + (size_t) i * W;
             if (e < 0 || e >= d.n_expert) {
+                d.src->prefetch_wait();
                 d.failed = true;
                 d.fail = "a routed expert id is out of range";
                 d.fail_layer = d.layers;
@@ -3715,6 +3752,10 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 continue;
             }
             ++d.cache_refused;
+            if (n_pending > 0 && d.src->prefetch_pending(d.layers, e)) {
+                deferred.push_back({t, e, row});
+                continue;
+            }
             int16_t& jo = d.job_of[(size_t) e];
             // #45: a job takes MAXT tokens, and an id routed twice within a token (the same expert in two of its k
             // slots) can give one expert more: a ninth wrote past act/out/nact into fmt and the pool's per-job arrays,
@@ -3735,6 +3776,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 const bool zc = d.cold_mode == 4 && native && d.src->zc_roles(d.layers, e, zp);
                 const uint8_t* b = zc ? zp[0] : d.src->blob(d.layers, e);
                 if (b == nullptr) {
+                    d.src->prefetch_wait();
                     d.failed = true;
                     d.fail = "the expert source could not produce a blob";
                     d.fail_layer = d.layers;
@@ -3768,6 +3810,40 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     if (njobs > 0) {
         if (native) d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data(), njobs);
         else d.pool->run_split_multi(d.jobs_multi.data(), njobs);
+    }
+    if (n_pending > 0) {
+        d.src->prefetch_wait();
+        if (!deferred.empty()) {
+            int njobs2 = 0;
+            for (const auto& de : deferred) {
+                int16_t& jo = d.job_of[(size_t) de.e];
+                if (jo >= 0 && d.jobs_multi[(size_t) jo].nt >= MAXT) jo = -1;
+                if (jo < 0) {
+                    const uint8_t* b = d.src->blob(d.layers, de.e);
+                    if (b == nullptr) {
+                        d.failed = true;
+                        d.fail = "the expert source could not produce a blob";
+                        d.fail_layer = d.layers;
+                        d.fail_expert = de.e;
+                        ++d.missing;
+                        return;
+                    }
+                    jo = (int16_t) njobs2++;
+                    ExpertJobMulti& nj = d.jobs_multi[(size_t) jo];
+                    nj.blob = b;
+                    nj.nt = 0;
+                    nj.fmt = native && lay.mixed() ? &lay.format(d.layers, de.e) : nullptr;
+                }
+                ExpertJobMulti& jb = d.jobs_multi[(size_t) jo];
+                jb.act[jb.nt] = nullptr;
+                jb.nact[jb.nt] = d.nact_multi[(size_t) de.t].bytes;
+                jb.out[jb.nt] = de.row;
+                ++jb.nt;
+                ++d.multi_entries;
+            }
+            if (njobs2 > 0)
+                d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data(), njobs2);
+        }
     }
     if (d.remote_count > 0 || d.net != nullptr) {
         static thread_local std::string remote_error;

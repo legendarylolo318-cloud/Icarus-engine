@@ -247,6 +247,12 @@ public:
         prefetch(layer, experts, n);
         return 0;
     }
+    /// Whether `(layer, expert)` is still being fetched by the last `prefetch_begin`.
+    virtual bool prefetch_pending(int64_t layer, int64_t expert) const {
+        (void) layer; (void) expert; return false;
+    }
+    /// Wait for any background reads started by `prefetch_begin` to finish.
+    virtual void prefetch_wait() {}
     /// After `prefetch_begin`: the expert's gate, up and down rows in place (`p[3]`), when it was left there.  False:
     /// ask `blob`.
     virtual bool zc_roles(int64_t layer, int64_t expert, const uint8_t** p) { (void) layer; (void) expert; (void) p; return false; }
@@ -833,6 +839,8 @@ public:
     /// Upstream 149 zero-copy: `prefetch`, but an expert of the GGUF read in place whose pages the page cache holds
     /// whole is left in the mapping (`zc_roles`), not assembled into a stage buffer.  Linux only; nothing pending.
     int64_t prefetch_begin(int64_t layer, const int64_t* experts, int64_t n) override;
+    bool prefetch_pending(int64_t layer, int64_t expert) const override;
+    void prefetch_wait() override;
     bool zc_roles(int64_t layer, int64_t expert, const uint8_t** p) override;
     /// CS-T: the GGUF in place asks the OS for the predicted experts' pages (PrefetchVirtualMemory on Windows,
     /// madvise(WILLNEED) elsewhere), skipping the RAM copy's.
@@ -963,6 +971,9 @@ private:
     /// in the mapping (their keys in zc_keys_).
     void claim_todo(int64_t layer, const int64_t* experts, int64_t n, std::vector<Fill>& todo, bool zc);
     std::vector<int64_t> zc_keys_;            ///< the keys the last prefetch_begin left in the mapping
+    std::vector<int64_t> pending_keys_;       ///< keys currently being fetched by async_fill_
+    std::thread async_fill_;                  ///< overlaps cold file reads with ready CPU experts
+    std::chrono::steady_clock::time_point async_t0_{};
     std::atomic<int64_t> zc_count_{0};
     // ---- the Linux I/O path (set_io_prefetch)
     bool io_pf_ = false;
