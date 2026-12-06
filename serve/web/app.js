@@ -343,8 +343,9 @@ function renderHelpers(list) {
       <div class="helper-row__body helper-row__body--kv"${open ? "" : " hidden"}>${kvs(lines)}</div>
     </div>`;
   };
-  // a paired helper: its verdict, what the worker reported when it was last ok, its live tiles when the
-  // engine also reports stats for that address, and the two actions (re-probe now / remove from the list)
+  // a paired helper: its verdict, what the worker reported when it was last ok, memory tiles (the engine's
+  // live stats when it has them, else the probe's free amounts - so a paired PC shows stats whether or not
+  // the engine offloads experts to it), and the two actions (re-probe now / remove from the list)
   const pairRow = (p, live) => {
     const addr = p.address;
     const open = helperOpen.has(addr);
@@ -353,8 +354,6 @@ function renderHelpers(list) {
       if (p.rtt_ms != null) lines.push([tr("mon.detailRtt", "Round trip"), `${Number(p.rtt_ms).toFixed(1)} ms`]);
       if (p.mb_s != null) lines.push([tr("mon.detailLink", "Link"), `${Math.round(p.mb_s)} MB/s`]);
       if (p.expert_gb != null) lines.push([tr("mon.detailExperts", "Can hold"), `${p.expert_gb} GB`]);
-      if (p.ram_free_gb != null) lines.push([tr("mon.detailRam", "Free RAM"), `${p.ram_free_gb} GB`]);
-      if (p.vram_free_gb != null) lines.push([tr("mon.detailVram", "Free VRAM"), `${p.vram_free_gb} GB`]);
       if (p.too_slow) lines.push([tr("mon.detailSlow", "Link"), tr("mon.detailSlowNote", "too slow to be worth using")]);
     } else if (p.detail) {
       lines.push([tr("mon.detailWhy", "Detail"), String(p.detail)]);
@@ -363,10 +362,20 @@ function renderHelpers(list) {
       <button type="button" class="st-btn st-btn--secondary" data-recheck="${esc(addr)}">${esc(tr("mon.recheck", "Check again"))}</button>
       <button type="button" class="st-btn st-btn--danger" data-unpair="${esc(addr)}">${esc(tr("mon.unpair", "Remove"))}</button>
     </div>`;
+    // the engine's own stats when it has them (used/total bars); else the probe's free amounts, so a paired
+    // PC shows its load whether or not the engine uses it as a helper (the user's call, 2026-12-06)
+    const probeTile = (label, bytes) => `
+    <div class="usage-cell">
+      <div class="usage-cell__head"><span class="usage-cell__label">${esc(label)}</span><span class="usage-cell__value">${bytes == null ? "–" : `${gb(bytes)} GB`}</span></div>
+      <div class="usage-cell__sub">${esc(tr("mon.probeNote", "the worker's last report"))}</div>
+    </div>`;
     const tiles = live
       ? tile(live.gpu_name || tr("mon.helperPc", "Helper PC"), num(live.vram_used), num(live.vram_total), null)
         + tile("RAM", num(live.ram_used), num(live.ram_total), `${helperId(live.address)}-ram`)
-      : "";
+      : p.state === "ok" && (num(p.vram_free) != null || num(p.ram_free) != null)
+        ? probeTile(tr("mon.detailVram", "Free VRAM"), num(p.vram_free))
+          + probeTile(tr("mon.detailRam", "Free RAM"), num(p.ram_free))
+        : "";
     return `<div class="helper-row" data-addr="${esc(addr)}">
       <button type="button" class="helper-row__head" aria-expanded="${open ? "true" : "false"}">
         <span class="helper-row__title">${esc(tr("mon.helperPc", "Helper PC"))}</span>
@@ -377,7 +386,8 @@ function renderHelpers(list) {
       <div class="helper-row__body"${open ? "" : " hidden"}>
         ${lines.length ? `<div class="helper-row__kvs">${kvs(lines)}</div>` : ""}
         ${live ? `<div class="muted small helper-row__gpu">${esc(live.gpu_name || "")}</div>`
-               : `<div class="muted small" style="grid-column:1/-1">${esc(tr("mon.noLiveStats", "no live stats - the helper's engine is not running"))}</div>`}
+               : tiles ? ""
+               : `<div class="muted small" style="grid-column:1/-1">${esc(tr("mon.noLiveStats", "no stats right now"))}</div>`}
         ${tiles}
         ${acts}
       </div>
