@@ -302,8 +302,8 @@ void mmvq_tune(const void* weights, int n_in, int n_out, void* stream, const Reg
     });
 }
 
-// the pair in one launch where launch_n would take launch_row (a row of at most 10 steps; exact multi-column
-// layout); false, launching nothing, otherwise
+// the pair in one launch when both matrices select the same layout (launch_row, or launch_kernel with ROWS=1);
+// false, launching nothing, otherwise
 template<typename F>
 bool mmvq_pair(const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2, int n_in, int n_out, int ncols,
                void* stream, int n_out2 = 0) {
@@ -316,19 +316,39 @@ bool mmvq_pair(const void* w1, const void* w2, const void* x_q8_1, float* y1, fl
     validate_pointer(y1);
     validate_pointer(y2);
     auto& q = validate_stream(stream);
-    if ((ncols > 1 && !g_multi_exact) || !row_layout<F>(q, stream, w1, x_q8_1, y1, n_in, n_out)) return false;
-    switch (ncols) {
-        case 1: launch_row<F, 1, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
-        case 2: launch_row<F, 2, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
-        case 3: launch_row<F, 3, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
-        case 4: launch_row<F, 4, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
-        case 5: launch_row<F, 5, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
-        case 6: launch_row<F, 6, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
-        case 7: launch_row<F, 7, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
-        case 8: launch_row<F, 8, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
-        default: return false;   // (a wider window: the two products' own launches)
+    if (ncols > 1 && !g_multi_exact) return false;
+    const bool row1 = row_layout<F>(q, stream, w1, x_q8_1, y1, n_in, n_out);
+    const bool row2 = (m2 == n_out) ? row1 : row_layout<F>(q, stream, w2, x_q8_1, y2, n_in, m2);
+    if (row1 && row2) {
+        switch (ncols) {
+            case 1: launch_row<F, 1, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
+            case 2: launch_row<F, 2, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
+            case 3: launch_row<F, 3, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
+            case 4: launch_row<F, 4, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
+            case 5: launch_row<F, 5, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
+            case 6: launch_row<F, 6, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
+            case 7: launch_row<F, 7, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
+            case 8: launch_row<F, 8, 8>(q, w1, x_q8_1, y1, n_in, n_out, w2, y2, m2); break;
+            default: return false;
+        }
+        return true;
     }
-    return true;
+    if (!row1 && !row2 && n_in / F::DIV >= F::BPI) {
+        const std::size_t groups = std::size_t(n_out) + std::size_t(m2);
+        switch (ncols) {
+            case 1: launch_kernel<F, 1, WARPS, 1>(q, w1, x_q8_1, y1, n_in, n_out, groups, w2, y2, m2); break;
+            case 2: launch_kernel<F, 2, WARPS, 1>(q, w1, x_q8_1, y1, n_in, n_out, groups, w2, y2, m2); break;
+            case 3: launch_kernel<F, 3, WARPS, 1>(q, w1, x_q8_1, y1, n_in, n_out, groups, w2, y2, m2); break;
+            case 4: launch_kernel<F, 4, WARPS, 1>(q, w1, x_q8_1, y1, n_in, n_out, groups, w2, y2, m2); break;
+            case 5: launch_kernel<F, 5, WARPS, 1>(q, w1, x_q8_1, y1, n_in, n_out, groups, w2, y2, m2); break;
+            case 6: launch_kernel<F, 6, WARPS, 1>(q, w1, x_q8_1, y1, n_in, n_out, groups, w2, y2, m2); break;
+            case 7: launch_kernel<F, 7, WARPS, 1>(q, w1, x_q8_1, y1, n_in, n_out, groups, w2, y2, m2); break;
+            case 8: launch_kernel<F, 8, WARPS, 1>(q, w1, x_q8_1, y1, n_in, n_out, groups, w2, y2, m2); break;
+            default: return false;
+        }
+        return true;
+    }
+    return false;
 }
 
 template<typename F>
@@ -558,6 +578,10 @@ bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void*
     case 2: return mmvq_pair<Q40Traits>(w1, w2, x_q8_1, y1, y2, n_in, n_out, ncols, stream, n_out2);
     case 6: return mmvq_pair<Q50Traits>(w1, w2, x_q8_1, y1, y2, n_in, n_out, ncols, stream, n_out2);
     case 8: return mmvq_pair<Q80Traits>(w1, w2, x_q8_1, y1, y2, n_in, n_out, ncols, stream, n_out2);
+    case 10: return mmvq_pair<Q2KTraits>(w1, w2, x_q8_1, y1, y2, n_in, n_out, ncols, stream, n_out2);
+    case 11: return mmvq_pair<Q3KTraits>(w1, w2, x_q8_1, y1, y2, n_in, n_out, ncols, stream, n_out2);
+    case 12: return mmvq_pair<Q4KTraits>(w1, w2, x_q8_1, y1, y2, n_in, n_out, ncols, stream, n_out2);
+    case 13: return mmvq_pair<Q5KTraits>(w1, w2, x_q8_1, y1, y2, n_in, n_out, ncols, stream, n_out2);
     case 20: return mmvq_pair<IQ4NLTraits>(w1, w2, x_q8_1, y1, y2, n_in, n_out, ncols, stream, n_out2);
     case 14: return mmvq_pair<Q6KTraits>(w1, w2, x_q8_1, y1, y2, n_in, n_out, ncols, stream, n_out2);
     case kNativeQ6KRows:
@@ -565,7 +589,8 @@ bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void*
     case kNativeQ8Rows:
         return native_q8_0_rows_ok(n_in) && mmvq_pair<Q80RowTraits>(w1, w2, x_q8_1, y1, y2, n_in, n_out, ncols, stream, n_out2);
     case 23: return mmvq_pair<IQ4XSTraits>(w1, w2, x_q8_1, y1, y2, n_in, n_out, ncols, stream, n_out2);
-    default: return false;   // the K-quants' and i-quants' own kernels: two launches
+    case 42: return mmvq_pair<Q20Traits>(w1, w2, x_q8_1, y1, y2, n_in, n_out, ncols, stream, n_out2);
+    default: return false;   // the i-quants' own kernels: two launches
     }
 }
 

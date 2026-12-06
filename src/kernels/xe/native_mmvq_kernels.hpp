@@ -509,9 +509,9 @@ inline float warp_sum(const sycl::sub_group& sg, float x) {
 
 template<typename F, int NCOLS, int NW, int ROWS>
 sycl::event launch_kernel(sycl::queue& q, const void* weights, const void* x_q8_1, float* y, int n_in, int n_out,
-                          size_t groups) {
-    const auto* w = static_cast<const typename F::Block*>(weights);
+                          size_t groups, const void* weights2 = nullptr, float* y2 = nullptr, int n_out2 = 0) {
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
+    const int m2 = weights2 ? (n_out2 > 0 ? n_out2 : n_out) : 0;
     constexpr int PW = NW - 1 > 0 ? NW - 1 : 1;
     return q.submit([&](sycl::handler& h) {
         sycl::local_accessor<float, 1> partial(sycl::range<1>(PW * NCOLS * ROWS * WARP), h);
@@ -521,7 +521,19 @@ sycl::event launch_kernel(sycl::queue& q, const void* weights, const void* x_q8_
             const sycl::sub_group sg = it.get_sub_group();
             const int ty = (int) sg.get_group_linear_id(), tx = (int) sg.get_local_linear_id();
             const int tid = WARP * ty + tx;
-            const int row0 = ROWS * (int) it.get_group(0);
+            int row0 = ROWS * (int) it.get_group(0);
+            const void* wsrc = weights;
+            float* ydst = y;
+            int n_out_cur = n_out;
+            if constexpr (ROWS == 1) {
+                if (weights2 != nullptr && row0 >= n_out) {
+                    row0 -= n_out;
+                    wsrc = weights2;
+                    ydst = y2;
+                    n_out_cur = m2;
+                }
+            }
+            const auto* w = static_cast<const typename F::Block*>(wsrc);
             const int blocks_per_row = n_in / F::DIV;
             const int x_stride = n_in / Q8K;                   // Q8_1 blocks per activation column
             float tmp[NCOLS][ROWS] = {};
@@ -532,10 +544,10 @@ sycl::event launch_kernel(sycl::queue& q, const void* weights, const void* x_q8_
                 for (int i = 0; i < ROWS; ++i) {
                     // The source assumes allocator padding for partial row groups. This
                     // guard preserves every valid row's math without an out-of-bounds read.
-                    if (row0 + i < n_out) {
+                    if (row0 + i < n_out_cur) {
                         typename F::W wv;
                         if constexpr (requires { F::load_row; })
-                            wv = F::load_row(static_cast<const uint8_t*>(weights), row0 + i, kbx, blocks_per_row, kqs);
+                            wv = F::load_row(static_cast<const uint8_t*>(wsrc), row0 + i, kbx, blocks_per_row, kqs);
                         else
                             wv = F::load(w + std::size_t(row0 + i) * blocks_per_row + kbx, kqs);
                         #pragma unroll
@@ -561,7 +573,7 @@ sycl::event launch_kernel(sycl::queue& q, const void* weights, const void* x_q8_
                 for (int i = 0; i < ROWS; ++i) {
                     for (int l = 0; l < NW - 1; ++l) tmp[j][i] += at(l, j, i, tx);
                     tmp[j][i] = warp_sum(sg, tmp[j][i]);
-                    if (tx == i && row0 + i < n_out) y[std::size_t(j) * n_out + row0 + i] = tmp[j][i];
+                    if (tx == i && row0 + i < n_out_cur) ydst[std::size_t(j) * n_out_cur + row0 + i] = tmp[j][i];
                 }
             }
         });
