@@ -344,6 +344,9 @@ struct GpuPlanSink {
     /// kernel reads the mapped arena directly; 2 = a copy kernel stages it inside the graph.  For 1 and 2 `ptr2`
     /// holds the arena's device alias.
     int pcie_mode = 0;
+    /// False when the PCIe split is disabled or measured zero for all miss counts: the window graph skips the
+    /// empty PCIe-share wait/fetch/grouped launches completely.
+    bool pcie_enabled = true;
 };
 
 struct PcieSplitTimes;

@@ -383,10 +383,19 @@ bool pcie_min1_worth(ExpertDispatch& d, int64_t n_layers, std::string& why) {
 
 bool setup_pcie_split(ExpertDispatch& d, int64_t n_layers, PcieSplitTimes& t, bool overlap, const char* keep, double frac,
                       const char* who) {
+    static const bool pcie_skip_on = [] {
+        const char* v = strata::env_get("PCIE_GRAPH_SKIP");
+        return v == nullptr || v[0] != '0';
+    }();
     std::string why;
     if (keep == nullptr && !measure_pcie_split(d, n_layers, t, why)) keep = why.c_str();
     if (keep != nullptr) {
         std::fprintf(stderr, "%s: PCIe split: the share %.2f of the missed experts (%s)\n", who, frac, keep);
+        if (pcie_skip_on && frac <= 0.0 && d.pcie_num <= 0 && d.plan != nullptr) {
+            d.plan->pcie_enabled = false;
+            std::fprintf(stderr, "%s: PCIe share is 0: skipping empty PCIe-share launches in verify windows "
+                                 "(XESTRATA_PCIE_GRAPH_SKIP=0 keeps them)\n", who);
+        }
         // a fixed share rounds to 0 at one or two misses a layer: decide once whether the lane's floor pays
         if (frac > 0.0 && g_pcie_min1.load(std::memory_order_relaxed) < 0 && strata::env_auto("PCIE_MIN1") < 0) {
             why.clear();
@@ -401,11 +410,26 @@ bool setup_pcie_split(ExpertDispatch& d, int64_t n_layers, PcieSplitTimes& t, bo
     d.pcie_split = &t;
     d.pcie_overlap = overlap;
     std::string row;
-    for (int f = 1; f <= 16; ++f) row += " " + std::to_string(pcie_split_m(t, overlap, f, f));
+    bool any_pcie = false;
+    PcieSplitTimes t_margin = t;
+    t_margin.c *= 1.8;
+    t_margin.cb *= 1.8;
+    for (int f = 1; f <= 16; ++f) {
+        const int m = pcie_split_m(t, overlap, f, f);
+        row += " " + std::to_string(m);
+        if (m > 0 || pcie_split_m(t_margin, overlap, f, f) > 0) any_pcie = true;
+    }
     std::fprintf(stderr, "%s: PCIe split, measured: an expert %.3f ms on the CPU (%.3f beside the link), %.3f ms over "
                          "PCIe (%.3f beside the CPU), %.3f ms on the GPU, layer %lld -> of 1..16 missed experts (as "
                          "many hits) PCIe takes%s%s\n",
                  who, t.c, t.cb, t.p, t.pb, t.q, (long long) t.layer, row.c_str(), overlap ? " (beside the hits)" : "");
+    if (pcie_skip_on && !any_pcie && d.plan != nullptr) {
+        d.pcie_num = 0;
+        d.pcie_split = nullptr;
+        d.plan->pcie_enabled = false;
+        std::fprintf(stderr, "%s: PCIe split is 0 for all miss counts: skipping empty PCIe-share launches in verify "
+                             "windows (XESTRATA_PCIE_GRAPH_SKIP=0 keeps them)\n", who);
+    }
     return true;
 }
 

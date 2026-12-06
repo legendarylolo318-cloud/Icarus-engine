@@ -766,7 +766,8 @@ bool MoeWindow::experts(int64_t layer, uint32_t ring, int grp, int groups, int t
             native_expert_grouped(L, gp, gs, gn, p_dst, p_tok, cap, cap, xlq, hit_scratch_, yl, cs, grid, lat_a_mode8_);
         };
         try {
-            const bool fb = mode.fetch_side != nullptr && !mode.resident;
+            const bool do_pcie = sink_.pcie_enabled && !mode.resident;
+            const bool fb = mode.fetch_side != nullptr && do_pcie;
             if (fb) {
                 if (!strata::gpu::stream_fork(cs, mode.fetch_side)) {
                     err = std::string("moe window fetch branch: ") + strata::gpu::last_error();
@@ -776,7 +777,7 @@ bool MoeWindow::experts(int64_t layer, uint32_t ring, int grp, int groups, int t
             }
             grouped_lat(p_ptr, p_start, p_counts, cap);
             stamp(20);
-            if (!mode.resident) {
+            if (do_pcie) {
                 if (fb) {
                     if (!strata::gpu::stream_join(cs, mode.fetch_side)) {
                         err = std::string("moe window fetch branch: ") + strata::gpu::last_error();
@@ -841,7 +842,8 @@ bool MoeWindow::experts(int64_t layer, uint32_t ring, int grp, int groups, int t
     try {
         // on a side branch beside the VRAM hits: the fetch waits on the link, the hits on the GPU (the fetch kernel
         // leaves the hits their work-groups)
-        const bool fb = mode.fetch_side != nullptr && !mode.resident;
+        const bool do_pcie = sink_.pcie_enabled && !mode.resident;
+        const bool fb = mode.fetch_side != nullptr && do_pcie;
         if (fb) {
             if (!strata::gpu::stream_fork(cs, mode.fetch_side)) {
                 err = std::string("moe window fetch branch: ") + strata::gpu::last_error();
@@ -855,16 +857,18 @@ bool MoeWindow::experts(int64_t layer, uint32_t ring, int grp, int groups, int t
             copy_or_zero_from_mapped(parts, ymiss, (long long) n * K * N, skip, ring, cs);
             return true;
         }
-        if (fb) {
-            if (!strata::gpu::stream_join(cs, mode.fetch_side)) {
-                err = std::string("moe window fetch branch: ") + strata::gpu::last_error();
-                return false;
+        if (do_pcie) {
+            if (fb) {
+                if (!strata::gpu::stream_join(cs, mode.fetch_side)) {
+                    err = std::string("moe window fetch branch: ") + strata::gpu::last_error();
+                    return false;
+                }
+            } else {
+                pcie_share(cs);
             }
-        } else {
-            pcie_share(cs);
+            stamp(21);
+            grouped(p_ptr2, p_start2, p_counts + 2, kPcieGroupRows);
         }
-        stamp(21);
-        grouped(p_ptr2, p_start2, p_counts + 2, kPcieGroupRows);
         stamp(22);
         if (dp) {   // no CPU share when the device planned the group: its rows are zeros
             if (!segmented_) wait_flag_ge_or(m_flag_, ring, skip, cs);

@@ -3541,7 +3541,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             if (standin >= 0) nmiss = 0;
         }
         // the layer's RAM can be read over PCIe (its first expert may be in VRAM, outside a RAM copy of the others)
-        const bool pcie_ok = d.pcie_num > 0 && d.src->pcie_layer(d.layers);
+        const bool pcie_ok = d.pcie_num > 0 && d.plan->pcie_enabled && d.src->pcie_layer(d.layers);
         // from the times measured at start (pcie_split_m); else the share pcie_num/256
         int m = !pcie_ok ? 0
                 : d.pcie_split != nullptr ? pcie_split_m(*d.pcie_split, d.pcie_overlap, nmiss, std::max(0, nd - nmiss))
