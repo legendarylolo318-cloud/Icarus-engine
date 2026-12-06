@@ -138,6 +138,7 @@ PlainModel::~PlainModel() {
         return;
     }
     next_.clear();   // the later stages read the root's experts and pool
+    lookahead_.reset();   // stop before freeing the expert source it warms
     const OnDevice on(dev_);
     if (route_dump_ != nullptr && root_ == this) std::fclose(route_dump_);
     if (swap_cs_ != nullptr) strata::gpu::stream_sync(swap_cs_);
@@ -2356,6 +2357,41 @@ bool PlainModel::open_experts(std::string& err) {
     disp_.host_res = res_.data();
     disp_.plan = win_.sink();
     disp_.pcie_num = 0;
+    if (root_ == this && src_ != nullptr && src_->warms() && opt_.split_at.empty() && moe_trunk_ > 1 &&
+        [] { const char* v = strata::env_get("LOOKAHEAD"); return v == nullptr || std::strtol(v, nullptr, 10) != 0; }()) {
+        const int64_t N = s.n_embd;
+        std::vector<std::vector<uint16_t>> routers((size_t) moe_trunk_);
+        std::vector<float> tmp((size_t) (E * N));
+        bool ok = true;
+        for (int64_t l = lb_; l < le_ && ok; ++l) {
+            if (!s.layer_routes(l)) continue;
+            const int64_t ml = s.moe_index(l);
+            const Block& b = blocks_[(size_t) (l - lb_)];
+            if (ml < 0 || ml >= moe_trunk_ || b.router == nullptr) { ok = false; break; }
+            ok = strata::gpu::copy(tmp.data(), b.router, tmp.size() * sizeof(float));
+            if (!ok) break;
+            auto& dst = routers[(size_t) ml];
+            dst.resize(tmp.size());
+            for (size_t i = 0; i < tmp.size(); ++i) {
+                uint32_t bits = 0;
+                std::memcpy(&bits, &tmp[i], 4);
+                dst[i] = (uint16_t) ((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
+            }
+        }
+        const char* kv = strata::env_get("LOOKAHEAD_K");
+        const int lk = kv ? (int) std::strtol(kv, nullptr, 10) : (int) s.n_expert_used;
+        std::string lerr;
+        auto la = std::make_unique<RouterLookahead>();
+        if (ok && la->start(std::move(routers), N, E, lk, src_, lerr)) {
+            if (const char* dv = strata::env_get("IO_PREFETCH_DEPTH"); dv != nullptr && std::strtol(dv, nullptr, 10) > 0)
+                la->set_depth((int) std::strtol(dv, nullptr, 10));
+            else if (complement_ != nullptr && complement_->io_prefetch())
+                la->set_depth(2);
+            lookahead_ = std::move(la);
+            disp_.lookahead = lookahead_.get();
+            std::fprintf(stderr, "icarus plain: routing-aware prefetch of the file tier on (the next layer's router)\n");
+        }
+    }
     if (opt_.adapt_every > 0 && opt_.adapt_swaps > 0) {
         disp_.usage.assign((size_t) (L * E), 0.0f);
         // the counts from the rows a window keeps (after_rows), as Qwen3.8-Flash-Next's: the trunk's routing kept

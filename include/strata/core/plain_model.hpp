@@ -1204,6 +1204,7 @@ private:
     strata::kernels::cpu::ExpertPool* pool_ = nullptr;
     ExpertCache cache_;
     ExpertDispatch disp_;
+    std::unique_ptr<RouterLookahead> lookahead_;
     MoeWindow win_;
     std::vector<int32_t> res_;                    ///< [moe layer][expert] slot or -1
     std::vector<std::vector<int32_t>> free_;      ///< per moe layer, its free slots
