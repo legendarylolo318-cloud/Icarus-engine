@@ -730,9 +730,11 @@ def install(svc, cfg, body):
 
 def model_load(svc, cfg, body):
     """POST /models/load {"id": …}: bring a listed model up.  The active model loads on this server; another
-    model is delegated to the run config's `model_switcher` when one is set, and otherwise answered with the
-    setup.py start that would perform it (setup builds the run config and this server holds the port, so a
-    swap from inside is not safe - setup's attach_running refuses a second server on a busy one)."""
+    model is delegated to the run config's `model_switcher` when one is set, and otherwise swapped in place
+    by router_swap.start_swap: find the target's run config, validate it before anything is touched, answer
+    200 {"status": "swapping"}, then drain, close the engine and os.execv this process into it (the PID
+    survives, so the setup.py parent never notices). When the model was never set up through setup.py - and
+    only setup.py knows how to build its run config - start_swap still answers 501 naming that command."""
     mid = str(body.get("id") or "").strip()
     if not mid:
         return 400, {"ok": False, "error": {"message":
@@ -760,14 +762,11 @@ def model_load(svc, cfg, body):
             return 200, {"ok": True, "status": "switching", "switcher": res.get("result", res)}
         except (OSError, ValueError) as e:
             return 502, {"ok": False, "error": {"message": f"the model switcher did not answer ({e})"}}
-    path = str(row.get("path") or "")
-    if row.get("family") == "pack":
-        start = f"python3 setup.py --setup --pack {path or '<its pack folder>'}"
-    else:
-        start = f"python3 setup.py --setup --gguf {path or '<its GGUF>'}"
-    return 501, {"ok": False, "error": {"message": (
-        f"swapping to {row.get('title') or mid} needs a server restart: stop this server and start it with "
-        f"{start}, or set the run config's model_switcher to let the host perform the swap")}}
+    # no switcher configured: swap in place (router-mode step 1). router_swap finds the target's run
+    # config and validates it BEFORE anything is touched - a bad target answers 503 while the old model
+    # still serves; a model setup.py never built a config for still gets the 501 naming that command.
+    from serve import router_swap                      # function level: net_pool <-> router_swap, one way
+    return router_swap.start_swap(svc, cfg, mid, rows=reg["models"])
 
 
 def model_unload(svc):
