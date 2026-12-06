@@ -1998,6 +1998,9 @@ if(STRATA_NATIVE_EXPERTS)
                               PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
   set_property(SOURCE src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/tq_avx2.cpp
                APPEND PROPERTY COMPILE_DEFINITIONS ${_strata_avxvnni})
+if(NOT WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(strata_kernels_cpu PRIVATE -falign-functions=32 -falign-loops=32)
+endif()
   target_link_libraries(strata_kernels_cpu PUBLIC ggml-cpu ggml-base)
   target_compile_definitions(strata_kernels_cpu PUBLIC STRATA_NATIVE_EXPERTS=1)
   # Routed experts on another machine over TCP (docs: NETWORK_MOE_RECON.md): the worker, the host's client, and a
