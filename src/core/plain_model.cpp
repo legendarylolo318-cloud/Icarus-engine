@@ -2932,6 +2932,15 @@ void PlainModel::finish_experts() {
         if ((st->complement_ != nullptr && st->complement_->complement_pinned()) || (in_ram_ && st != this))
             st->pinned_split();
     }
+    static const bool pcie_skip_on = [] {
+        const char* v = strata::env_get("PCIE_GRAPH_SKIP");
+        return v == nullptr || v[0] != '0';
+    }();
+    for (PlainModel* st : chain()) {
+        if (pcie_skip_on && st->disp_.plan != nullptr && st->disp_.pcie_split == nullptr && st->disp_.pcie_num <= 0
+                && st->pcie_probe_ < 0)
+            st->disp_.plan->pcie_enabled = false;
+    }
     for (PlainModel* st : chain()) {
         const OnDevice on(st->dev_);
         std::fprintf(stderr, "icarus plain: %lld MoE layers x %lld experts, %lld VRAM slots (%lld a layer, %.2f GiB), "
