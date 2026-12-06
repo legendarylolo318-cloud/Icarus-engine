@@ -755,18 +755,46 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
     int64_t H = cfg_.fmt.empty() ? 0 : cfg_.fmt[0].n_embd;
     platform::Sha256Digest layout = layout_fingerprint(cfg_.fmt);
     bool greeted = false;
+    bool mid_window = false;
+    double gap_ema_us = 400.0;
+    Clock::time_point last_reply{};
+    static const bool worker_spin = [] {
+        const char* v = strata::env_get("NET_WORKER_SPIN");
+        return v == nullptr || v[0] != '0';
+    }();
     const auto opened = Clock::now();
     while (!stop.load()) {
-        if (!s.wait_readable(100)) {
+        int spin_us = 0;
+        if (mid_window && worker_spin) {
+            spin_us = (int) std::clamp(gap_ema_us * 1.5, 100.0, 2000.0);
+            const auto deadline = Clock::now() + std::chrono::microseconds(spin_us);
+            bool ready = false;
+            while (!stop.load()) {
+                if (s.wait_readable(0)) { ready = true; break; }
+                if (Clock::now() >= deadline) break;
+            }
+            if (ready) {
+                const double gap_us = std::chrono::duration<double, std::micro>(Clock::now() - last_reply).count();
+                if (gap_us < 10000.0) gap_ema_us = 0.9 * gap_ema_us + 0.1 * gap_us;
+            } else {
+                mid_window = false;   // fell past active inter-layer window: drop to blocking wait
+                spin_us = 0;
+            }
+        }
+        if (spin_us == 0 && !s.wait_readable(100)) {
             if (greeted || ms_since(opened) < 5000) continue;
             err = "no Hello within 5 s";   // it would keep other hosts out
             return false;
         }
         Header h;
-        if (!recv_msg(s, h, in, err)) {
+        if (spin_us > 0) s.set_spin_us(spin_us);
+        const bool got = recv_msg(s, h, in, err);
+        if (spin_us > 0) s.set_spin_us(0);
+        if (!got) {
             if (err != "connection closed") send_error(s, 0, err);
             return false;
         }
+        mid_window = false;
         Reader r{in.data(), in.size()};
         if (h.type == (uint16_t) Msg::Bye) return true;
         if (h.type == (uint16_t) Msg::Hello) {
@@ -996,6 +1024,8 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
         else std::memcpy(out.data() + o, partial.data(), partial.size() * sizeof(float));
         if (!send_msg(s, out, Msg::Result, h.window, err)) return false;
         ++requests_;
+        mid_window = (int) layer + 1 < cfg_.n_layers;
+        last_reply = Clock::now();
     }
     return true;
 }
