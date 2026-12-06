@@ -2145,6 +2145,20 @@ bool PlainModel::open_experts(std::string& err) {
             if (const char* v = strata::env_get("FETCH_THREADS"))   // the prompt's read-ahead threads, as generate.cpp
                 if (const long n = std::strtol(v, nullptr, 10); n > 0) file->set_fetch_threads((int) std::min<long>(n, 256));
             if (!file->open(std::string(), L, E, err)) return false;
+            const char* io_pf_env = strata::env_get("IO_PREFETCH");
+            const bool io_pf_default = (io_pf_env == nullptr || io_pf_env[0] == '\0') && file->linux_io_defaults();
+            if (io_pf_default || (io_pf_env != nullptr && std::strtol(io_pf_env, nullptr, 10) != 0)) {
+                const char* th = strata::env_get("IO_PF_THREADS");
+                file->set_io_prefetch(true, th != nullptr ? (int) std::strtol(th, nullptr, 10) : 0);
+                if (file->io_prefetch())
+                    std::fprintf(stderr, "icarus plain: file tier (Linux%s): io prefetch with whole-blob preads on %s I/O "
+                                         "threads, decode read-ahead %s\n",
+                                 io_pf_default ? " defaults" : ", XESTRATA_IO_PREFETCH=1",
+                                 th != nullptr ? th : "8",
+                                 file->gate_on() ? "gated" : "always");
+            } else if (const char* sv = strata::env_get("IO_STATS"); sv != nullptr && std::strtol(sv, nullptr, 10) != 0) {
+                file->set_io_stats(true);
+            }
             src_own_ = std::move(file);
         }
         src_ = src_own_.get();
@@ -2385,7 +2399,7 @@ bool PlainModel::open_experts(std::string& err) {
         if (ok && la->start(std::move(routers), N, E, lk, src_, lerr)) {
             if (const char* dv = strata::env_get("IO_PREFETCH_DEPTH"); dv != nullptr && std::strtol(dv, nullptr, 10) > 0)
                 la->set_depth((int) std::strtol(dv, nullptr, 10));
-            else if (complement_ != nullptr && complement_->io_prefetch())
+            else if (auto* fsrc = dynamic_cast<FileExpertSource*>(src_); fsrc != nullptr && fsrc->io_prefetch())
                 la->set_depth(2);
             lookahead_ = std::move(la);
             disp_.lookahead = lookahead_.get();
