@@ -77,6 +77,8 @@ struct MoeExpertsMode {
     const float* had_signs = nullptr;
     /// Called while recording at the stages the verify window's profile stamps (19 to 23).
     std::function<void(int)> stamp;
+    /// Caller calls `combine` right after `experts`: read CPU-miss rows directly from mapped ymiss inside combine.
+    bool fuse_mapped_combine = false;
 };
 
 class MoeWindow {
@@ -308,6 +310,7 @@ private:
     int32_t* lat_u_mmq_ids_ = nullptr; ///< group-order row -> its route (the quantize and the product's dst map)
     int32_t* lat_u_mmq_bounds_ = nullptr;  ///< the G groups' entry bounds (G + 1)
     std::unique_ptr<strata::prefill::mmq::Context> lat_mmq_ctx_;
+    int mapped_combine_grp_ = -1;  ///< group whose mapped ymiss copy is folded into combine()
 };
 
 }  // namespace strata::core

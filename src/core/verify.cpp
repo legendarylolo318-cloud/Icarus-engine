@@ -1530,6 +1530,7 @@ bool Verifier::record_window(int T, strata::gpu::Stream cs, std::string& err) {
         mode.rows_only = dec_batch;
         mode.fetch_side = fetch_branch_ ? fetch_side_ : nullptr;   // the PCIe share's fetch beside the VRAM hits
         mode.had_signs = had_sh_;
+        mode.fuse_mapped_combine = dec_batch && n > 1;
         if (prof_on_ && grp == 0) mode.stamp = [&stamp, l, grp](int i) { stamp(l, i, grp); };
         if (!win_.experts(l, ring, grp, G, tb, n, cs, err, mode)) return false;
         if (dec_batch && n > 1) {   // one launch for the window's rows

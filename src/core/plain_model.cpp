@@ -4488,6 +4488,7 @@ bool PlainModel::moe_experts(int64_t ml, int T, uint32_t ring, std::vector<strat
     }
     MoeExpertsMode mode;
     mode.resident = res_rec_;
+    mode.fuse_mapped_combine = true;
     return win_.experts(ml, ring, 0, 1, 0, T, cs, err, mode);
 }
 
