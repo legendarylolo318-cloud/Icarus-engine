@@ -4312,8 +4312,14 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
             vc = kr + NKV * HD;
         } else {
             proj(b.q, hn_, qfull_, T, false);
-            proj(b.k, hn_, kraw_, T, false);
-            proj(b.v, hn_, vcur_, T, false);
+            const bool kv_paired = b.k.type == b.v.type && b.k.n_in == b.v.n_in && b.k.n_out == b.v.n_out &&
+                                   q8_in(b.k) &&
+                                   k::native_mmvq_pair(b.k.type, b.k.data, b.v.data, xq_, kraw_, vcur_, (int) b.k.n_in,
+                                                       (int) b.k.n_out, T, cs);
+            if (!kv_paired) {
+                proj(b.k, hn_, kraw_, T, false);
+                proj(b.v, hn_, vcur_, T, false);
+            }
         }
         k::native_qsa_rms_norm_rope(qfull_, (int) ((has_gate_ ? 2 : 1) * HD), b.q_norm, qcur_, (int) (T * NH), (int) HD,
                                     (int) s.rope_dims, eps, rs, pos_q, cs);
@@ -4386,6 +4392,7 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
             proj(b.o, attn_, mix_, T, true);
         }
     }
+    const float* post_add = nullptr;
     if (mhc) {
         k::glm5_hc_post(mix_, g_hs_, g_post_, g_comb_, g_hs_, N, T, cs, 2);
         route(b.hc_ffn_fn, b.hc_ffn_bias);
@@ -4393,19 +4400,22 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
         k::native_qsa_rms_norm_weighted(mix_, b.attn_post, hn_, (int) N, T, eps, cs);
         k::add_inplace(x_, hn_, (int64_t) T * N, cs);
     } else {
-        k::add_inplace(x_, mix_, (int64_t) T * N, cs);
+        post_add = mix_;
     }
 
     if (dense_) {   // qwen35's FFN: the shared expert's products, from the norm's q8_1 rows where the weights take them
         const bool q8 = q8_in(b.sh_gate) && q8_in(b.sh_up) && q8_in(b.sh_down);
         if (!q8) {
-            k::native_qsa_rms_norm_weighted(mhc ? g_y_ : x_, b.post_norm, hn_, (int) N, T, eps, cs);
+            if (post_add != nullptr) k::native_qsa_add_rms_norm_weighted(x_, post_add, b.post_norm, hn_, (int) N, T, eps, cs);
+            else k::native_qsa_rms_norm_weighted(mhc ? g_y_ : x_, b.post_norm, hn_, (int) N, T, eps, cs);
             proj(b.sh_gate, hn_, sh_gate_, T, true);   // (each quantizes hn_ again: a file may mix the types)
             proj(b.sh_up, hn_, sh_up_, T, true);
             k::native_swiglu_f32(sh_gate_, sh_up_, sh_gate_, (int) FS, T, cs);
             proj(b.sh_down, sh_gate_, moe_out_, T, true);
         } else {
-            k::native_qsa_rms_norm_weighted_q8_1(mhc ? g_y_ : x_, b.post_norm, hn_, xq_, (int) N, T, eps, cs);
+            if (post_add != nullptr)
+                k::native_qsa_add_rms_norm_weighted_q8_1(x_, post_add, b.post_norm, hn_, xq_, (int) N, T, eps, cs);
+            else k::native_qsa_rms_norm_weighted_q8_1(mhc ? g_y_ : x_, b.post_norm, hn_, xq_, (int) N, T, eps, cs);
             float* up = sh_up_;
             if (b.gu_all.data != nullptr && T == 1) {   // plamo3's fused gate and up: one product for one row
                 k::native_mmvq(b.gu_all.type, b.gu_all.data, xq_, sh_gate_, (int) N, (int) (2 * FS), T, cs);
@@ -4437,8 +4447,13 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
 
     // the MoE: route, publish, the shared expert while the host serves, then the experts and the combine
     const bool sh_q8 = has_shared_ && q8_in(b.sh_gate) && q8_in(b.sh_up) && q8_in(b.sh_down);
-    if (sh_q8) k::native_qsa_rms_norm_weighted_q8_1(x_, b.post_norm, hn_, xq_, (int) N, T, eps, cs);
-    else k::native_qsa_rms_norm_weighted(x_, b.post_norm, hn_, (int) N, T, eps, cs);
+    if (post_add != nullptr) {
+        if (sh_q8) k::native_qsa_add_rms_norm_weighted_q8_1(x_, post_add, b.post_norm, hn_, xq_, (int) N, T, eps, cs);
+        else k::native_qsa_add_rms_norm_weighted(x_, post_add, b.post_norm, hn_, (int) N, T, eps, cs);
+    } else {
+        if (sh_q8) k::native_qsa_rms_norm_weighted_q8_1(x_, b.post_norm, hn_, xq_, (int) N, T, eps, cs);
+        else k::native_qsa_rms_norm_weighted(x_, b.post_norm, hn_, (int) N, T, eps, cs);
+    }
     k::f32_gemv_fp32_mmvf_multi(hn_, N, b.router, rlog_, E, N, E, T, cs, has_shared_ ? b.sh_gate_inp : nullptr,
                                 has_shared_ ? sh_g_ : nullptr, 1);
     moe_ring(ml, T, ring, rlog_, cs);

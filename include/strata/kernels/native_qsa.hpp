@@ -34,6 +34,14 @@ void rms_norm_rows(const float* input, const float* gamma, int groups, float* ou
 void native_qsa_rms_norm_weighted_q8_1(const float* input, const float* gamma, float* output, void* x_q8_1,
                                        int n_cols, int n_rows, float epsilon, void* stream);
 
+// Fused residual add + RMSNorm: updates x[i] += residual[i] in place, then writes the weighted RMSNorm of the
+// updated x into output (and optionally its q8_1 blocks into x_q8_1), bit for bit add_inplace followed by
+// native_qsa_rms_norm_weighted[_q8_1].  x, residual and output must be disjoint.
+void native_qsa_add_rms_norm_weighted(float* x, const float* residual, const float* gamma, float* output,
+                                      int n_cols, int n_rows, float epsilon, void* stream);
+void native_qsa_add_rms_norm_weighted_q8_1(float* x, const float* residual, const float* gamma, float* output,
+                                           void* x_q8_1, int n_cols, int n_rows, float epsilon, void* stream);
+
 // The same per row with gamma[n_cols * groups]: row r is normalized on its own and scaled by gamma's slice
 // r % groups (the MTP's hidden input, one row per hyper-connection stream: --mtp-hnorm stream).
 void native_qsa_rms_norm_grouped(const float* input, const float* gamma, float* output,

@@ -594,8 +594,7 @@ bool PlainModel::record_mtp_glm5(int T, strata::gpu::Stream cs, std::string& err
     gproj(mtp_eh_, g_qbT_, x_, T, false, cs);
     k::native_qsa_rms_norm_weighted_q8_1(x_, b.attn_norm, hn_, g_xq_, (int) N, T, eps, cs);
     record_dsa(b, T, cs);
-    k::add_inplace(x_, mix_, (int64_t) T * N, cs);
-    k::native_qsa_rms_norm_weighted_q8_1(x_, b.ffn_norm, hn_, g_xq_, (int) N, T, eps, cs);
+    k::native_qsa_add_rms_norm_weighted_q8_1(x_, mix_, b.ffn_norm, hn_, g_xq_, (int) N, T, eps, cs);
     uint32_t ring = 0;
     if (!record_moe(b, n_moe_ - 1, T, ring, msegs_[(size_t) T], cs, err)) return false;
     k::add_inplace(x_, moe_out_, (int64_t) T * N, cs);
