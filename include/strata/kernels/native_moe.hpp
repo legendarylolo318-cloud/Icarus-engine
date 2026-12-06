@@ -26,4 +26,10 @@ bool native_moe_fuse_hits();
 void native_moe_combine_multi_hits(const float* parts, const float* hits, const int32_t* dst, const int32_t* count,
                                    const float* weights, const float* shared, float* output, int64_t n_embd, int64_t k,
                                    int n_tok, void* stream, const float* shared_gate = nullptr);
+/// native_moe_combine_multi_hits reading CPU-miss rows directly from mapped host memory `ymiss` (16-byte vectorized
+/// reads where aligned), eliminating the copy_rows_from_mapped launch and VRAM parts_ staging writes/reads.
+void native_moe_combine_multi_hits_mapped(const float* ymiss, const float* hits, const int32_t* dst,
+                                          const int32_t* count, const float* weights, const float* shared,
+                                          float* output, int64_t n_embd, int64_t k, int n_tok, void* stream,
+                                          const float* shared_gate = nullptr);
 }

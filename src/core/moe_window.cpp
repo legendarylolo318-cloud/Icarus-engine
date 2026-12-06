@@ -655,6 +655,7 @@ void MoeWindow::resident_plan(const int32_t* res_layer, int grp, int n, const in
 bool MoeWindow::experts(int64_t layer, uint32_t ring, int grp, int groups, int tb, int n, strata::gpu::Stream cs,
                         std::string& err, const MoeExpertsMode& mode) {
     using namespace strata::kernels;
+    mapped_combine_grp_ = -1;
     const auto& lay = cpu::expert_layout();
     if (layer < 0 || layer >= lay.n_layers) { err = "moe window: the MoE layer is out of range"; return false; }
     const int64_t N = sh_.n_embd, K = sh_.k;
@@ -828,7 +829,9 @@ bool MoeWindow::experts(int64_t layer, uint32_t ring, int grp, int groups, int t
             } else {
                 if (!segmented_) wait_flag_ge(m_flag_, ring, cs);   // the CPU's H-wide contributions
                 stamp(23);
-                if (mode.rows_only)
+                if (mode.fuse_mapped_combine && native_moe_fuse_hits() && !mode.stamp)
+                    mapped_combine_grp_ = grp;
+                else if (mode.rows_only)
                     copy_rows_from_mapped(parts, ymiss, (int64_t) n * K, N, p_dst, p_counts + 1, cs);
                 else
                     copy_from_mapped(parts, ymiss, (int64_t) n * K * N, cs);
@@ -876,7 +879,9 @@ bool MoeWindow::experts(int64_t layer, uint32_t ring, int grp, int groups, int t
         } else {
             if (!segmented_) wait_flag_ge(m_flag_, ring, cs);   // the CPU's share is in the mapped rows
             stamp(23);
-            if (mode.rows_only)   // only the CPU rows cross PCIe (p_dst[0, counts[1]) = the GPU's own rows)
+            if (mode.fuse_mapped_combine && native_moe_fuse_hits() && !mode.stamp)
+                mapped_combine_grp_ = grp;
+            else if (mode.rows_only)   // only the CPU rows cross PCIe (p_dst[0, counts[1]) = the GPU's own rows)
                 copy_rows_from_mapped(parts, ymiss, (int64_t) n * K, N, p_dst, p_counts + 1, cs);
             else
                 copy_from_mapped(parts, ymiss, (int64_t) n * K * N, cs);
@@ -901,6 +906,13 @@ void MoeWindow::combine(int grp, int tb, int n, const float* w, const float* sha
     const int64_t N = sh_.n_embd, K = sh_.k, capx = (int64_t) sh_.max_t * K;
     const int32_t* pl = plan_dev(grp);
     const int32_t* p_dst = pl + 4 + capx + 1;
+    if (mapped_combine_grp_ == grp) {
+        mapped_combine_grp_ = -1;
+        const float* ymiss = m_ymiss_ + (size_t) tb * K * N;
+        native_moe_combine_multi_hits_mapped(ymiss, hit_out(tb), p_dst, pl + 1, w, shared, out, N, K, n, cs,
+                                             shared_gate);
+        return;
+    }
     if (native_moe_fuse_hits()) {   // the hit rows added inside the combine (the same bits, a launch fewer)
         native_moe_combine_multi_hits(parts(tb), hit_out(tb), p_dst, pl + 1, w, shared, out, N, K, n, cs, shared_gate);
         return;

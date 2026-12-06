@@ -106,6 +106,83 @@ void native_moe_combine_multi_hits(const float* parts, const float* hits, const 
     });
 }
 
+void native_moe_combine_multi_hits_mapped(const float* ymiss, const float* hits, const int32_t* dst,
+                                          const int32_t* count, const float* weights, const float* shared,
+                                          float* output, int64_t n_embd, int64_t k, int n_tok, void* stream,
+                                          const float* shared_gate) {
+    if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1 || (shared_gate && !shared) || !ymiss || !hits || !dst
+            || !count)
+        throw std::invalid_argument("native MoE combine (mapped hits) requires a stream, width, 1..15 experts, tokens, hits");
+    const int cap = n_tok * (int) k;
+    const bool vec4 = (n_embd & 3) == 0 && ((uintptr_t) ymiss & 15) == 0 && ((uintptr_t) hits & 15) == 0
+                      && ((uintptr_t) output & 15) == 0 && (!shared || ((uintptr_t) shared & 15) == 0);
+    if (vec4) {
+        using f32x4 = float __attribute__((ext_vector_type(4)));
+        constexpr int WG = 256;
+        const int64_t w4 = n_embd / 4;
+        const size_t cols4 = (size_t) ((w4 + WG - 1) / WG) * WG;
+        core::Runtime::get().stream(stream).submit([&](sycl::handler& h) {
+            sycl::local_accessor<uint8_t, 1> hit(sycl::range<1>((size_t) cap), h);
+            h.parallel_for(sycl::nd_range<2>({size_t(n_tok), cols4}, {1, WG}), [=](sycl::nd_item<2> it) {
+                const int lid = (int) it.get_local_id(1);
+                for (int i = lid; i < cap; i += WG) hit[i] = 0;
+                sycl::group_barrier(it.get_group());
+                const int n_hit = *count;
+                for (int i = lid; i < n_hit; i += WG)
+                    if (dst[i] >= 0 && dst[i] < cap) hit[dst[i]] = 1;
+                sycl::group_barrier(it.get_group());
+                const int64_t tk = int64_t(it.get_group(0)), col4 = int64_t(it.get_global_id(1));
+                if (col4 >= w4) return;
+                const volatile f32x4* ym = reinterpret_cast<const volatile f32x4*>(ymiss + tk * k * n_embd);
+                const f32x4* hp = reinterpret_cast<const f32x4*>(hits + tk * k * n_embd);
+                const uint8_t* ht = &hit[(size_t) (tk * k)];
+                const float* wt = weights + tk * k;
+                const f32x4 v0 = ht[0] ? (f32x4(0.0f) + hp[col4]) : ym[col4];
+                f32x4 sum = v0 * wt[0];
+                for (int e = 1; e < (int) k; ++e) {
+                    const int64_t o4 = int64_t(e) * w4 + col4;
+                    const f32x4 ve = ht[e] ? (f32x4(0.0f) + hp[o4]) : ym[o4];
+                    sum += ve * wt[e];
+                }
+                if (shared) {
+                    f32x4 sv = reinterpret_cast<const f32x4*>(shared + tk * n_embd)[col4];
+                    if (shared_gate) {
+                        const float g = 1.0f / (1.0f + sycl::exp(-shared_gate[tk]));
+                        sv = sv * g;
+                    }
+                    sum += sv;
+                }
+                reinterpret_cast<f32x4*>(output + tk * n_embd)[col4] = sum;
+            });
+        });
+        return;
+    }
+    constexpr int WG = 256;
+    const size_t cols = (size_t) ((n_embd + WG - 1) / WG) * WG;
+    core::Runtime::get().stream(stream).submit([&](sycl::handler& h) {
+        sycl::local_accessor<uint8_t, 1> hit(sycl::range<1>((size_t) cap), h);
+        h.parallel_for(sycl::nd_range<2>({size_t(n_tok), cols}, {1, WG}), [=](sycl::nd_item<2> it) {
+            const int lid = (int) it.get_local_id(1);
+            for (int i = lid; i < cap; i += WG) hit[i] = 0;
+            sycl::group_barrier(it.get_group());
+            const int n_hit = *count;
+            for (int i = lid; i < n_hit; i += WG)
+                if (dst[i] >= 0 && dst[i] < cap) hit[dst[i]] = 1;
+            sycl::group_barrier(it.get_group());
+            const int64_t tk = int64_t(it.get_group(0)), col = int64_t(it.get_global_id(1));
+            if (col >= n_embd) return;
+            const volatile float* ym = ymiss + tk * k * n_embd;
+            const float* hp = hits + tk * k * n_embd;
+            const uint8_t* ht = &hit[(size_t) (tk * k)];
+            output[tk * n_embd + col] = combine([&](int e) {
+                const int64_t o = int64_t(e) * n_embd + col;
+                return ht[e] ? (0.0f + hp[o]) : ym[o];
+            }, weights + tk * k, int(k), shared ? shared + tk * n_embd + col : nullptr,
+               shared_gate ? shared_gate + tk : nullptr);
+        });
+    });
+}
+
 void native_moe_combine(const float* parts, const float* weights, const float* shared,
                         float* output, int64_t n_embd, int64_t k, void* stream) {
     if (!stream || n_embd <= 0 || n_embd > std::numeric_limits<int>::max() || k < 1 || k > 15)
