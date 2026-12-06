@@ -121,17 +121,22 @@ sycl::event launch_mmvf(sycl::queue& q, const float* x, int64_t ldx, const W* w,
 
 // upstream c637ed5a: RPB output rows a work-group, the activations read once for them; per output, work-item t walks
 // pairs t, t + BLOCK_SIZE, ... with launch_mmvf's two ordered FMAs and its sub-group and work-group sums.
+// With aux.w set, one extra work-group computes the single auxiliary row (shared expert's scalar gate) with the same
+// pair loop and reduction.
 template<int BLOCK_SIZE, int NT, int RPB, bool EXACT = false>
 sycl::event launch_mmvf_rows(sycl::queue& q, const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy,
-                             int n_in, int64_t n_out, int n_tok_arg) {
+                             int n_in, int64_t n_out, int n_tok_arg, MmvfAux aux = {}) {
     const int n_tok = EXACT ? NT : n_tok_arg;
+    const int64_t main_blocks = (n_out + RPB - 1) / RPB;
     return q.submit([&](sycl::handler& h) {
         sycl::local_accessor<float, 1> partials(sycl::range<1>((size_t) RPB * NT * 32), h);
-        h.parallel_for(sycl::nd_range<1>((size_t) ((n_out + RPB - 1) / RPB) * BLOCK_SIZE, BLOCK_SIZE),
+        h.parallel_for(sycl::nd_range<1>((size_t) (main_blocks + (aux.w ? 1 : 0)) * BLOCK_SIZE, BLOCK_SIZE),
                        [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(WARP)]] {
             const sycl::sub_group sg = it.get_sub_group();
             const int t = (int) it.get_local_id(0);
-            const int64_t o0 = (int64_t) it.get_group(0) * RPB;
+            const int64_t grp = (int64_t) it.get_group(0);
+            const bool is_aux = aux.w != nullptr && grp == main_blocks;
+            const int64_t o0 = grp * RPB;
             if constexpr (BLOCK_SIZE > 32) {
                 if (t < 32)
                     for (int r = 0; r < RPB; ++r)
@@ -149,15 +154,25 @@ sycl::event launch_mmvf_rows(sycl::queue& q, const float* x, int64_t ldx, const 
                         in[k][0] = xin[0];
                         in[k][1] = xin[1];
                     }
-                for (int r = 0; r < RPB; ++r) {
-                    if (o0 + r >= n_out) break;
-                    const uint32_t weight = reinterpret_cast<const uint32_t*>(w + (size_t) (o0 + r) * n_in)[pair];
+                if (is_aux) {
+                    const uint32_t weight = reinterpret_cast<const uint32_t*>(aux.w)[pair];
                     const float w0 = f32_from_bf16((uint16_t) weight), w1 = f32_from_bf16((uint16_t) (weight >> 16));
                     for (int k = 0; k < NT; ++k)
                         if (k < n_tok) {
-                            acc[r][k] = sycl::fma(w0, in[k][0], acc[r][k]);
-                            acc[r][k] = sycl::fma(w1, in[k][1], acc[r][k]);
+                            acc[0][k] = sycl::fma(w0, in[k][0], acc[0][k]);
+                            acc[0][k] = sycl::fma(w1, in[k][1], acc[0][k]);
                         }
+                } else {
+                    for (int r = 0; r < RPB; ++r) {
+                        if (o0 + r >= n_out) break;
+                        const uint32_t weight = reinterpret_cast<const uint32_t*>(w + (size_t) (o0 + r) * n_in)[pair];
+                        const float w0 = f32_from_bf16((uint16_t) weight), w1 = f32_from_bf16((uint16_t) (weight >> 16));
+                        for (int k = 0; k < NT; ++k)
+                            if (k < n_tok) {
+                                acc[r][k] = sycl::fma(w0, in[k][0], acc[r][k]);
+                                acc[r][k] = sycl::fma(w1, in[k][1], acc[r][k]);
+                            }
+                    }
                 }
             }
             for (int r = 0; r < RPB; ++r)
@@ -171,11 +186,17 @@ sycl::event launch_mmvf_rows(sycl::queue& q, const float* x, int64_t ldx, const 
                     for (int r = 0; r < RPB; ++r)
                         for (int k = 0; k < NT; ++k) acc[r][k] = warp_sum(sg, partials[(r * NT + k) * 32 + t]);
             }
-            if (t == 0)
-                for (int r = 0; r < RPB; ++r)
-                    if (o0 + r < n_out)
-                        for (int k = 0; k < NT; ++k)
-                            if (k < n_tok) y[(size_t) k * ldy + o0 + r] = acc[r][k];
+            if (t == 0) {
+                if (is_aux) {
+                    for (int k = 0; k < NT; ++k)
+                        if (k < n_tok) aux.y[(size_t) k * aux.ldy] = acc[0][k];
+                } else {
+                    for (int r = 0; r < RPB; ++r)
+                        if (o0 + r < n_out)
+                            for (int k = 0; k < NT; ++k)
+                                if (k < n_tok) y[(size_t) k * ldy + o0 + r] = acc[r][k];
+                }
+            }
         });
     });
 }
@@ -226,14 +247,14 @@ void dispatch_mmvf(sycl::queue& q, const float* x, int64_t ldx, const uint16_t* 
                    int64_t n_in, int64_t n_out, int n_tok, bool rows = false, MmvfAux aux = {}) {
     if (NT > 1 && rows) {
         switch (mmvf_block_size(n_in)) {
-            case 32: launch_mmvf_rows<32, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok); break;
-            case 64: launch_mmvf_rows<64, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok); break;
-            case 96: launch_mmvf_rows<96, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok); break;
-            case 128: launch_mmvf_rows<128, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok); break;
-            case 160: launch_mmvf_rows<160, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok); break;
-            case 192: launch_mmvf_rows<192, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok); break;
-            case 224: launch_mmvf_rows<224, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok); break;
-            default: launch_mmvf_rows<256, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok); break;
+            case 32: launch_mmvf_rows<32, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok, aux); break;
+            case 64: launch_mmvf_rows<64, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok, aux); break;
+            case 96: launch_mmvf_rows<96, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok, aux); break;
+            case 128: launch_mmvf_rows<128, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok, aux); break;
+            case 160: launch_mmvf_rows<160, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok, aux); break;
+            case 192: launch_mmvf_rows<192, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok, aux); break;
+            case 224: launch_mmvf_rows<224, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok, aux); break;
+            default: launch_mmvf_rows<256, NT, 4, EXACT>(q, x, ldx, w, y, ldy, (int) n_in, n_out, n_tok, aux); break;
         }
         return;
     }
@@ -290,17 +311,17 @@ bool bf16_gemv_fp32_mmvf_multi_aux(const float* x, int64_t ldx, const uint16_t* 
                                    int64_t n_in, int64_t n_out, int n_tok, const uint16_t* w_aux, float* y_aux,
                                    int64_t ldy_aux, void* stream) {
     if (n_tok > kVerifyNarrowT && n_tok <= kWindowMaxT) return false;   // a wide window: the two products apart
-    if (n_tok < 2 || n_tok > 8 || n_in <= 0 || (n_in & 1) != 0 || n_out < 1 || (ldx & 1) != 0 || x == nullptr ||
+    if (n_tok < 1 || n_tok > 8 || n_in <= 0 || (n_in & 1) != 0 || n_out < 1 || (ldx & 1) != 0 || x == nullptr ||
         w == nullptr || y == nullptr || w_aux == nullptr || y_aux == nullptr ||
         (reinterpret_cast<uintptr_t>(x) & 7u) != 0 || (reinterpret_cast<uintptr_t>(w_aux) & 3u) != 0)
-        throw std::invalid_argument("bf16_gemv_fp32_mmvf_multi_aux: 2..8 rows, even n_in/ldx, aligned pointers");
+        throw std::invalid_argument("bf16_gemv_fp32_mmvf_multi_aux: 1..8 rows, even n_in/ldx, aligned pointers");
     auto& q = queue_for(stream);
-    if (n_out >= 64 && rows_form(q, n_in, n_out, n_tok)) return false;   // the 4-rows form: two launches
     MmvfAux aux;
     aux.w = w_aux;
     aux.y = y_aux;
     aux.ldy = ldy_aux;
-    multi_dispatch(q, x, ldx, w, y, ldy, n_in, n_out, n_tok, false, aux);
+    multi_dispatch(q, x, ldx, w, y, ldy, n_in, n_out, n_tok, n_tok > 1 && n_out >= 64 && rows_form(q, n_in, n_out, n_tok),
+                   aux);
     return true;
 }
 

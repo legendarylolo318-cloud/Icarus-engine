@@ -13,6 +13,7 @@
 #include "strata/kernels/cpu/hadamard.hpp"
 #include "strata/kernels/bf16_gemv.hpp"
 #include "strata/kernels/native_router.hpp"
+#include "strata/kernels/router_top10.hpp"
 #include "strata/kernels/native_moe.hpp"
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/elementwise.hpp"
@@ -1406,10 +1407,12 @@ bool Verifier::record_window(int T, strata::gpu::Stream cs, std::string& err) {
         // STRATA_ROUTE_PRIOR=lambda (upstream 2de9ae06, opt-in, changes the output): the top-10 picked again with a
         // logit bonus for the resident experts; the weights stay the router's (router.cpp)
         const float route_prior = rp_lambda_d_ != nullptr ? route_prior_cfg().lambda : 0.0f;
-        // the top-10 and the doorbell in one launch where nothing changes the routing between them (48 nodes fewer a
-        // window; the plan's kernel runs after the doorbell, which the host does not read; MoeWindow::route_publish)
+        // the top-k and the doorbell in one launch where nothing changes the routing between them (40-48 nodes fewer a
+        // window; the plan's kernel runs after the doorbell, which the host does not read; MoeWindow::route_publish).
+        // router_top10 and router_publish handle any 1 <= K <= 32, K < NE <= 1024 (including Qwen4's K=8, NE=256).
         bool published = false;
-        if (dec_batch && n > 1 && w_router != nullptr && native_router_takes((int) NE, (int) K)) {
+        const bool router_batched = dec_batch && w_router != nullptr && K >= 1 && K <= 32 && K < NE && NE <= 1024;
+        if (router_batched) {
             try {
                 // the shared expert's scalar gate as one more work-group of the router's launch (upstream b08cf3e1)
                 const WeightRef* w_sg = v.get("ffn_gate_inp_shexp.weight");
@@ -1422,7 +1425,7 @@ bool Verifier::record_window(int T, strata::gpu::Stream cs, std::string& err) {
                                               N, NE, n, cs);
                 if (!recording_res_ && route_prior <= 0.0f && route_resident_cfg().margin <= 0.0f && !rt_replay_)
                     published = win_.route_publish(tb, n, logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, xm, cs);
-                if (!published) native_router_top10_multi(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n, cs, (int) NE);
+                if (!published) router_top10(logits_ + tb * NE, n, (int) NE, (int) K, ids_ + tb * K, w_ + tb * K, cs);
             } catch (const std::exception& e) { err = "verify router: " + std::string(e.what()); return false; }
         } else
         for (int t = tb; t < te; ++t) {
