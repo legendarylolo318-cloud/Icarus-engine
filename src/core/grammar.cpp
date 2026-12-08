@@ -192,6 +192,58 @@ bool Grammar::fill(const int32_t* window, int T, uint32_t* rows) {
     return true;
 }
 
+bool Grammar::fill_and_draft(int32_t* window, int& T, int max_T, uint32_t* rows) {
+    int64_t shape[1] = {words_};
+    const int orig_T = T;
+    const int cap_T = std::max(1, max_T);
+    auto single_token = [&](const uint32_t* row) -> int32_t {
+        int32_t tok = -1;
+        for (int w = 0; w < words_; ++w) {
+            const uint32_t bits = row[w];
+            if (bits == 0) continue;
+            if (tok >= 0 || (bits & (bits - 1u)) != 0) return -1;
+            int bit = 0;
+            uint32_t b = bits;
+            while ((b & 1u) == 0u) { b >>= 1; ++bit; }
+            tok = (w << 5) + bit;
+        }
+        return tok;
+    };
+    auto allowed = [&](const uint32_t* row, int32_t id) -> bool {
+        return id >= 0 && (id >> 5) < words_ && ((row[id >> 5] >> (id & 31)) & 1u) != 0;
+    };
+    try {
+        int new_T = 1;
+        for (int t = 0; t < cap_T; ++t) {
+            uint32_t* row = rows + (size_t) t * (size_t) words_;
+            if (t > 0) {
+                if (!impl_->m->AcceptToken(window[t])) { new_T = t; break; }
+                ++impl_->spec;
+            }
+            if (impl_->m->IsTerminated()) {
+                std::memset(row, 0xFF, (size_t) words_ * sizeof(uint32_t));
+                new_T = t + 1;
+                break;
+            }
+            DLTensor dl{row, DLDevice{kDLCPU, 0}, 1, xgrammar::GetBitmaskDLType(), shape, nullptr, 0};
+            impl_->m->FillNextTokenBitmask(&dl);
+            new_T = t + 1;
+            if (t + 1 >= cap_T) break;
+            const int32_t forced = single_token(row);
+            if (forced >= 0) {
+                window[t + 1] = forced;
+                continue;
+            }
+            if (t + 1 < orig_T && allowed(row, window[t + 1])) continue;
+            break;
+        }
+        T = new_T;
+    } catch (const std::exception&) {
+        return false;
+    }
+    return true;
+}
+
 bool Grammar::commit(const int32_t* kept, int n) {
     try {
         if (impl_->spec > 0) impl_->m->Rollback(impl_->spec);
@@ -222,6 +274,7 @@ bool Grammar::start(const std::string&, int, const std::vector<int32_t>&, std::s
 }
 bool Grammar::take_reply(const std::vector<int64_t>&, std::string&) { return true; }
 bool Grammar::fill(const int32_t*, int, uint32_t*) { return true; }
+bool Grammar::fill_and_draft(int32_t*, int&, int, uint32_t*) { return true; }
 bool Grammar::commit(const int32_t*, int) { return true; }
 void Grammar::stop() {}
 

@@ -14025,14 +14025,23 @@ int main(int argc, char** argv) {
                     T = std::min(T, lim);
                     chain_n = std::max(0, std::min(chain_n, lim - T));
                 }
-                const int T_mtp = T;
+                const int T_mtp_orig = T;
                 T += chain_n;
                 const bool timed_round = !first_window;
                 const Clock::time_point round0 = Clock::now();
                 if (p + T > o.max_context) break;
                 window[0] = x;
-                for (int i = 1; i < T_mtp; ++i) window[(size_t) i] = from_sfx ? sbuf[(size_t) i - 1] : drafts[(size_t) i - 1];
-                for (int i = 0; i < chain_n; ++i) window[(size_t) T_mtp + (size_t) i] = cbuf[(size_t) i];
+                for (int i = 1; i < T_mtp_orig; ++i) window[(size_t) i] = from_sfx ? sbuf[(size_t) i - 1] : drafts[(size_t) i - 1];
+                for (int i = 0; i < chain_n; ++i) window[(size_t) T_mtp_orig + (size_t) i] = cbuf[(size_t) i];
+                if (grammar.active()) {
+                    const int gram_max_T = std::min(win_rows, (int) std::min<int64_t>(o.max_context - p, max_new - produced_n));
+                    if (!grammar.fill_and_draft(window.data(), T, gram_max_T, grammar_rows.data())) {
+                        std::fprintf(stderr, "icarus serve: the grammar failed: the rest of this reply is not constrained\n");
+                        grammar.stop();
+                        if (!ver.set_allowed(nullptr, 0, err)) { std::printf("ERR %s\n", err.c_str()); return 1; }
+                    }
+                }
+                const int T_mtp = std::min(T_mtp_orig, T);
                 drive.d.layers = 0;
                 drive.d.experts = 0;
                 drive.d.failed = false;
@@ -14080,11 +14089,7 @@ int main(int argc, char** argv) {
                     std::printf("ERR the K/V cannot grow: no VRAM is left\n");
                     return 1;
                 }
-                if (grammar.active() && !grammar.fill(window.data(), T, grammar_rows.data())) {
-                    std::fprintf(stderr, "icarus serve: the grammar failed: the rest of this reply is not constrained\n");
-                    grammar.stop();
-                    if (!ver.set_allowed(nullptr, 0, err)) { std::printf("ERR %s\n", err.c_str()); return 1; }
-                }
+                // grammar_rows already filled by grammar.fill_and_draft() above; script guard merges on top if active.
                 // row t samples only what the grammar allows after the window's drafts 1..t; the script guard takes
                 // out what would complete a banned character the rows are in the middle of (most windows: none)
                 bool masked = grammar.active();

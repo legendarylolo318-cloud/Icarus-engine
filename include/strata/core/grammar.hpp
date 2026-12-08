@@ -39,6 +39,10 @@ public:
     /// words() each into `rows`) allows what may follow window[1..t]; the drafts stay accepted until commit().  False
     /// when xgrammar fails (the reply then goes on unconstrained).
     bool fill(const int32_t* window, int T, uint32_t* rows);
+    /// Grammar-as-a-Draft: fills `rows` in one pass while replacing/extending `window[1..max_T)` with forced
+    /// single-token grammar continuations (popcount == 1) and pruning guaranteed-illegal drafts.  100% lossless
+    /// because the target model verifies every row with the exact same grammar mask.
+    bool fill_and_draft(int32_t* window, int& T, int max_T, uint32_t* rows);
     /// The kept tokens kept[0..n) (the window's picks): the drafts are rolled back, these accepted (up to an
     /// end-of-turn token).  False when one is refused - the masks should have made that impossible.
     bool commit(const int32_t* kept, int n);
