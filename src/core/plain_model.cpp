@@ -5837,7 +5837,9 @@ bool PlainModel::spec_step(const std::vector<int32_t>& stop, int64_t limit, int3
     int32_t d = -1;
     if (!mtp_run(n + 1, out, pos + 1, &d, err)) return false;
     drafts_.push_back(d);
-    const bool ok = mtp_chain(n_mtp_, cur_pos_ + 1, err);
+    // Skip autoregressive MTP chain steps when a strong suffix match just verified whole.
+    const bool skip_chain = from_ext && n == nd && match >= 6;
+    const bool ok = skip_chain ? true : mtp_chain(n_mtp_, cur_pos_ + 1, err);
     spec_ms_draft_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
     observe();
     return ok;

@@ -13975,6 +13975,9 @@ int main(int argc, char** argv) {
                 return req_minp_rule ? pr[n - 1] >= (float) req_spec_min_p : policy.mtp_extend(pr, n, S_mtp);
             };
             policy.set_scale_all(req_minp_rule);
+            bool sfx_bypass = false;
+            int sfx_bypass_k = 0, sfx_bypass_m = 0;
+            double sfx_ema = 0.70;
             while (!pl_ran && !cancelled && produced_n < max_new) {
                 policy.set_context(p);         // STRATA_SPEC_COST: the round costs of this context length
                 bool static_window = false;
@@ -14001,7 +14004,11 @@ int main(int argc, char** argv) {
                 // when its expected tokens per ms, from the measured acceptance and window costs, beat the MTP window's
                 bool from_sfx = false;
                 int sfx_match = 0;
-                if (o.suffix_draft > 0 && !first_window) {
+                if (sfx_bypass && !first_window) {
+                    T = std::min(S, sfx_bypass_k + 1);
+                    sfx_match = sfx_bypass_m;
+                    from_sfx = true;
+                } else if (o.suffix_draft > 0 && !first_window) {
                     const int k = sfx.propose(S - 1, sbuf.data());
                     sfx_match = sfx.last_match();
                     if (k > 0 && ((!req_mtp && !req_df2) || sbuf[0] == drafts[0])) {
@@ -14270,6 +14277,12 @@ int main(int argc, char** argv) {
                 if (req_mtp && hist_n > 0 && mtp.coupled() && !eos && produced_n < max_new)
                     mtp.set_draft_history(consumed.data() + pen_gen0, (int64_t) (consumed.size() - pen_gen0),
                                           outv[(size_t) a]);
+                if (sfx_bypass && !first_window && T > 1) {
+                    sfx_ema = 0.8 * sfx_ema + 0.2 * ((double) a / (double) (T - 1));
+                }
+                sfx_bypass = false;
+                sfx_bypass_k = 0;
+                sfx_bypass_m = 0;
                 bool drafted = eos || produced_n >= max_new;
                 if (!drafted && req_df2) {
                     const bool wide = S_r >= strata::kernels::kWindowMaxT &&
@@ -14288,7 +14301,23 @@ int main(int argc, char** argv) {
                     // token of p + i + 1, the next row)
                     df2.note_rows(window.data(), a + 1, p);
                 } else if (!drafted && req_mtp) {
-                    drafted = mtp.draft(T, outv.data(), p, a, drafts.data(), err, dprob.data(), draft_more);
+                    bool bypassed = false;
+                    if (o.suffix_draft > 0 && !first_window) {
+                        const int sk = sfx.propose(S - 1, sbuf.data());
+                        const int sm = sfx.last_match();
+                        if (sk >= std::max(2, S_mtp_r - 1) && (sm >= 6 || (sm >= 5 && sfx_ema >= 0.85))) {
+                            drafted = mtp.prefill(last_st ? last_st->ver.final_R_all() : ver.final_R_all(),
+                                                  outv.data(), a + 1, p, err, true);
+                            if (drafted) {
+                                bypassed = true;
+                                sfx_bypass = true;
+                                sfx_bypass_k = sk;
+                                sfx_bypass_m = sm;
+                            }
+                        }
+                    }
+                    if (!bypassed)
+                        drafted = mtp.draft(T, outv.data(), p, a, drafts.data(), err, dprob.data(), draft_more);
                     // --draft auto: keep the idle DFlash2 ring current with this window's accepted rows (not in the
                     // start's measurement: its MTP arm is timed as the MTP alone runs)
                     if (drafted && df2_loaded && !req_df2 && req_probe == -2) {
