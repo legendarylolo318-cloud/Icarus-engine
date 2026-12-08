@@ -3811,6 +3811,12 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         }
     const auto c3 = std::chrono::steady_clock::now();
     pt("run", njobs);
+    if (native && (d.layers < 0 || (size_t) d.layers >= lay.fmt.size())) {
+        d.failed = true;
+        d.fail = "expert layer index is out of range";
+        d.fail_layer = d.layers;
+        return;
+    }
     const bool cold_io = n_pending > 0 || d.src->file_reads() != freads0;
     if (njobs > 0) {
         if (cold_io) d.pool->decode_tune_skip_sample();
@@ -4916,7 +4922,7 @@ void ArenaExpertSource::prefetch(int64_t layer, int64_t expert) {
 #if defined(_WIN32)
     (void) layer; (void) expert;
 #else
-    if (map_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_) return;
+    if (map_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_ || (uint64_t) (layer * n_expert_ + expert) >= blobs_) return;
     const auto& lay = strata::kernels::cpu::expert_layout();
     if (layer >= lay.n_layers) return;
     const uint64_t off = lay.blob_offset(layer, expert) & ~(uint64_t) 4095;
@@ -4936,7 +4942,7 @@ uint64_t ArenaExpertSource::release(int64_t layer, int64_t expert) {
     (void) layer; (void) expert;
     return 0;
 #else
-    if (map_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_) return 0;
+    if (map_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_ || (uint64_t) (layer * n_expert_ + expert) >= blobs_) return 0;
     const auto& lay = strata::kernels::cpu::expert_layout();
     if (layer >= lay.n_layers) return 0;
     const uint64_t off = (lay.blob_offset(layer, expert) + 4095) & ~(uint64_t) 4095;
@@ -4948,7 +4954,7 @@ uint64_t ArenaExpertSource::release(int64_t layer, int64_t expert) {
 }
 
 bool ArenaExpertSource::pinned(int64_t layer, int64_t expert) const {
-    if (base_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_) return false;
+    if (base_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_ || (uint64_t) (layer * n_expert_ + expert) >= blobs_) return false;
     const auto& lay = strata::kernels::cpu::expert_layout();
     return layer < lay.n_layers && lay.blob_offset(layer, expert) + lay.blob_bytes(layer, expert) <= pinned_bytes_;
 }
