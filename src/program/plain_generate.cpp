@@ -1662,7 +1662,7 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                                (sp.penalty_repeat != 1.0f || sp.penalty_freq != 0.0f || sp.penalty_present != 0.0f);
         // a request with any of them decodes a token a window (each pick its own mask, history and logits)
         // (a bias is the same for every row of a spec window, and the script guard sets each window's masks)
-        const bool constrained = grammar.active() || penalties || req_logprobs >= 0;
+        const bool constrained = penalties || req_logprobs >= 0;
         std::vector<int32_t> seen(ids.begin(), ids.end());   // the session's tokens: the prompt, then the reply
         // #4590: the penalties count the reply's tokens (the last prompt token, which the first pick follows, stays
         // in); XESTRATA_PENALTY_PROMPT=1 counts the prompt's last tokens too, unset is this build's default (see
@@ -2307,7 +2307,8 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
         static strata::spec::SuffixDrafter sfx(opt.suffix_draft > 0 ? opt.suffix_draft : opt.lookup_chain_min, 64,
                                                (size_t) ctx + 4096);
         std::vector<int32_t> ext((size_t) opt.max_t + 1);
-        const bool spec = ((model.drafts() > 0 && !req_off) || lookup || req_df2) && !constrained;
+        const bool spec = ((model.drafts() > 0 && !req_off) || lookup || req_df2 ||
+                           (grammar.active() && model.window_drafts() > 0)) && !constrained;
         // DFlash2's drafts for the next window (none before the first: its first window is the pending token alone)
         constexpr int kD2 = strata::core::Dflash2Drafter::kMaxDrafts;
         int32_t d2[kD2] = {};
@@ -2323,12 +2324,23 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
         if (spec && !req_prefill && !model.spec_start(next, (int64_t) live.size(), err, req_df2)) ok = false;
         std::vector<int32_t> pend;
         size_t at = 0;
-        std::vector<uint32_t> script_rows;   // the script guard's masks for a spec window's rows
-        if (spec && script.active())
-            model.set_window_masks([&](const int32_t* win, int T, std::string& e) {
-                script_rows.resize(std::max(script_rows.size(), (size_t) T * (size_t) script.words()));
-                return model.set_allowed_rows(script.fill(win, T, script_rows.data(), false) ? script_rows.data()
-                                                                                              : nullptr, T, e);
+        std::vector<uint32_t> mask_rows;   // the grammar / script guard's masks for a spec window's rows
+        if (spec && (grammar.active() || script.active()))
+            model.set_window_masks([&](int32_t* win, int& T, int max_T, std::string& e) {
+                const int w = grammar.active() ? grammar.words() : script.words();
+                mask_rows.resize(std::max(mask_rows.size(), (size_t) std::max(T, max_T) * (size_t) w));
+                bool masked = false;
+                if (grammar.active()) {
+                    if (!grammar.fill_and_draft(win, T, max_T, mask_rows.data())) {
+                        std::fprintf(stderr, "icarus (%s): the grammar failed: the rest of this reply is not constrained\n",
+                                     arch.c_str());
+                        grammar.stop();
+                    } else {
+                        masked = true;
+                    }
+                }
+                if (script.active()) masked = script.fill(win, T, mask_rows.data(), masked) || masked;
+                return model.set_allowed_rows(masked ? mask_rows.data() : nullptr, masked ? T : 0, e);
             });
         int64_t reply_ck = (int64_t) live.size();   // --reply-checkpoint-every: where the last one was taken
         if (ok && !req_prefill && !picked(next)) {
@@ -2406,6 +2418,12 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                 }
                 dr.note_rows(rows, n_emit, p0);
                 script.commit(out.data(), n_emit);
+                if (grammar.active() && !grammar.commit(out.data(), n_emit)) {
+                    std::fprintf(stderr, "icarus (%s): the grammar refused a token its mask allowed: the rest of this "
+                                         "reply is not constrained\n", arch.c_str());
+                    grammar.stop();
+                    if (!model.set_allowed_rows(nullptr, 0, err)) { ok = false; break; }
+                }
                 live.push_back(next);
                 pend.assign(out.begin(), out.begin() + n_emit);
                 at = 0;
@@ -2432,6 +2450,12 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                 }
                 if (lookup) sfx.append(out.data(), (size_t) n_emit);
                 script.commit(out.data(), n_emit);
+                if (grammar.active() && !grammar.commit(out.data(), n_emit)) {
+                    std::fprintf(stderr, "icarus (%s): the grammar refused a token its mask allowed: the rest of this "
+                                         "reply is not constrained\n", arch.c_str());
+                    grammar.stop();
+                    if (!model.set_allowed_rows(nullptr, 0, err)) { ok = false; break; }
+                }
                 live.push_back(next);
                 pend.assign(out.begin(), out.begin() + n_emit);
                 at = 0;
