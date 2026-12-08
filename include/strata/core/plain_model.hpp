@@ -422,7 +422,7 @@ public:
     /// What spec_step calls with each window (win[0] the pending token, then the drafts) before it reads it, to set
     /// the rows' masks (set_allowed_rows): the script guard's (src/core/script_guard.cpp); empty: none.  Not on
     /// --pipeline-windows 2's windows (spec_step_pl), which run with no mask.
-    void set_window_masks(std::function<bool(const int32_t* win, int T, std::string& err)> f) {
+    void set_window_masks(std::function<bool(int32_t* win, int& T, int max_T, std::string& err)> f) {
         tail().window_masks_ = std::move(f);
     }
     /// --spec-window min-p's floor for this request (setup's calibration, spec_min_p=); < 0: the engine's own rule
@@ -1424,7 +1424,7 @@ private:
     size_t slot_params_cap_ = 0;
     size_t slot_hist_cap_ = 0;            ///< ... how many int32 fit; grows to the widest window
     bool bias_on_ = false, allowed_on_ = false;
-    std::function<bool(const int32_t*, int, std::string&)> window_masks_;   ///< set_window_masks
+    std::function<bool(int32_t*, int&, int, std::string&)> window_masks_;   ///< set_window_masks
     double req_spec_min_p_ = -1.0;
     /// the split as the load set it up, for set_pcie_frac to come back to
     PcieSplitTimes* pcie_split_own_ = nullptr;

@@ -5743,9 +5743,8 @@ bool PlainModel::spec_step(const std::vector<int32_t>& stop, int64_t limit, int3
         return tail().spec_step(stop, limit, emitted, n_emit, logits, err, follow, ext, n_ext, match, ext_only);
     }
     if (pipelined_spec()) {   // --pipeline-windows 2: a window's MTP drafts alone pipeline; else a pending guess goes
-        if (ext == nullptr && follow == nullptr && logits == nullptr && !ext_only)   // (no window masks: none left from before)
-            return (!window_masks_ || set_allowed_rows(nullptr, 0, err)) &&
-                   spec_step_pl(stop, limit, emitted, n_emit, err);
+        if (ext == nullptr && follow == nullptr && logits == nullptr && !ext_only && !window_masks_)
+            return spec_step_pl(stop, limit, emitted, n_emit, err);
         if (!spec_end(err)) return false;
     }
     n_emit = 0;
@@ -5785,8 +5784,11 @@ bool PlainModel::spec_step(const std::vector<int32_t>& stop, int64_t limit, int3
             for (int i = 0; i < nd; ++i) win[i + 1] = ext[i];
         }
     }
-    const int T = nd + 1;
-    if (window_masks_ && !window_masks_(win, T, err)) return false;
+    int T = nd + 1;
+    const int max_T = (int) std::min<int64_t>({(int64_t) window_drafts() + 1, limit,
+                                               opt_.max_cells - cur_pos_, (int64_t) k::kVerifyMaxT});
+    if (window_masks_ && !window_masks_(win, T, max_T, err)) return false;
+    nd = T - 1;
     const auto t0 = std::chrono::steady_clock::now();
     if (!root_->forward(win, T, cur_pos_, out, logits, err, true)) return false;
     const auto t1 = std::chrono::steady_clock::now();
