@@ -35,6 +35,9 @@ public:
 
     /// STOP sets it; the owner clears it between requests (a STOP between requests ends nothing)
     std::atomic<bool>& stop() { return st_->stop_req; }
+    /// #8275: clears a stale STOP between requests without discarding one sent after a GEN / GENI line (including one
+    /// already queued behind the current line)
+    void clear_stale_stop(const std::string& line, bool batched);
     /// the queue and its lock: a batched prompt read scans it for BSTOP/BYIELD lines while it runs
     std::mutex& mu() { return st_->mu; }
     std::deque<std::string>& lines() { return st_->lines; }

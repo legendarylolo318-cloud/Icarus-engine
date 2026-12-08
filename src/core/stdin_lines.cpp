@@ -62,6 +62,11 @@ StdinLines::StdinLines(bool pin_aux) : st_(std::make_shared<Shared>()) {
                 continue;
             }
             std::lock_guard<std::mutex> lk(st->mu);
+            // #8275: a STOP read before this request's line is stale; one read after it is for it.  Cleared here, in
+            // order: the main loop cleared it only after popping the line (and a profile save, a VRAM query), so a
+            // STOP the server sent in between was lost and the request ran to max_new.  A BGEN is not cleared here:
+            // in --batch it can be queued while another slot's admission is being stopped
+            if (l.rfind("GEN ", 0) == 0 || l.rfind("GENI ", 0) == 0) st->stop_req.store(false);
             st->lines.push_back(l);
             st->cv.notify_all();
         }
@@ -69,6 +74,19 @@ StdinLines::StdinLines(bool pin_aux) : st_(std::make_shared<Shared>()) {
         st->eof = true;
         st->cv.notify_all();
     }).detach();
+}
+
+void StdinLines::clear_stale_stop(const std::string& line, bool batched) {
+    // #8275: a STOP that arrived between requests is stale.  A GEN / GENI line had it cleared as it was queued (one
+    // sent after it is for it); a BGEN (batched) and every other line are cleared here as before, unless a GEN / GENI
+    // already waits behind this line (SAVE, GEN, STOP all read before SAVE is handled): its STOP is then in stop_req.
+    // Checked and cleared under the reader's lock, so a GEN it queues now is seen or comes after.
+    std::lock_guard<std::mutex> lk(st_->mu);
+    bool gen_waits = false;
+    for (const std::string& q : st_->lines)
+        if (q.rfind("GEN ", 0) == 0 || q.rfind("GENI ", 0) == 0) { gen_waits = true; break; }
+    if (!gen_waits && (batched || (line.rfind("GEN ", 0) != 0 && line.rfind("GENI ", 0) != 0)))
+        st_->stop_req.store(false);
 }
 
 bool StdinLines::next(std::string& line) {
