@@ -636,6 +636,16 @@ class McpHub:
     def openai_tools(self) -> list[dict]:
         return [{"type": "function", "function": t} for t in self.template_tools()]
 
+    def read_only_tools(self) -> set[str]:
+        """Routed tool names whose MCP annotations declare them side-effect-free (readOnlyHint and not destructive)."""
+        out: set[str] = set()
+        for name, (s, tool) in self.routes().items():
+            t = next((x for x in s.tools if x["name"] == tool), None)
+            ann = t.get("annotations") if isinstance(t, dict) else None
+            if isinstance(ann, dict) and ann.get("readOnlyHint") is True and ann.get("destructiveHint") is not True:
+                out.add(name)
+        return out
+
     def call(self, name: str, arguments: dict, cancel: threading.Event | None = None) -> dict:
         """Run one tool -> {"ok", "text" (what the model reads, capped), "chars" (its full length), "truncated",
         "ms", "server", "tool"}.  Errors become text starting with "error:"; only McpCancelled is raised."""

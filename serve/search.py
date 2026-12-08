@@ -431,9 +431,17 @@ class SearchTools:
     def routes(self) -> dict:
         return {t["name"]: (None, t["name"]) for t in self.template_tools()}
 
+    def read_only_tools(self) -> set[str]:
+        return set(self.routes())
+
     def _keep(self, items: list[dict]) -> None:
-        have = {s["url"] for s in self.sources}
-        self.sources += [{"url": s["url"], "title": s["title"]} for s in items if s["url"] not in have]
+        lock = getattr(self, "_sources_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._sources_lock = lock
+        with lock:
+            have = {s["url"] for s in self.sources}
+            self.sources += [{"url": s["url"], "title": s["title"]} for s in items if s["url"] not in have]
 
     def call(self, name: str, arguments, cancel: threading.Event | None = None) -> dict:
         t0 = time.monotonic()

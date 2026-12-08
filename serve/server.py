@@ -7208,6 +7208,13 @@ class ToolHubs:
         """The tools a hub declares from the next round on (the image tools unlocked by load_skill)."""
         return [t for h in self.hubs if hasattr(h, "new_tools") for t in h.new_tools()]
 
+    def read_only_tools(self) -> set[str]:
+        out: set[str] = set()
+        for h in self.hubs:
+            if hasattr(h, "read_only_tools"):
+                out.update(h.read_only_tools())
+        return out
+
     def call(self, name: str, arguments, cancel=None) -> dict:
         for h in self.hubs:
             if name in h.routes():
@@ -7284,28 +7291,57 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
     messages = list(messages)
     while True:
         text, reasoning, calls, own_calls = [], [], [], 0
-        for kind, x in svc.run(ids, thinking, tools, max_new, sampling, cancel, force=force, declared_only=True):
-            if kind == "done":
-                done = cast(dict, x)
-                continue
-            if kind == "event":
-                ev = cast(Event, x)
-                if ev.call is not None and ev.call.name in mcp_names:
-                    if ev.kind == "tool_start":          # the model has started writing a call: say so at once
-                        yield "mcp", {"event": "start", "id": ev.call.id, "name": ev.call.name}
-                    elif ev.kind == "tool_call":
-                        calls.append(ev.call)
-                    continue                             # its argument pieces are not streamed to the client
-                if ev.kind == "tool_call":
-                    own_calls += 1
-                elif ev.kind == "content":
-                    text.append(ev.text)
-                elif ev.kind == "reasoning":
-                    reasoning.append(ev.text)
-            yield kind, x
+        # Speculative read-only tool execution: once a side-effect-free tool call finishes streaming (and before any
+        # mutating or client-owned call in the same reply), launch it asynchronously while generation continues;
+        # commit results in exact serial order if the reply finishes cleanly, or cancel/discard on abort or divergence.
+        ro_tools = hub.read_only_tools() if hasattr(hub, "read_only_tools") else set()
+        spec_cancel = tool_parallel.Cancel(cancel)
+        spec_tasks: dict[int, tuple[threading.Thread, dict]] = {}
+        saw_mutating = False
+        try:
+            for kind, x in svc.run(ids, thinking, tools, max_new, sampling, cancel, force=force, declared_only=True):
+                if kind == "done":
+                    done = cast(dict, x)
+                    continue
+                if kind == "event":
+                    ev = cast(Event, x)
+                    if ev.call is not None and ev.call.name in mcp_names:
+                        if ev.kind == "tool_start":      # the model has started writing a call: say so at once
+                            yield "mcp", {"event": "start", "id": ev.call.id, "name": ev.call.name}
+                        elif ev.kind == "tool_call":
+                            idx = len(calls)
+                            calls.append(ev.call)
+                            if (ev.call.name in ro_tools and not saw_mutating and not own_calls
+                                    and not finalizing and not cancel.is_set()):
+                                sbox: dict = {}
+
+                                def _spec_work(c=ev.call, box=sbox, sc=spec_cancel):
+                                    try:
+                                        box["r"] = hub.call(c.name, c.arguments, sc)
+                                    except McpCancelled:
+                                        box["cancelled"] = True
+
+                                sw = threading.Thread(target=_spec_work, daemon=True)
+                                sw.start()
+                                spec_tasks[idx] = (sw, sbox)
+                            else:
+                                saw_mutating = True
+                        continue                         # its argument pieces are not streamed to the client
+                    if ev.kind == "tool_call":
+                        own_calls += 1
+                        spec_cancel.set()
+                    elif ev.kind == "content":
+                        text.append(ev.text)
+                    elif ev.kind == "reasoning":
+                        reasoning.append(ev.text)
+                yield kind, x
+        except GeneratorExit:
+            spec_cancel.set()
+            raise
         total += done["completion_tokens"]
         run_them = calls and not own_calls and not finalizing and done["finish"] == "stop" and not cancel.is_set()
         if not run_them:
+            spec_cancel.set()
             for c in calls:                              # announced, never run: close them in the client's view
                 yield "mcp", {"event": "result", "id": c.id, "ok": False, "skipped": True, "text": "not run",
                               "chars": 0, "truncated": False, "ms": 0}
@@ -7393,15 +7429,19 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
             yield "mcp", call_event(c)
             # The call runs on a thread while this generator keeps yielding heartbeats: they reach the client as
             # keep-alive lines, which is how a client that went away (the web app's Stop) is noticed during a slow tool.
-            box: dict = {}
+            if i in spec_tasks:
+                worker, box = spec_tasks[i]
+            else:
+                box = {}
 
-            def work(c=c, box=box):
-                try:
-                    box["r"] = hub.call(c.name, c.arguments, cancel)
-                except McpCancelled:
-                    box["cancelled"] = True
-            worker = threading.Thread(target=work, daemon=True)
-            worker.start()
+                def work(c=c, box=box):
+                    try:
+                        box["r"] = hub.call(c.name, c.arguments, cancel)
+                    except McpCancelled:
+                        box["cancelled"] = True
+
+                worker = threading.Thread(target=work, daemon=True)
+                worker.start()
             partials = getattr(hub, "partials", None)   # an image tool's partial images (ImageTools.stream_partials)
             try:
                 while worker.is_alive():
