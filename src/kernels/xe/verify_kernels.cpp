@@ -1335,31 +1335,40 @@ template <int WG>
 sycl::event row_top_prob_split(sycl::queue& q, const float* logits, int n_rows, int n_vocab, const int32_t* ids,
                                float* probs, TopScratch sc) {
     constexpr int LW = WG / TOP_SPLIT;
+    constexpr int kSubs = LW / 32;
     static_assert(LW % 32 == 0, "whole sub-groups a group");
-    return q.parallel_for(sycl::nd_range<1>((size_t) n_rows * TOP_SPLIT * LW, LW), [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(WARP)]] {
-        const sycl::sub_group sg = it.get_sub_group();
-        const int grp = (int) it.get_group(0), t = grp / TOP_SPLIT, b = grp % TOP_SPLIT;
-        const int tid = b * LW + (int) it.get_local_id(0);   // the one-group kernel's work-item
-        const float* l = logits + (size_t) t * n_vocab;
-        const float m = l[ids[t]];
-        float s = 0.0f;
-        for (int i = tid; i < n_vocab; i += WG) s += sycl::exp(l[i] - m);
-        s = warp_sum(sg, s);
-        if ((tid & 31) == 0) sc.part[t * 32 + (tid >> 5)] = s;
-        // the last of the row's groups to finish adds the sums
-        sycl::atomic_fence(sycl::memory_order::release, sycl::memory_scope::device);
-        sycl::group_barrier(it.get_group());
-        if (it.get_local_id(0) != 0) return;
-        // relaxed, ordered by the release fence above and the acquire fence below: intel/llvm v7.2.0's NVPTX backend
-        // refuses an acquire or release atomic for sm_60 and older (Pascal, the cuda12.4 package's link stopped there)
-        sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
-                         sycl::access::address_space::global_space> cnt(sc.count[t]);
-        if (cnt.fetch_add(1u) != TOP_SPLIT - 1) return;
-        sycl::atomic_fence(sycl::memory_order::acquire, sycl::memory_scope::device);
-        float tot = 0.0f;
-        for (int w = 0; w < WG / 32; ++w) tot += sc.part[t * 32 + w];
-        probs[t] = 1.0f / tot;
-        cnt.store(0u);
+    return q.submit([&](sycl::handler& h) {
+        sycl::local_accessor<float, 1> sub(sycl::range<1>(kSubs), h);
+        h.parallel_for(sycl::nd_range<1>((size_t) n_rows * TOP_SPLIT * LW, LW), [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(WARP)]] {
+            const sycl::sub_group sg = it.get_sub_group();
+            const int grp = (int) it.get_group(0), t = grp / TOP_SPLIT, b = grp % TOP_SPLIT;
+            const int lid = (int) it.get_local_id(0);
+            const int tid = b * LW + lid;   // the one-group kernel's work-item
+            const float* l = logits + (size_t) t * n_vocab;
+            const float m = l[ids[t]];
+            float s = 0.0f;
+            for (int i = tid; i < n_vocab; i += WG) s += sycl::exp(l[i] - m);
+            s = warp_sum(sg, s);
+            // Route sub-group sums through local memory so work-item 0 writes all global parts before the release
+            // fence and atomic counter increment (upstream #7542: a release fence on work-item 0 only orders its own writes).
+            if ((lid & 31) == 0) sub[lid >> 5] = s;
+            sycl::group_barrier(it.get_group());
+            if (lid != 0) return;
+            const int first = b * kSubs;
+            for (int w = 0; w < kSubs; ++w) sc.part[t * 32 + first + w] = sub[w];
+            // the last of the row's groups to finish adds the sums
+            sycl::atomic_fence(sycl::memory_order::release, sycl::memory_scope::device);
+            // relaxed, ordered by the release fence above and the acquire fence below: intel/llvm v7.2.0's NVPTX backend
+            // refuses an acquire or release atomic for sm_60 and older (Pascal, the cuda12.4 package's link stopped there)
+            sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                             sycl::access::address_space::global_space> cnt(sc.count[t]);
+            if (cnt.fetch_add(1u) != TOP_SPLIT - 1) return;
+            sycl::atomic_fence(sycl::memory_order::acquire, sycl::memory_scope::device);
+            float tot = 0.0f;
+            for (int w = 0; w < WG / 32; ++w) tot += sc.part[t * 32 + w];
+            probs[t] = 1.0f / tot;
+            cnt.store(0u);
+        });
     });
 }
 }  // namespace
