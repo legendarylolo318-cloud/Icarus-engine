@@ -82,6 +82,7 @@ from serve import net_pairs  # noqa: E402  (the Helper PC column's pairing route
 from serve import net_discover  # noqa: E402  (the LAN hello behind /helpers/discover; see serve/net_discover.py)
 from serve import lb_control  # noqa: E402  (the Monitor's Reverse-proxy card; see serve/lb_control.py)
 from serve import stats_history  # noqa: E402  (the Monitor's History card; see serve/stats_history.py)
+from serve import wizard_build  # noqa: E402  (the first-run wizard's Build step; see serve/wizard_build.py)
 from serve import places  # noqa: E402
 from serve import downgrades  # noqa: E402
 from serve import model_terms  # noqa: E402
@@ -8982,6 +8983,27 @@ def make_handler(svc: Service):
                     hours = 24.0
                 self._json(200, stats_history.history(hours=hours))
                 return
+            if path == "/wizard/build/log":
+                # the wizard's live log tail - a delta since the last call; 404 while no build ever ran
+                if not self._authorized():
+                    return
+                try:
+                    tail = int(parse_qs(urlsplit(self.path).query).get("tail", ["120"])[0])
+                except ValueError:
+                    tail = 120
+                code, obj = wizard_build.build_log(tail)
+                self._json(code, obj)
+                return
+            if path.startswith("/wizard/build/"):
+                # one job's snapshot - the wizard's fallback when the log tail is unreachable
+                if not self._authorized():
+                    return
+                job = wizard_build.job_view(path[len("/wizard/build/"):])
+                if job is None:
+                    self._json(404, {"error": {"message": "no such build job"}})
+                else:
+                    self._json(200, job)
+                return
             if path == "/api/requests" and svc.api_monitor:
                 if self._authorized():
                     request_id = parse_qs(urlsplit(self.path).query).get("id", [None])[0]
@@ -9599,6 +9621,23 @@ def make_handler(svc: Service):
                     code, obj = net_pool.model_setup(svc, net_pool.run_config(svc), req)
                 else:
                     code, obj = net_pool.install(svc, net_pool.run_config(svc), req)
+                self._json(code, obj)
+                return
+            if path == "/wizard/build":
+                # the first-run wizard's Build step (serve/wizard_build.py): one build job at a time, its log
+                # streamed by GET /wizard/build/log.  501 when no command is configured - the wizard reads that
+                # as "missing" and falls back to POST /models/install, so the route is safe on any host.
+                if not self._own_page("a build can be started from this page"):
+                    return
+                body = self._body()
+                try:
+                    req = json.loads(body or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "send a JSON object"}})
+                    return
+                code, obj = wizard_build.start_build(req)
                 self._json(code, obj)
                 return
             if path in ("/helpers/pair", "/helpers/unpair", "/helpers/check", "/helpers/local-role", "/helpers/service"):
