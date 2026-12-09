@@ -32,6 +32,8 @@ one without a run config yet.
 Installing runs as a job with progress, from GGUF files you have or from a Hugging Face repository. **Set up** shows
 the exact command the server will run (`python3 setup.py --setup --gguf <the model's files> --yes --no-start --json`)
 and runs it once you confirm; nothing is loaded or stopped, so load the model from the table afterwards.
+A job that has not finished yet has a **Cancel** button: it stops the job - a setup's `setup.py` process is killed
+and a download stops at its next check - and the card then reads Cancelled.
 
 After the first setup, `icarus` and `./setup.sh` start Icarus with no model loaded (router mode): **Load** swaps the
 server into that model - it finishes the requests in flight, then restarts into the model's config - and the page

@@ -818,9 +818,12 @@ The app has three tabs:
 - **Models**: every model the server knows - its name, quantization, context, whether it fits this PC and why, and a
   status square - with **Load**, **Switch**, **Unload** and **Flags** per model. A model without a run config yet gets
   a **Set up** button, and installing - from GGUF files you have or from a Hugging Face repository - runs as a job
-  with progress.
+  with progress; every job that has not finished yet has a **Cancel** button.
 - **Monitor**: what the model is doing (prefill, with progress, or decode, at how many tokens/s);
   GPU load, VRAM, temperature, power and PCIe traffic; CPU, RAM and disk; the context in use; the last requests.
+  Its **History** card shows each model's requests, tokens and tok/s over a 1 h, 24 h or 7 d window, with the model
+  switches as vertical marks; it keeps a week of history - at most 5000 request samples and 500 switches - across
+  restarts and model switches.
   With the model split across several GPUs, or the images on a GPU of their own, tabs above the GPU cards switch
   between all the GPUs together and each one, and their marks say what each GPU does (text, images, helper, its share
   of the layers, prefill / decode).
@@ -1173,7 +1176,7 @@ To switch between it and other model servers behind one address, see [LLAMA_SWAP
 | OpenAI Responses (stream and non-stream, tools; stateless, [below](#the-responses-api-and-codex-cli)) | `POST /v1/responses` |
 | Model list / health | `GET /v1/models`, `GET /models`, `GET /v1/models/{id}`, `GET /health` |
 | Model properties | `GET /props` (also accepts `?model=<loaded-model-id>`) |
-| Loading, setting up and installing models, and this PC's helper service - the web page's own actions, which answer that page only | `POST /models/load`, `POST /models/unload`, `POST /models/setup`, `POST /models/install`, `POST /helpers/service` |
+| Loading, setting up, installing and cancelling model jobs, and this PC's helper service - the web page's own actions, which answer that page only | `POST /models/load`, `POST /models/unload`, `POST /models/setup`, `POST /models/install`, `POST /models/install/cancel`, `POST /helpers/service` |
 | What the model is doing right now | `GET /status`, `GET /slots` (a single slot, busy or idle) |
 | Everything the Monitor tab shows (engine, live state, last requests, hardware) | `GET /metrics` |
 | The same for Prometheus, with vLLM's metric names (`Accept: text/plain` or `?format=prometheus`) | `GET /metrics` |
@@ -1781,6 +1784,10 @@ from a Hugging Face repository (`POST /models/install`, its progress at `GET /mo
 without a run config yet gets a **Set up** button (`POST /models/setup`): the card shows the exact command the server
 will run (`python3 setup.py --setup --gguf <the model's files> --yes --no-start --json`) and runs it once you confirm
 - nothing is loaded or stopped.
+A job that has not finished yet has a **Cancel** button (`POST /models/install/cancel` with `{"job": <the job's id>}`):
+a setup's `setup.py` process is killed, and a Hugging Face download stops at its next check. The card then reads
+**Cancelled**; cancelling a job that already finished or was already cancelled answers 409. Job records survive a
+restart, so a job from before one can still be cancelled.
 
 The Monitor tab's **Helper PC** card pairs helpers and manages this PC's helper service without a console: **Pair**
 takes the helper's address and code (`POST /helpers/pair`), **Scan LAN** finds helpers on this PC's network
@@ -1789,6 +1796,11 @@ one host), and **Start helper service** / **Stop helper service** turn this PC's
 (`POST /helpers/service`; docs/NET_EXPERTS.md).
 
 A first-run wizard walks through setting Icarus up on this PC - its role, the model folder and the two-PC pool.
+Its **Build** step runs the server's build command - the `ICARUS_WIZARD_BUILD` environment variable, shlex-split,
+with a `{model}` argument taking the wizard's model - as one job at a time and streams its log live
+(`POST /wizard/build`, `GET /wizard/build/log`). When no command is configured the route answers 501, which the
+wizard reads as missing and falls back to installing the model (`POST /models/install`), so the step works on any
+host.
 
 **Language.** The About window's Settings card lists the page's languages: English, German, French, Spanish, Japanese, Korean, Portuguese, Russian and Chinese.
 The default, **Automatic**, takes the first of the browser's languages (`navigator.languages`) the page has (the region dropped when the whole tag is not one: `ja-JP` is `ja`, `pt-BR` is `pt`), else English.
