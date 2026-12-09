@@ -495,10 +495,13 @@ bool Client::finish(float* partial, std::string& err) {
     const auto t0 = Clock::now();
     Header h;
     pending_ = false;
-    // the reply is usually a fraction of a millisecond away (a layer's experts over a LAN): polled for up to 1.5x the
-    // recent waits (50 us to 2 ms) before the receive blocks.  XESTRATA_NET_SPIN=0: it blocks at once.
+    // the reply is usually a fraction of a millisecond away (a layer's experts over a LAN): polled for up to 4x the
+    // recent waits (2 to 10 ms) before the receive blocks.  A reply that came after the poll had stopped reached this
+    // thread 0.8-1.5 ms later than a polled one (Ornith 2-PC, RX 9070 XT host and RTX 4060 laptop worker over 1 GbE,
+    // both clocks traced, 2026-12-09; the earlier bound of 1.5x the waits, 50 us to 2 ms, left 8% of the waits to it).
+    // XESTRATA_NET_SPIN=0: it blocks at once.
     static const bool spin_on = [] { const char* v = strata::env_get("NET_SPIN"); return v == nullptr || v[0] != '0'; }();
-    if (spin_on) sock_.set_spin_us((int) std::clamp(wait_ema_us_ * 1.5, 50.0, 2000.0));
+    if (spin_on) sock_.set_spin_us((int) std::clamp(wait_ema_us_ * 4.0, 2000.0, 10000.0));
     const bool got = recv_msg(sock_, h, rx_, err);
     sock_.set_spin_us(0);
     if (!got) return false;
