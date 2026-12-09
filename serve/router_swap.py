@@ -321,6 +321,6 @@ def start_swap(svc, cfg, mid, rows=None, hooks=None, folder=None, timeout=SWAP_D
 
     hooks["spawn"](run)
     return 200, {"ok": True, "status": "swapping", "model": mid, "title": ctx["title"],
-                 "config": str(target),
+                 "config": str(target), "model_name": (tcfg or {}).get("model_name", ""),
                  "note": "the server drains, then re-executes into the new model within seconds; poll "
-                         "/v1/status until the model name changes"}
+                         "/v1/status until its model equals model_name"}

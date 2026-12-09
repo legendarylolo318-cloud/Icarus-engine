@@ -5780,6 +5780,7 @@ class Service:
         rows = sorted(hist + (self.images.recent() if self.images is not None else []), key=lambda r: r["time"])
         vision = self.vision
         engine = {"model": self.model, "max_context": self.reported_ctx(), "images": vision is not None,
+                  "router": bool(getattr(self, "router_shell", False)),   # router shell: no model until the UI loads one
                   # where the model's file is (the monitors say it)
                   "model_path": getattr(self.engine, "model_path", None),
                   # the About's other models: the picture reader that serves (the configured one or its fallback) and

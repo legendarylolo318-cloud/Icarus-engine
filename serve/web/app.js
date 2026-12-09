@@ -1137,6 +1137,11 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, fail)
     detail = fail.message;
     for (const b of document.querySelectorAll("#state-badges .st-badge")) b.classList.toggle("on", b.dataset.s === "error");
   }
+  if (eng.router) {   // router shell: the card speaks about the shell, not about a load that failed
+    label = tr("mon.router", "Router mode - no model loaded");
+    detail = tr("mon.router.hint", "Load a model from the Models tab, or POST /models/load.");
+    pct = 0;
+  }
   $("state-label").textContent = label;
   $("state-detail").textContent = detail;
   $("state-bar").style.width = `${pct}%`;
@@ -1158,7 +1163,9 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, fail)
   const file = String(eng.model_path || "").split("/").pop() || "";
   const qm = file.match(/(?:UD-)?(?:IQ|Q)\d+(?:_K)?_[A-Z0-9]+/i)
     || String(eng.model || "").match(/(?:ud-)?(?:iq|q)\d+(?:_k)?_[a-z0-9]+/i);
-  $("lm-name").textContent = eng.model || tr("mon.noModel", "No model loaded");
+  $("lm-name").textContent = eng.router ? tr("mon.router", "Router mode - no model loaded")
+    : (eng.model || tr("mon.noModel", "No model loaded"));
+  $("lm-name").title = eng.router ? tr("mon.router.hint", "Load a model from the Models tab, or POST /models/load.") : "";
   $("lm-quant").textContent = qm ? qm[0] : "–";
 
   // the context window, and the positions in use (the running request, else the last one)

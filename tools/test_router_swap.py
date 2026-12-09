@@ -404,6 +404,7 @@ class TestStartSwap(FolderCase):
         self.assertEqual(body["status"], "swapping")
         self.assertEqual(body["model"], "model-x")
         self.assertEqual(body["config"], str(self.cfg_path))
+        self.assertEqual(body["model_name"], "model-x")   # the UI matches /v1/status against this exact string
         self.assertEqual(calls["spawn"], 1)
         self.assertEqual(len(calls["execv"]), 1)       # the synchronous spawn ran the whole swap inline
         self.assertEqual(calls["execv"][0][1][-2:], ["--config", str(self.cfg_path)])

@@ -27,12 +27,13 @@
     models: [],          // the registry's models (objects only)
     query: "",           // the search box, lowercased
     pending: new Set(),  // model ids with a load/unload POST in flight
+    swapping: null,      // {id, name, model, since} while the server re-execs into a just-loaded model (router mode)
     jobs: [],            // install jobs: {id, source, st, progress, gb, speed, error, notified}
     fetching: false,     // a registry GET is in flight
     sig: "",             // the table's last-rendered signature (a poll must not rebuild it needlessly)
     jobSig: "",
   };
-  let pollTimer = null, jobTimer = null, jobsFetching = false;
+  let pollTimer = null, jobTimer = null, jobsFetching = false, swapTimer = null;
 
   const has = (o) => o != null && typeof o === "object" && !Array.isArray(o);
   const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
@@ -108,6 +109,7 @@
 #view-models .mv-jobs{display:flex;flex-direction:column;gap:var(--st-s-3,12px)}
 #view-models .mv-job{background:var(--st-surface);border:1px solid var(--st-line);border-radius:var(--st-r-lg);padding:var(--st-s-3,12px) var(--st-s-4,16px);display:flex;flex-direction:column;gap:var(--st-s-2,8px)}
 #view-models .mv-job--done{border-color:var(--st-ready,#3FB950)}
+#view-models .mv-swap{display:flex;align-items:center;gap:var(--st-s-3,12px);border-color:var(--st-info,#58a6ff)}
 #view-models .mv-job__row{display:flex;align-items:center;gap:var(--st-s-3,12px)}
 #view-models .mv-job__name{font-weight:600;color:var(--st-ink);max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #view-models .mv-job__detail{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--st-fs-sm)}
@@ -167,6 +169,8 @@
       `<div class="muted" data-i18n="models.install.hint">${esc(tr("models.install.hint", "Install a model from a local GGUF file or a Hugging Face repository."))}</div>` +
       `</div>` +
       `<div class="mv-jobs" id="models-jobs"></div>` +
+      `<div class="st-card mv-swap" id="models-swap" hidden>` +
+      `${icon("refresh", "st-icon")}<span id="models-swap-text"></span></div>` +
       `<div class="muted" id="models-state-loading" hidden>${esc(tr("models.loading", "Loading models…"))}</div>` +
       `<div class="st-card" id="models-state-error" hidden>` +
       `${icon("warning", "st-icon")}<span id="models-error-text"></span>` +
@@ -246,14 +250,21 @@
   }
 
   function renderNotes() {
-    // the error card only for a registry that never loaded, or after repeated failures: a flaky poll must not flicker
-    const showErr = !!state.error && (!state.loaded || state.fails >= 3);
+    // the error card only for a registry that never loaded, or after repeated failures: a flaky poll must not flicker.
+    // while a swap runs the fetch gap is expected (the server re-execs): no error card, the swap banner speaks instead
+    const showErr = !!state.error && (!state.loaded || state.fails >= 3) && !state.swapping;
     const showEmpty = state.loaded && !showErr && state.models.length === 0;
     $("models-state-loading").hidden = state.loaded || !!state.error;
     $("models-state-error").hidden = !showErr;
     $("models-state-empty").hidden = !showEmpty;
     $("models-tablewrap").hidden = !(state.loaded && !showErr && state.models.length > 0);
     if (showErr) $("models-error-text").textContent = state.error;
+    $("models-swap").hidden = !state.swapping;
+    if (state.swapping) {
+      $("models-swap-text").textContent = tr("models.swapping.banner",
+        "The server is restarting with {name} — this page reconnects in a few seconds.",
+        {name: state.swapping.name});
+    }
     const n = state.models.length;
     $("models-count").textContent = state.query
       ? tr("models.count.shown", "{shown} of {n} shown", {shown: filtered().length, n})
@@ -496,6 +507,10 @@
       else toast("info", tr("models.flags.unavailable", "The flags editor is not available yet"));
       return;
     }
+    if (state.swapping) {   // the server is re-execing into another model: these POSTs would answer 409
+      toast("info", tr("models.swapping.wait", "The server is already restarting; wait for it to come back."));
+      return;
+    }
     state.pending.add(id);
     render();
     try {
@@ -503,7 +518,8 @@
         await post("models/unload", {});
         toast("success", tr("models.unload.done", "{name} unloaded", {name}));
       } else {   // "load" and "switch" both ask the router to bring this model up (POST /models/load {id})
-        await post("models/load", {id});
+        const data = await post("models/load", {id});
+        if (data && data.status === "swapping") { beginSwap(data, name); return; }   // the finally still runs
         toast("info", kind === "switch"
           ? tr("models.switch.started", "Switching to {name}…", {name})
           : tr("models.load.started", "Loading {name}…", {name}));
@@ -514,6 +530,39 @@
       state.pending.delete(id);
       refresh();
     }
+  }
+
+  // ------------------------------------------------------------------ the swap watch (router mode)
+  // POST /models/load answered {"status":"swapping"}: the server drains in-flight requests, then re-executes into
+  // the target's run config. For a few seconds nothing answers - that gap is expected, not an error. The response
+  // carries the target's model_name, so the watch matches /v1/status against that exact string; the registry poll
+  // keeps running through the gap and its failures must not surface as the error card while the swap is active.
+  const SWAP_POLL_MS = 2000, SWAP_CAP_MS = 90000;
+
+  function beginSwap(data, name) {
+    state.swapping = {id: String(data.model || ""), name, model: String(data.model_name || ""), since: Date.now()};
+    toast("info", tr("models.swapping", "Restarting with {name}…", {name}));
+    if (!state.swapping.model) return;   // an older server without model_name: no exact watch, the polls take over
+    if (swapTimer) clearInterval(swapTimer);
+    swapTimer = setInterval(swapTick, SWAP_POLL_MS);
+  }
+
+  async function swapTick() {
+    const s = state.swapping;
+    if (!s) { if (swapTimer) { clearInterval(swapTimer); swapTimer = null; } return; }
+    if (Date.now() - s.since > SWAP_CAP_MS) {   // still not back: stop watching, keep the registry poll, say so
+      clearInterval(swapTimer); swapTimer = null; state.swapping = null;
+      toast("info", tr("models.swapping.slow",
+        "The server is taking longer than expected — the table updates when it is back."));
+      refresh(); render();
+      return;
+    }
+    let data = null;
+    try { data = await api("v1/status", {headers: headers()}); } catch (e) { return; }   // the gap: expected
+    if (!data || data.router || data.model !== s.model) return;   // the old process still answers, or not the new one yet
+    clearInterval(swapTimer); swapTimer = null; state.swapping = null;
+    toast("success", tr("models.swapping.done", "Restarted with {name}", {name: s.name}));
+    refresh(); render();
   }
 
   // ------------------------------------------------------------------ registration (contract §1)
