@@ -81,6 +81,7 @@ from serve import net_pool  # noqa: E402
 from serve import net_pairs  # noqa: E402  (the Helper PC column's pairing routes; see serve/net_pairs.py)
 from serve import net_discover  # noqa: E402  (the LAN hello behind /helpers/discover; see serve/net_discover.py)
 from serve import lb_control  # noqa: E402  (the Monitor's Reverse-proxy card; see serve/lb_control.py)
+from serve import stats_history  # noqa: E402  (the Monitor's History card; see serve/stats_history.py)
 from serve import places  # noqa: E402
 from serve import downgrades  # noqa: E402
 from serve import model_terms  # noqa: E402
@@ -7010,6 +7011,13 @@ class Service:
                                 tot["decode_ms"] += last.get("decode_ms") or 0.0
                                 tot["drafts_offered"] += last.get("drafts_offered") or 0
                                 tot["drafts_accepted"] += last.get("drafts_accepted") or 0
+                                stats_mod = getattr(self, "stats", None)     # serve/stats_history.py, wired by _main
+                                if stats_mod is not None:                     # only: one History sample per request
+                                    try:
+                                        stats_mod.record_usage(self.model or "", seen, n,
+                                                               (last.get("decode_ms") or 0.0) / 1000)
+                                    except Exception:                         # noqa: BLE001 - history never breaks a turn
+                                        pass
                                 ft0 = st.get("first_token")             # this request's own (#465: one per request)
                                 self.latencies.observe(ft0 - started if ft0 else None, n,
                                                        (last.get("decode_ms") or 0.0) / 1000, time.time() - started)
@@ -8962,6 +8970,17 @@ def make_handler(svc: Service):
                 if self._authorized():
                     # the last 12 requests; `?requests=all` every one kept (the Monitor's "Show all", issue #35)
                     self._json(200, svc.metrics(all_requests="requests=all" in self.path))
+                return
+            if path == "/stats/history":
+                # the Monitor's History card (serve/stats_history.py): per-model usage samples and the switch
+                # timeline, kept across restarts and swaps - the process a swap re-execs into reads the same file
+                if not self._authorized():
+                    return
+                try:
+                    hours = float(parse_qs(urlsplit(self.path).query).get("hours", ["24"])[0])
+                except ValueError:
+                    hours = 24.0
+                self._json(200, stats_history.history(hours=hours))
                 return
             if path == "/api/requests" and svc.api_monitor:
                 if self._authorized():
@@ -13092,6 +13111,9 @@ def _main() -> int:
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or (not a.no_fit_max_tokens
                                                       and cfg.get("fit_max_tokens") is not False))
+    svc.stats = stats_history                    # the Monitor's History card (GET /stats/history) and the swap
+                                                 # timeline (router_swap records through it). Tests build Service
+                                                 # directly and leave this unset, so no test writes the real file.
     svc.vision_error = vision_error
     svc.vision_fallback = vision_fallback
     if vision is not None:

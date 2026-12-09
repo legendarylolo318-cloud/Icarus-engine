@@ -256,6 +256,12 @@ def execute_swap(svc, ctx, hooks) -> bool:
             fn()
         except Exception as e:                                          # noqa: BLE001
             log(f"[router-swap] a cleanup step failed (continuing): {e}")
+    stats_mod = getattr(svc, "stats", None)                  # serve/stats_history.py, wired by _main only (test fakes
+    if stats_mod is not None:                                # never have it): the switch timeline, committed here
+        try:
+            stats_mod.record_switch(str(getattr(svc, "model", "") or ""), str(ctx["mid"]))
+        except Exception:                                    # noqa: BLE001 - history is a nicety, the swap is the point
+            pass
     log(f"[router-swap] re-executing into {target}: {hooks['python']} {' '.join([hooks['python'], *ctx['argv']])}")
     try:
         # os.execv's argv[0] is the program name: the interpreter first, then the script, then its args
