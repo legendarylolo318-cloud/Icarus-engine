@@ -1,0 +1,256 @@
+# SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""serve/net_pool.py's setup jobs (POST /models/setup). Everything runs against fakes and tmp folders:
+the registry is mocked where it would scan the disk, setup.py is never run for real (a fake Popen emits
+canned --json event lines), and the pool's state file is redirected into a tmp folder - no test touches
+the live server (:8095) or the real ~/.config/xestrata."""
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from serve import net_pool
+
+
+class FakeSvc:
+    """The pieces of serve.Service the setup path touches: config_path (router_swap.config_dir)."""
+
+    def __init__(self, config_path=None):
+        self.config_path = config_path
+
+
+class FakeProc:
+    """A setup.py process: yields canned stdout lines, then exits with `code`."""
+
+    def __init__(self, lines, code=0):
+        self.stdout = iter(lines)
+        self.code = code
+        self.kills = 0
+
+    def kill(self):
+        self.kills += 1
+
+    def wait(self):
+        return self.code
+
+
+class BlockingProc:
+    """A setup.py that never finishes: its stdout blocks until kill() releases it (the timeout test)."""
+
+    def __init__(self):
+        self.released = threading.Event()
+        self.kills = 0
+        self.stdout = self._lines()
+
+    def _lines(self):
+        self.released.wait(timeout=10)
+        return
+        yield                                     # pragma: no cover - keeps this a generator
+
+    def kill(self):
+        self.kills += 1
+        self.released.set()
+
+    def wait(self):
+        self.released.wait(timeout=10)
+        return -9
+
+
+def ev(kind, text=""):
+    return json.dumps({"type": kind, "text": text})
+
+
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.cfg_dir = self.root / "config"
+        self.cfg_dir.mkdir()
+        self.svc = FakeSvc(config_path=str(self.cfg_dir / "run.json"))
+        self.gguf = self.root / "models" / "M-00001-of-00003.gguf"
+        self.gguf.parent.mkdir()
+        self.gguf.write_bytes(b"")               # the endpoint only checks that the path exists
+        self.state = self.root / "net_pool.json"
+        net_pool._JOBS.clear()
+        self._patches = [mock.patch.object(net_pool, "state_path", return_value=self.state)]
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self):
+        net_pool._JOBS.clear()
+        for p in self._patches:
+            p.stop()
+        self._tmp.cleanup()
+
+    # -- helpers ------------------------------------------------------------------
+
+    def row(self, **over):
+        r = {"id": "ornith-1.5-122b", "title": "Ornith-1.5-122B", "family": "qwen36moe",
+             "path": str(self.gguf), "_files": [str(self.gguf)], "_match": "ornith-1.5-122b",
+             "status": "unloaded", "configured": False}
+        r.update(over)
+        return r
+
+    def call(self, body, proc=None, rows=None, hooks_over=None):
+        """model_setup with a synchronous spawn and a recording popen; -> (code, resp, calls)."""
+        calls = []
+
+        def popen(argv, cwd):
+            calls.append((list(argv), cwd))
+            return proc if proc is not None else FakeProc([], 0)
+
+        hooks = {"python": "PYMARK", "cwd": str(self.root), "spawn": lambda fn: fn(), "popen": popen}
+        hooks.update(hooks_over or {})
+        reg = {"models": [self.row()] if rows is None else rows, "active": None, "dirs": []}
+        with mock.patch.object(net_pool, "registry", return_value=reg):
+            return net_pool.model_setup(self.svc, {}, body, hooks=hooks) + (calls,)
+
+    def job(self, resp):
+        return net_pool.job_view(resp["job"])
+
+    def write_config(self, name="xestrata-ornith.json", **cfg):
+        (self.cfg_dir / name).write_text(json.dumps(cfg or {"model_name": "Ornith-1.5-122B"}),
+                                         encoding="utf-8")
+
+    # -- the endpoint's guards ----------------------------------------------------
+
+    def test_requires_an_id(self):
+        code, resp, calls = self.call({})
+        self.assertEqual(code, 400)
+        self.assertIn("id", resp["error"]["message"])
+        self.assertEqual(calls, [])
+
+    def test_unknown_model(self):
+        code, resp, calls = self.call({"id": "nope"}, rows=[])
+        self.assertEqual(code, 404)
+        self.assertIn("nope", resp["error"]["message"])
+        self.assertEqual(calls, [])
+
+    def test_already_configured_runs_nothing(self):
+        self.write_config()
+        code, resp, calls = self.call({"id": "ornith-1.5-122b"})
+        self.assertEqual(code, 200)
+        self.assertEqual(resp["status"], "configured")
+        self.assertEqual(calls, [])
+        self.assertFalse(self.state.exists())          # no job was even created
+
+    def test_missing_files(self):
+        code, resp, calls = self.call({"id": "ornith-1.5-122b"},
+                                      rows=[self.row(path=str(self.root / "gone.gguf"))])
+        self.assertEqual(code, 409)
+        self.assertIn("install it again", resp["error"]["message"])
+        self.assertEqual(calls, [])
+
+    def test_one_setup_at_a_time(self):
+        net_pool._JOBS["busy1"] = {"id": "busy1", "state": "setting", "source": "Other model"}
+        code, resp, calls = self.call({"id": "ornith-1.5-122b"})
+        self.assertEqual(code, 409)
+        self.assertIn("already running", resp["error"]["message"])
+        self.assertEqual(calls, [])
+
+    # -- the job itself -----------------------------------------------------------
+
+    def test_gguf_command_and_done(self):
+        proc = FakeProc([ev("step", "checking the headers"), ev("ok", "run config written")], code=0)
+        with mock.patch.object(net_pool, "_invalidate_registry_cache") as inv:
+            code, resp, calls = self.call({"id": "ornith-1.5-122b"}, proc=proc)
+        self.assertEqual(code, 200)
+        self.assertTrue(resp["ok"])
+        argv, cwd = calls[0]
+        self.assertEqual(argv, ["PYMARK", str(net_pool.ROOT / "setup.py"), "--setup", "--gguf",
+                                str(self.gguf), "--yes", "--no-start", "--json"])
+        self.assertEqual(cwd, str(self.root))
+        j = self.job(resp)
+        self.assertEqual(j["state"], "done")
+        self.assertEqual(j["message"], "run config written")
+        inv.assert_called_once()
+        # the record and the log tail survived in the (tmp) state file
+        rec = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][resp["job"]]
+        self.assertEqual(rec["state"], "done")
+        self.assertTrue(rec["log"][-1].endswith('written"}'))
+
+    def test_pack_row_passes_its_folder_to_gguf(self):
+        # setup.py has no --pack flag: a pack IS a folder and --gguf takes folders, so every row
+        # goes through --gguf (first shard file for a split GGUF, the folder for a pack)
+        pack = self.root / "packs" / "OrnithPack"
+        pack.mkdir(parents=True)
+        code, resp, calls = self.call({"id": "ornith-1.5-122b"},
+                                      rows=[self.row(family="pack", path=str(pack))])
+        self.assertEqual(code, 200)
+        argv, _ = calls[0]
+        self.assertIn("--gguf", argv)
+        self.assertIn(str(pack), argv)
+        self.assertNotIn("--pack", argv)
+
+    def test_fail_event_becomes_the_error(self):
+        proc = FakeProc([ev("step", "reading headers"),
+                         ev("fail", "the engine cannot run this architecture")], code=1)
+        code, resp, _ = self.call({"id": "ornith-1.5-122b"}, proc=proc)
+        self.assertEqual(code, 200)
+        j = self.job(resp)
+        self.assertEqual(j["state"], "error")
+        self.assertIn("cannot run this architecture", j["error"])
+
+    def test_non_json_lines_never_break_the_job(self):
+        proc = FakeProc(["downloading shard 2 of 3", "not json at all",
+                         ev("ok", "done"), ev("warn", "checksum slow")], code=0)
+        code, resp, _ = self.call({"id": "ornith-1.5-122b"}, proc=proc)
+        j = self.job(resp)
+        self.assertEqual(j["state"], "done")
+        self.assertEqual(j["message"], "checksum slow")   # the last event line, chatter ignored
+
+    def test_progress_events_become_messages(self):
+        prog = json.dumps({"type": "progress", "what": "reading headers", "done": 2, "total": 3})
+        proc = FakeProc([ev("step", "checking"), prog, ev("ok", "written")], code=0)
+        code, resp, _ = self.call({"id": "ornith-1.5-122b"}, proc=proc)
+        j = self.job(resp)
+        self.assertEqual(j["state"], "done")
+        self.assertEqual(j["message"], "written")
+        # the progress line itself sits in the job's log tail, as emitted
+        rec = json.loads(self.state.read_text(encoding="utf-8"))["jobs"][resp["job"]]
+        self.assertIn(prog, rec["log"])
+
+    def test_timeout_kills_and_reports(self):
+        proc = BlockingProc()
+        hooks_over = {"timer": lambda secs, fn: threading.Timer(0.05, fn), "timeout": 30}
+        code, resp, _ = self.call({"id": "ornith-1.5-122b"}, proc=proc, hooks_over=hooks_over)
+        self.assertEqual(code, 200)
+        j = self.job(resp)
+        self.assertEqual(j["state"], "error")
+        self.assertIn("did not finish", j["error"])
+        self.assertEqual(proc.kills, 1)
+
+    def test_unstartable_popen_reports(self):
+        def boom(argv, cwd):
+            raise OSError("no such interpreter")
+        hooks_over = {"popen": boom}
+        code, resp, _ = self.call({"id": "ornith-1.5-122b"}, hooks_over=hooks_over)
+        j = self.job(resp)
+        self.assertEqual(j["state"], "error")
+        self.assertIn("cannot start setup.py", j["error"])
+
+    # -- the registry's configured flag -------------------------------------------
+
+    def test_mark_configured(self):
+        rows = [self.row()]
+        net_pool._mark_configured(self.svc, rows)
+        self.assertIs(rows[0]["configured"], False)
+        self.write_config()
+        rows = [self.row()]
+        net_pool._mark_configured(self.svc, rows)
+        self.assertIs(rows[0]["configured"], True)
+
+    def test_mark_configured_never_raises(self):
+        class Broken:                                # config_dir blows up: the flag is simply left off
+            config_path = None
+        with mock.patch("serve.router_swap.config_dir", side_effect=RuntimeError("boom")):
+            rows = [self.row()]
+            rows[0].pop("configured")           # a row the lookup never got to touch
+            net_pool._mark_configured(Broken(), rows)
+        self.assertNotIn("configured", rows[0])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

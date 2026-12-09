@@ -9,7 +9,9 @@ machine's free RAM plus the engine card's free VRAM.  POST /models/install regis
 a Hugging Face repository) as a job the page polls; POST /models/load brings a listed model up, delegating to
 the run config's `model_switcher` when one is set - without one, the swap is answered with the setup.py start
 that would perform it, because the run config is built by setup and this server holds the port (setup's
-attach_running refuses a second server on a busy one).  The pool's persistent state (registered folders,
+attach_running refuses a second server on a busy one).  POST /models/setup closes that loop: it runs setup.py
+itself (--setup --gguf --yes --no-start --json) as a polled job, so a model the UI lists can be set up
+and then loaded without the terminal.  The pool's persistent state (registered folders,
 install jobs) lives in the user's config folder as net_pool.json (0600, written atomically), next to the model
 configs (serve/places.py).  Phases 2 and 3 add helper pairing and discovery to this module.
 """
@@ -19,6 +21,8 @@ import json
 import os
 import re
 import struct
+import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -32,6 +36,9 @@ _CACHE_TTL_S = 20.0                   # a registry scan is reused this long (the
 _MAX_FILES = 4000                     # GGUF files per scan root before it is cut short
 _MAX_DEPTH = 5                        # folder levels a scan walks below its root
 _MAX_JOBS = 20                        # install jobs kept in the state file
+SETUP_TIMEOUT_S = 1800.0              # a setup.py run past this is killed (a hung probe must not pin the guard)
+_SETUP_LOG_MAX = 40                   # setup lines kept on the job record (the page shows the last one; the file keeps the tail)
+ROOT = Path(__file__).resolve().parents[1]   # the repo root: setup.py and serve/ live under it
 
 _SHARD = re.compile(r"^(?P<stem>.*)-(?P<i>\d{5})-of-(?P<n>\d{5})(?P<ext>\.gguf)$", re.IGNORECASE)
 _SHARD_TAIL = re.compile(r"-\d{5}-of-\d{5}$", re.IGNORECASE)
@@ -549,6 +556,7 @@ def _scan(svc, cfg, st, roots):
     loaded = _loaded(svc)
     for row in rows:
         _decorate(row, active, loaded, ram_free, vram_free)
+    _mark_configured(svc, rows)
     ctx = _ctx_map([cfg] + _sibling_configs())
     for row in rows:
         mc = ctx.get(str(row.get("path") or ""))
@@ -556,6 +564,19 @@ def _scan(svc, cfg, st, roots):
             row["context"] = mc
     rows.sort(key=lambda r: (r["status"] != "loaded", str(r["title"]).lower()))
     return rows, active
+
+
+def _mark_configured(svc, rows) -> None:
+    """Each row gains `configured`: whether a run config for it already exists (router_swap.find_config_for -
+    the same match POST /models/load uses).  The Models tab offers Set up only for the rows that lack one,
+    and hides the action when the check itself failed (flag left off the row)."""
+    try:
+        from serve import router_swap                    # function level: net_pool <-> router_swap, one way
+        folder = router_swap.config_dir(svc)
+        for row in rows:
+            row["configured"] = router_swap.find_config_for(row, folder) is not None
+    except Exception:                                              # noqa: BLE001 - a registry scan never raises
+        pass
 
 
 def registry(svc, cfg, rescan=False):
@@ -630,19 +651,20 @@ def _set_job(jid: str, **fields) -> None:
 
 
 def job_view(jid: str):
-    """GET /models/install/<id>: {"state", "progress", "gb", "speed_mbps", "error", "source"} or None."""
+    """GET /models/install/<id>: {"state", "progress", "gb", "speed_mbps", "error", "message", "source"}
+    or None.  `message` is the last thing a setup job said (the page shows it under the job's name)."""
     with _jobs_lock:
         j = _JOBS.get(jid)
         if j is not None:
             return {"state": j.get("state"), "progress": j.get("progress"), "gb": j.get("gb"),
                     "speed_mbps": j.get("speed_mbps"), "error": j.get("error") or "",
-                    "source": j.get("source", "")}
+                    "message": j.get("message") or "", "source": j.get("source", "")}
     st = load_state()
     j = (st.get("jobs") or {}).get(jid)
     if isinstance(j, dict):
         return {"state": j.get("state"), "progress": j.get("progress"), "gb": j.get("gb"),
                 "speed_mbps": j.get("speed_mbps"), "error": j.get("error") or "",
-                "source": j.get("source", "")}
+                "message": j.get("message") or "", "source": j.get("source", "")}
     return None
 
 
@@ -779,3 +801,136 @@ def model_unload(svc):
         return 409, {"ok": False, "error": {"message":
             "a request is running or waiting - the model stays loaded; try again in a moment"}}
     return 200, {"ok": True, "status": r}
+
+
+# --------------------------------------------------------------------------- setup jobs (build a run config from the UI)
+
+def _setup_hooks() -> dict:
+    """The real world for one setup job.  Tests replace any entry (see tools/test_model_setup.py)."""
+    return {
+        "python": sys.executable,
+        "cwd": str(ROOT),
+        "spawn": lambda fn: threading.Thread(target=fn, daemon=True).start(),
+        "popen": lambda argv, cwd: subprocess.Popen(
+            argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1),
+        "timer": lambda secs, fn: threading.Timer(secs, fn),
+    }
+
+
+def _invalidate_registry_cache() -> None:
+    """A setup job finished: the next registry GET must rescan, so the row's `configured` flips at once."""
+    with _cache_lock:
+        _cache["at"] = 0.0
+
+
+def _run_setup(jid: str, argv: list, hooks: dict) -> None:
+    """Run one `setup.py --setup … --json` job to the end and fold its event lines into the job record:
+    step/ok/warn/say texts become `message`, a fail event's text becomes `error`, and the last lines stay
+    in the job's `log` (state file) for after-the-fact reading.  Exit 0 -> done, and the registry cache is
+    dropped so the row's `configured` flips on the next poll.  Anything else - including a kill after
+    SETUP_TIMEOUT_S - -> error.  Never raises: the job reports its own failure."""
+    try:
+        proc = hooks["popen"](argv, hooks["cwd"])
+    except OSError as e:
+        _set_job(jid, state="error", error=f"cannot start setup.py: {e}"[:300])
+        return
+
+    killed = {"flag": False}
+
+    def _kill():
+        killed["flag"] = True
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    timer = hooks["timer"](hooks.get("timeout", SETUP_TIMEOUT_S), _kill)
+    timer.daemon = True
+    timer.start()
+
+    log, last, fail_text, code = [], "", "", None
+    try:
+        for raw in proc.stdout:
+            line = str(raw).strip()
+            if not line:
+                continue
+            log.append(line[-400:])
+            del log[:-_SETUP_LOG_MAX]
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue                       # not JSON: setup.py chatter, keep it in the log only
+            if not isinstance(ev, dict):
+                continue
+            kind = ev.get("type")
+            text = str(ev.get("text") or "").strip()
+            if kind == "progress":                    # {"type": "progress", "what", "done", "total"}
+                what = str(ev.get("what") or "").strip()
+                total = ev.get("total")
+                text = f"{what} ({ev.get('done')}/{total})" if total else what
+            elif kind == "ask":                       # only without --yes; answered by default there
+                text = str(ev.get("question") or "").strip()
+            if kind == "fail":
+                fail_text = text or fail_text
+            elif kind in ("step", "ok", "warn", "say", "progress", "ask") and text and text != last:
+                last = text
+                _set_job(jid, message=text[:200])
+        code = proc.wait()
+    except Exception as e:                                                  # noqa: BLE001 - the job reports it
+        fail_text = fail_text or str(e)[:300]
+    finally:
+        timer.cancel()
+
+    tail = log[-_SETUP_LOG_MAX:]
+    if code == 0:
+        _set_job(jid, state="done", progress=100.0, message=(last or "done")[:300], log=tail)
+        _invalidate_registry_cache()
+    else:
+        why = (f"setup.py did not finish within {int(hooks.get('timeout', SETUP_TIMEOUT_S)) // 60} minutes "
+               "and was stopped") if killed["flag"] else (fail_text or last or f"setup.py exited with {code}")
+        _set_job(jid, state="error", error=why[:300], log=tail)
+
+
+def model_setup(svc, cfg, body, hooks=None):
+    """POST /models/setup {"id": …}: build a listed model's run config once, through setup.py itself
+    (--setup --gguf <its first shard or its folder> --yes --no-start --json), as a job the page polls at
+    GET /models/install/<id>.  The config is what lets POST /models/load swap into the model instead of
+    answering the 501 that names setup.py; --no-start keeps setup.py off the port this server holds, so
+    nothing is loaded or stopped here - the user loads the model afterwards from the table.
+    Idempotent: a model that already has a config answers 200 {"status": "configured"} without running
+    anything.  One setup runs at a time (setup.py writes the same config folder).  `hooks` replaces the
+    pieces of the real world (tools/test_model_setup.py drives a fake setup.py through it)."""
+    mid = str(body.get("id") or "").strip()
+    if not mid:
+        return 400, {"ok": False, "error": {"message":
+            "send {\"id\": …} - a model's id from GET /models/registry"}}
+    from serve import router_swap                    # function level: net_pool <-> router_swap, one way
+    reg = registry(svc, cfg)
+    row = next((m for m in reg["models"] if m.get("id") == mid), None)
+    if row is None:
+        return 404, {"ok": False, "error": {"message": f"no model {mid} in the registry (moved or deleted?)"}}
+    if router_swap.find_config_for(row, router_swap.config_dir(svc)) is not None:
+        return 200, {"ok": True, "status": "configured",
+                     "note": f"{row.get('title') or mid} already has a run config - load it any time"}
+    path = str(row.get("path") or "")
+    if not path or not Path(path).exists():
+        return 409, {"ok": False, "error": {"message":
+            f"{row.get('title') or mid}: its files are not on this PC anymore ({path or 'no path recorded'}) - "
+            "install it again first"}}
+    with _jobs_lock:
+        busy = next((j for j in _JOBS.values() if j.get("state") == "setting"), None)
+    if busy is not None:
+        return 409, {"ok": False, "error": {"message":
+            f"a setup is already running ({busy.get('source') or 'another model'}) - wait for it to finish"}}
+
+    hooks = {**_setup_hooks(), **(hooks or {})}
+    with _state_lock:
+        st = load_state()
+        jid = _new_job(st, str(row.get("title") or mid), "setting")
+        _trim_jobs(st)
+        save_state(st)
+    # always --gguf: setup.py takes the model's first shard file or its folder (a pack IS a folder).
+    # (setup.py has no --pack flag; router_swap's 501 text suggesting one predates this endpoint.)
+    argv = [hooks["python"], str(ROOT / "setup.py"), "--setup", "--gguf", path, "--yes", "--no-start", "--json"]
+    hooks["spawn"](lambda: _run_setup(jid, argv, hooks))
+    return 200, {"ok": True, "job": jid, "id": mid}

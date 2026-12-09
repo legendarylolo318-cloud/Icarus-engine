@@ -29,6 +29,7 @@
     pending: new Set(),  // model ids with a load/unload POST in flight
     swapping: null,      // {id, name, model, since} while the server re-execs into a just-loaded model (router mode)
     jobs: [],            // install jobs: {id, source, st, progress, gb, speed, error, notified}
+    setupFor: null,      // model id whose "Set up" card is open (null = closed)
     fetching: false,     // a registry GET is in flight
     sig: "",             // the table's last-rendered signature (a poll must not rebuild it needlessly)
     jobSig: "",
@@ -134,6 +135,9 @@
 #view-models .mv-dir:hover td{color:var(--st-ink-soft)}
 #view-models .mv-dir:focus-visible{outline:2px solid var(--st-focus);outline-offset:-2px}
 #view-models .mv-caret{display:inline-block;width:1.3em;color:var(--st-ink-muted)}
+#view-models .mv-setup{display:flex;flex-direction:column;gap:var(--st-s-2,8px)}
+#view-models .mv-setup__cmd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:var(--st-fs-xs);background:var(--st-surface-2);border:1px solid var(--st-line-soft);border-radius:var(--st-r-sm);padding:8px 10px;overflow-x:auto;white-space:pre-wrap;word-break:break-all;color:var(--st-ink-soft)}
+#view-models .mv-setup__row{display:flex;align-items:center;gap:6px}
 `;
   function injectCss() {
     if (document.getElementById("models-view-css")) return;
@@ -168,6 +172,14 @@
       `</div>` +
       `<div class="muted" data-i18n="models.install.hint">${esc(tr("models.install.hint", "Install a model from a local GGUF file or a Hugging Face repository."))}</div>` +
       `</div>` +
+      `<div class="st-card mv-setup" id="models-setup" hidden>` +
+      `<div class="mv-name" id="models-setup-title"></div>` +
+      `<div class="muted" data-i18n="models.setup.what">${esc(tr("models.setup.what", "Setup reads the model's files, checks the engine can run it and writes its run config. Nothing is loaded or stopped - afterwards the model can be loaded from the table."))}</div>` +
+      `<code class="mv-setup__cmd" id="models-setup-cmd"></code>` +
+      `<div class="mv-setup__row">` +
+      `<button type="button" class="st-btn st-btn--primary mv-btn" id="models-setup-go">${esc(tr("models.setup.go", "Run setup"))}</button>` +
+      `<button type="button" class="st-btn st-btn--secondary mv-btn" id="models-setup-cancel" data-i18n="models.setup.cancel">${esc(tr("models.setup.cancel", "Cancel"))}</button>` +
+      `</div></div>` +
       `<div class="mv-jobs" id="models-jobs"></div>` +
       `<div class="st-card mv-swap" id="models-swap" hidden>` +
       `${icon("refresh", "st-icon")}<span id="models-swap-text"></span></div>` +
@@ -205,6 +217,8 @@
     }
     $("models-retry").onclick = () => refresh();
     $("models-empty-install").onclick = () => toggleInstall(true);
+    $("models-setup-go").onclick = () => submitSetup();
+    $("models-setup-cancel").onclick = () => closeSetup();
     $("models-tbody").onclick = (e) => {
       const hd = e.target.closest("tr.mv-dir");
       if (hd) { toggleDir(hd.dataset.dir || ""); return; }
@@ -232,6 +246,29 @@
     panel.hidden = !open;
     btn.setAttribute("aria-expanded", String(open));
     if (open) $("models-install-gguf").focus();
+  }
+
+  // The Set up card: the model's run config does not exist yet, so POST /models/load would answer the 501
+  // that names setup.py.  The card shows the exact command the server will run (setup.py --setup --gguf
+  // <the row's first shard, or its folder - a pack is a folder> --yes --no-start --json) and waits for the
+  // user's confirmation first - a model is only ever set up when the user says so, and setup.py never
+  // starts or stops anything here.
+  function openSetup(m) {
+    const id = m && m.id != null ? String(m.id) : "";
+    if (!id) return;
+    state.setupFor = id;
+    const name = m.title || m.id || id;
+    $("models-setup-title").textContent = tr("models.setup.title", "Set up {name}", {name});
+    $("models-setup-cmd").textContent =
+      `python3 setup.py --setup --gguf ${m.path || "?"} --yes --no-start --json`;
+    $("models-setup").hidden = false;
+    $("models-setup-go").focus();
+  }
+
+  function closeSetup() {
+    state.setupFor = null;
+    const card = $("models-setup");
+    if (card) card.hidden = true;
   }
 
   // ------------------------------------------------------------------ rendering
@@ -322,9 +359,16 @@
       `<button type="button" class="st-btn st-btn--secondary mv-btn" data-act="${kind}" data-id="${esc(id)}"` +
       `${busy ? " disabled" : ""} title="${esc(tip)}">${esc(text)}</button>`;
     const btns = [];
-    if (status !== "loaded" && status !== "loading") btns.push(act("load", tr("models.load", "Load"), tr("models.load.tip", "Load this model into memory")));
-    if (status === "loaded" || status === "loading") btns.push(act("unload", tr("models.unload", "Unload"), tr("models.unload.tip", "Unload the running model")));
-    if (!isActive) btns.push(act("switch", tr("models.switch", "Switch"), tr("models.switch.tip", "Make this the active model")));
+    const unconfigured = m.configured === false && status !== "loaded" && status !== "loading";
+    if (unconfigured) {
+      // no run config exists yet: Load and Switch would both answer the 501 naming setup.py, so the row
+      // offers the one action that can succeed - building the config (the server re-checks before running)
+      btns.push(act("setup", tr("models.setup", "Set up"), tr("models.setup.tip", "Create this model's run config so it can be loaded - runs setup.py with --yes --no-start")));
+    } else {
+      if (status !== "loaded" && status !== "loading") btns.push(act("load", tr("models.load", "Load"), tr("models.load.tip", "Load this model into memory")));
+      if (status === "loaded" || status === "loading") btns.push(act("unload", tr("models.unload", "Unload"), tr("models.unload.tip", "Unload the running model")));
+      if (!isActive) btns.push(act("switch", tr("models.switch", "Switch"), tr("models.switch.tip", "Make this the active model")));
+    }
     btns.push(`<button type="button" class="st-btn st-btn--secondary mv-btn" data-act="flags" data-id="${esc(id)}"${busy ? " disabled" : ""}` +
       ` title="${esc(tr("models.flags.tip", "Model config flags"))}">${icon("settings", "st-icon")}<span>${esc(tr("models.flags", "Flags"))}</span></button>`);
 
@@ -385,7 +429,7 @@
       state.active, state.loaded, state.error, state.query, [...state.collapsed].sort(),
       rows.map((m) => [String(m.id), m.status, has(m.fit) ? m.fit.fits : null,
                        m.fit ? m.fit.predicted_tps : null, m.fit ? m.fit.predicted_tps_helper : null,
-                       state.pending.has(String(m.id))]),
+                       state.pending.has(String(m.id)), m.configured === false]),
     ]);
     if (sig === state.sig) return;
     state.sig = sig;
@@ -408,6 +452,7 @@
     const labels = {
       downloading: tr("models.job.downloading", "Downloading"),
       configuring: tr("models.job.configuring", "Configuring"),
+      setting: tr("models.job.setting", "Setting up"),
       done: tr("models.job.done", "Done"),
       error: tr("models.job.error", "Failed"),
     };
@@ -417,11 +462,15 @@
   function jobHtml(j) {
     const pct = Math.max(0, Math.min(100, num(j.progress) == null ? 0 : j.progress));
     const bits = [jobLabel(j.st)];
-    if (!TERMINAL.includes(j.st)) bits.push(`${Math.round(pct)}%`);
+    // a setup job reports no percentage - its line-by-line `message` is the progress
+    if (!TERMINAL.includes(j.st) && j.kind !== "setup") bits.push(`${Math.round(pct)}%`);
     if (num(j.gb) != null) bits.push(`${fmt(j.gb, 1)} GB`);
     if (num(j.speed) != null) bits.push(`${fmt(j.speed, 0)} MB/s`);
+    if (j.message) bits.push(String(j.message));
     if (j.st === "error" && j.error) bits.push(String(j.error));
     const tone = j.st === "error" ? ' data-tone="danger"' : "";
+    const bar = j.kind === "setup" ? "" :
+      `<div class="st-progress"${tone}><div class="st-progress__bar" style="width:${pct}%"></div></div>`;
     return (
       `<div class="mv-job${j.st === "done" ? " mv-job--done" : ""}">` +
       `<div class="mv-job__row">` +
@@ -431,7 +480,7 @@
       ` aria-label="${esc(tr("models.job.dismiss", "Dismiss"))}" title="${esc(tr("models.job.dismiss", "Dismiss"))}">` +
       `<svg class="st-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6L18 18M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>` +
       `</button></div>` +
-      `<div class="st-progress"${tone}><div class="st-progress__bar" style="width:${pct}%"></div></div>` +
+      bar +
       `</div>`
     );
   }
@@ -439,7 +488,7 @@
   function renderJobs() {
     const box = $("models-jobs");
     if (!box) return;
-    const sig = JSON.stringify(state.jobs.map((j) => [j.id, j.st, j.progress, j.gb, j.speed, j.error]));
+    const sig = JSON.stringify(state.jobs.map((j) => [j.id, j.st, j.progress, j.gb, j.speed, j.error, j.message]));
     if (sig === state.jobSig) return;
     state.jobSig = sig;
     box.innerHTML = state.jobs.map(jobHtml).join("");
@@ -468,6 +517,36 @@
     } finally { btn.disabled = false; }
   }
 
+  // The Set up card's confirm: POST /models/setup for the model the card is open for.  The server answers
+  // 200 {"job": …} (a setting job the same poller watches), or {"status": "configured"} when the config
+  // appeared in the meantime - both end with the card closed and the table refreshed.
+  async function submitSetup() {
+    const id = state.setupFor;
+    if (!id) return;
+    const m = state.models.find((x) => String(x.id) === String(id)) || {};
+    const name = m.title || m.id || id;
+    const btn = $("models-setup-go");
+    btn.disabled = true;
+    try {
+      const r = await post("models/setup", {id});
+      closeSetup();
+      if (r && r.status === "configured") {
+        toast("info", tr("models.setup.already", "{name} is already set up - load it any time", {name}));
+        refresh();
+        return;
+      }
+      const job = r && r.job != null ? String(r.job) : "";
+      if (!job) throw new Error(tr("models.setup.noJob", "The server did not return a job id"));
+      state.jobs.unshift({id: job, source: name, kind: "setup", st: "setting",
+                          progress: null, gb: null, speed: null, error: "", message: "", notified: false});
+      renderJobs();
+      if (!jobTimer) jobTimer = setInterval(pollJobs, 1200);
+      toast("info", tr("models.setup.started", "Setting up {name}…", {name}));
+    } catch (e) {
+      toast("error", tr("models.setup.failed", "Setup failed"), errText(e));
+    } finally { btn.disabled = false; }
+  }
+
   async function pollJobs() {
     if (jobsFetching) return;
     const active = state.jobs.filter((j) => !TERMINAL.includes(j.st));
@@ -481,15 +560,21 @@
           if (num(r.progress) != null) j.progress = r.progress;
           if (num(r.gb) != null) j.gb = r.gb;
           if (num(r.speed_mbps) != null) j.speed = r.speed_mbps;
+          if (typeof r.message === "string") j.message = r.message;
           const je = dataErr(r); if (je) j.error = je;
         } catch (e) { /* a flaky poll keeps the last known state; the next tick tries again */ }
         if (!j.notified && TERMINAL.includes(j.st)) {
           j.notified = true;
+          const setup = j.kind === "setup";
           if (j.st === "done") {
-            toast("success", tr("models.job.doneToast", "{name} is installed", {name: j.source}));
-            refresh();                                   // the new model belongs in the table
+            toast("success", setup
+              ? tr("models.job.doneToastSetup", "{name} is set up - load it any time", {name: j.source})
+              : tr("models.job.doneToast", "{name} is installed", {name: j.source}));
+            refresh();                                   // the table reflects it (a set-up model gains Load)
           } else {
-            toast("error", tr("models.job.failToast", "Install of {name} failed", {name: j.source}), j.error || "");
+            toast("error", setup
+              ? tr("models.job.failToastSetup", "Setup of {name} failed", {name: j.source})
+              : tr("models.job.failToast", "Install of {name} failed", {name: j.source}), j.error || "");
           }
         }
       }
@@ -507,6 +592,7 @@
       else toast("info", tr("models.flags.unavailable", "The flags editor is not available yet"));
       return;
     }
+    if (kind === "setup") { openSetup(m); return; }   // the card's confirm POSTs; nothing runs before that
     if (state.swapping) {   // the server is re-execing into another model: these POSTs would answer 409
       toast("info", tr("models.swapping.wait", "The server is already restarting; wait for it to come back."));
       return;
@@ -525,7 +611,14 @@
           : tr("models.load.started", "Loading {name}…", {name}));
       }
     } catch (e) {
-      toast("error", tr("models.action.failed", "Action failed"), errText(e));
+      const msg = errText(e);
+      if (/no run config/i.test(msg)) {
+        // an older server (or a config deleted between scans) answers the 501 that names setup.py:
+        // offer the Set up card for this model instead of a bare error
+        openSetup(m);
+        return;
+      }
+      toast("error", tr("models.action.failed", "Action failed"), msg);
     } finally {
       state.pending.delete(id);
       refresh();

@@ -9558,8 +9558,8 @@ def make_handler(svc: Service):
                     # 台帳 0793（upstream 085860e4f4）: 起動できない engine の /load も理由付きの 503
                     self._json(503, {"error": {"type": "server_error", "message": str(e)}})
                 return
-            if path in ("/models/install", "/models/load", "/models/unload"):  # the Models view (serve/net_pool.py)
-                if not self._own_page("a model can be installed, loaded or unloaded"):
+            if path in ("/models/install", "/models/setup", "/models/load", "/models/unload"):  # the Models view (serve/net_pool.py)
+                if not self._own_page("a model can be installed, set up, loaded or unloaded"):
                     return
                 body = self._body()
                 try:
@@ -9573,6 +9573,8 @@ def make_handler(svc: Service):
                     code, obj = net_pool.model_unload(svc)
                 elif path == "/models/load":
                     code, obj = net_pool.model_load(svc, net_pool.run_config(svc), req)
+                elif path == "/models/setup":
+                    code, obj = net_pool.model_setup(svc, net_pool.run_config(svc), req)
                 else:
                     code, obj = net_pool.install(svc, net_pool.run_config(svc), req)
                 self._json(code, obj)
