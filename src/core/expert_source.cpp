@@ -3714,7 +3714,6 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         for (int64_t t = 0; t < n_tok; ++t) act_quant_q8_1(x_f + (size_t) t * W, (int) W, d.act_multi[(size_t) t]);
     }
     const auto c2 = std::chrono::steady_clock::now();
-    const int64_t freads0 = d.src->file_reads();
     int64_t n_pending = 0;
     if (any_cpu) {   // the experts the CPU computes, fetched together (the GGUF in place reads them on several threads)
         static thread_local std::vector<int64_t> miss;
@@ -3817,7 +3816,11 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         d.fail_layer = d.layers;
         return;
     }
-    const bool cold_io = n_pending > 0 || d.src->file_reads() != freads0;
+    // a layer the decode's worker-count tuning leaves out: one that waited for the files' reads.  The file tier's
+    // count of reads also counts blobs the page cache held (99.98% of Ornith-1.5-122B's over two PCs, 2026-12-09):
+    // with it every layer was left out there, the tuning never ran and the pool kept all 23 workers, where 12 or
+    // 17 decoded faster (RX 9070 XT host, Core Ultra 7 270K Plus).
+    const bool cold_io = n_pending > 0;
     if (njobs > 0) {
         if (cold_io) d.pool->decode_tune_skip_sample();
         if (native) d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data(), njobs);
