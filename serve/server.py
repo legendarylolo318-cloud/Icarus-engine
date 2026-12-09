@@ -77,6 +77,12 @@ from serve.frontend import (CALL_START, THINK_END, ChatTemplate, Event, GlmOutpu
                             openai_to_messages, require_messages, tool_choice_of, unmark_think_literals)
 from serve.mcp import McpCancelled, McpHub, hub_from_config  # noqa: E402
 from serve import hardware, runconfig, sampling  # noqa: E402
+from serve import net_pool  # noqa: E402
+from serve import net_pairs  # noqa: E402  (the Helper PC column's pairing routes; see serve/net_pairs.py)
+from serve import net_discover  # noqa: E402  (the LAN hello behind /helpers/discover; see serve/net_discover.py)
+from serve import lb_control  # noqa: E402  (the Monitor's Reverse-proxy card; see serve/lb_control.py)
+from serve import stats_history  # noqa: E402  (the Monitor's History card; see serve/stats_history.py)
+from serve import wizard_build  # noqa: E402  (the first-run wizard's Build step; see serve/wizard_build.py)
 from serve import places  # noqa: E402
 from serve import downgrades  # noqa: E402
 from serve import model_terms  # noqa: E402
@@ -395,6 +401,49 @@ class MockEngine:
             if self.delay:
                 time.sleep(self.delay)
             yield t
+
+
+class RouterNoModel(RuntimeError):
+    """Router mode ("router": true) with no model loaded: inference is refused with 503 model_not_loaded.  The
+    dispatch gate (ROUTER_NO_MODEL_PATHS in _post) is the usual answer; this is for a path that reaches the engine
+    anyway - NullEngine.generate raises it, so nothing can answer a request without a model."""
+
+
+ROUTER_NO_MODEL = ("router mode: no model is loaded - load one from the Models tab, or POST /models/load "
+                   "{\"id\": ...}")
+
+# the POST paths that need a model: inference and the engine's load controls.  Everything else - the web UI, the
+# model registry, /models/load, /models/unload, /helpers/*, /lb/*, /metrics, /v1/status, /health - works in the
+# shell, so the page can load models and report state while no model runs.
+ROUTER_NO_MODEL_PATHS = frozenset((
+    "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
+    "/v1/images/generations", "/v1/vram", "/v1/load", "/v1/unload", "/load", "/unload",
+))
+
+
+class NullEngine:
+    """Router mode's placeholder engine: the server is a shell - no model process, no model in memory.  The UI loads
+    models through POST /models/load, which re-executes this server into the model's own run config
+    (serve/router_swap.py); until then inference answers 503 model_not_loaded.  It answers the liveness questions
+    the UI, the registry and the swap's drain ask - alive() False, unloaded, close(), max_context, batch, info -
+    and raises RouterNoModel from generate(): the gate answers first, this is the belt to its braces.  No restart()
+    and no vram(): the hasattr guards turn those into "no auto-load" and "cannot resize" instead of a crash."""
+
+    unloaded = True                        # a lazy engine's mark: /props and _models read it as "not running"
+    max_context = 0                        # nothing to report until a model is loaded
+
+    def __init__(self):
+        self.info: dict = {}               # v1_status and metrics read engine.info: all absent in the shell
+        self.batch = 0
+
+    def alive(self) -> bool:
+        return False
+
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+        raise RouterNoModel(ROUTER_NO_MODEL)
+
+    def close(self):
+        pass                               # nothing to stop: no engine process was ever started
 
 
 class EngineDied(RuntimeError):
@@ -4790,6 +4839,9 @@ class Service:
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
                  fit_max_tokens: bool = True):
         self.engine, self.tok, self.template, self.model, self.vision = engine, tokenizer, template, model_name, vision
+        # router mode (config "router": true): the server starts as a shell with a NullEngine - inference answers
+        # 503 model_not_loaded until the UI loads a model (POST /models/load re-executes into the model's config)
+        self.router_shell = False
         self.vision_error: str | None = None           # why the configured encoder did not start (images off)
         self.text_only: str | None = None              # why this model reads no images by design (the CPU's forward)
         self.vision_fallback: str | None = None        # why a later encoder serves instead of the configured one
@@ -5730,6 +5782,7 @@ class Service:
         rows = sorted(hist + (self.images.recent() if self.images is not None else []), key=lambda r: r["time"])
         vision = self.vision
         engine = {"model": self.model, "max_context": self.reported_ctx(), "images": vision is not None,
+                  "router": bool(getattr(self, "router_shell", False)),   # router shell: no model until the UI loads one
                   # where the model's file is (the monitors say it)
                   "model_path": getattr(self.engine, "model_path", None),
                   # the About's other models: the picture reader that serves (the configured one or its fallback) and
@@ -5850,6 +5903,7 @@ class Service:
         vision_error = self.vision_error or (getattr(self.vision, "dead", None) if self.vision is not None else None)
         return {
             "service": "strata", "model": self.model,
+            "router": bool(getattr(self, "router_shell", False)),   # router mode: a shell until the UI loads a model
             "loaded": self.loaded(), "auto_load": hasattr(self.engine, "restart"),
             "structured_output": {"formats": ["json_object", "json_schema"], "method": "prompt_and_validate",
                                   "constrained_decoding": False, "stream_buffered": True},
@@ -6980,6 +7034,13 @@ class Service:
                                 tot["decode_ms"] += last.get("decode_ms") or 0.0
                                 tot["drafts_offered"] += last.get("drafts_offered") or 0
                                 tot["drafts_accepted"] += last.get("drafts_accepted") or 0
+                                stats_mod = getattr(self, "stats", None)     # serve/stats_history.py, wired by _main
+                                if stats_mod is not None:                     # only: one History sample per request
+                                    try:
+                                        stats_mod.record_usage(self.model or "", seen, n,
+                                                               (last.get("decode_ms") or 0.0) / 1000)
+                                    except Exception:                         # noqa: BLE001 - history never breaks a turn
+                                        pass
                                 ft0 = st.get("first_token")             # this request's own (#465: one per request)
                                 self.latencies.observe(ft0 - started if ft0 else None, n,
                                                        (last.get("decode_ms") or 0.0) / 1000, time.time() - started)
@@ -8973,6 +9034,38 @@ def make_handler(svc: Service):
                     # the last 12 requests; `?requests=all` every one kept (the Monitor's "Show all", issue #35)
                     self._json(200, svc.metrics(all_requests="requests=all" in self.path))
                 return
+            if path == "/stats/history":
+                # the Monitor's History card (serve/stats_history.py): per-model usage samples and the switch
+                # timeline, kept across restarts and swaps - the process a swap re-execs into reads the same file
+                if not self._authorized():
+                    return
+                try:
+                    hours = float(parse_qs(urlsplit(self.path).query).get("hours", ["24"])[0])
+                except ValueError:
+                    hours = 24.0
+                self._json(200, stats_history.history(hours=hours))
+                return
+            if path == "/wizard/build/log":
+                # the wizard's live log tail - a delta since the last call; 404 while no build ever ran
+                if not self._authorized():
+                    return
+                try:
+                    tail = int(parse_qs(urlsplit(self.path).query).get("tail", ["120"])[0])
+                except ValueError:
+                    tail = 120
+                code, obj = wizard_build.build_log(tail)
+                self._json(code, obj)
+                return
+            if path.startswith("/wizard/build/"):
+                # one job's snapshot - the wizard's fallback when the log tail is unreachable
+                if not self._authorized():
+                    return
+                job = wizard_build.job_view(path[len("/wizard/build/"):])
+                if job is None:
+                    self._json(404, {"error": {"message": "no such build job"}})
+                else:
+                    self._json(200, job)
+                return
             if path == "/api/requests" and svc.api_monitor:
                 if self._authorized():
                     request_id = parse_qs(urlsplit(self.path).query).get("id", [None])[0]
@@ -9105,6 +9198,23 @@ def make_handler(svc: Service):
                 self._json(200, s)
             elif path in self.TRANSLATE_GET:
                 self._translate_get(path, parse_qs(urlsplit(self.path).query))
+            elif path == "/models/registry":               # the Models view's registry (serve/net_pool.py)
+                self._json(200, net_pool.registry(svc, net_pool.run_config(svc),
+                                                  "rescan" in parse_qs(urlsplit(self.path).query)))
+            elif path.startswith("/models/install/"):      # an install job's progress
+                j = net_pool.job_view(path[len("/models/install/"):])
+                self._json(200 if j is not None else 404,
+                           j if j is not None else {"error": {"message": "no such install job"}})
+            elif path == "/helpers":                       # the Helper PC column's pairing state (serve/net_pairs.py)
+                self._json(200, net_pairs.helpers_view(svc))
+            elif path == "/helpers/pair-code":             # this PC as a helper: a fresh pairing code
+                code, obj = net_pairs.pair_code()
+                self._json(code, obj)
+            elif path == "/helpers/discover":              # helper PCs on this LAN whose worker port answers
+                code, obj = net_pairs.discover("force" in parse_qs(urlsplit(self.path).query))
+                self._json(code, obj)
+            elif path == "/lb/status":                       # the Monitor's Reverse-proxy card (serve/lb_control.py)
+                self._json(200, lb_control.status(svc))
             elif path in ("/v1/models", "/models"):
                 if self._authorized():
                     self._json(200, {"object": "list", "data": self._models()})
@@ -9153,6 +9263,18 @@ def make_handler(svc: Service):
             """GET /v1/models' list: the text model (its status: loaded, loading, or unloaded and loaded on use, as
             llama-server's router lists them), each alias under its own id (#297), and the image models.  OpenAI's
             created and owned_by: the server's start and "xestrata"."""
+            if svc.router_shell:
+                # router shell: nothing runs - list what the registry can load, so OpenAI clients see the ids and
+                # POST /models/load brings one up (the 503 model_not_loaded gate says the same for inference)
+                try:
+                    rows = net_pool.registry(svc, net_pool.run_config(svc)).get("models") or []
+                except Exception:                          # the registry never raises; belt and braces
+                    rows = []
+                common = {"object": "model", "created": int(svc.started_at), "owned_by": "xestrata"}
+                return [{"id": str(r.get("id") or ""), **common, "status": {"value": "unloaded"},
+                         "meta": {"n_ctx": 0},
+                         "router": {"load": "POST /models/load", "loaded": False}}
+                        for r in rows if r.get("id")]
             status = "loaded" if svc.loaded() else "unloaded" \
                 if svc.idle_unload_s or getattr(svc.engine, "unloaded", False) else "loading"
             common = {"object": "model", "created": int(svc.started_at), "owned_by": "xestrata"}
@@ -9436,6 +9558,53 @@ def make_handler(svc: Service):
             except BadBody as e:                              # #893: a malformed or oversized chunked body
                 self._json(e.status, {"error": {"type": "invalid_request_error", "message": str(e)}})
 
+        def _router_autoload(self, path) -> bool:
+            """Router mode, load-on-request: a gated request whose body names a model starts the same in-place
+            swap the UI's POST /models/load runs - net_pool.model_load validates the run config, drains, and
+            os.execv's this server into the model's own config - and THIS request answers 503 model_loading with
+            a Retry-After: the re-exec leaves no process to answer it, so the client's NEXT attempt is the one
+            that gets served (the engine's first-request load blocks until the weights are ready, then answers;
+            #1527/#344).  A name that matches nothing in the registry falls through to the plain model_not_loaded
+            answer, and a model without a run config gets the 501 that names the setup command.  -> True when
+            the request was answered here."""
+            if path in ("/v1/vram", "/v1/unload", "/unload"):   # these bodies name no model: no read, no load
+                return False
+            try:
+                req = json.loads(self._body() or b"{}")
+            except Exception:                                    # a body that cannot be read names no model
+                return False
+            asked = (req.get("model") or req.get("id")) if isinstance(req, dict) else None
+            asked = str(asked or "").strip()
+            if not asked:
+                return False
+            try:
+                code, obj = net_pool.model_load(svc, net_pool.run_config(svc), {"id": asked})
+            except Exception as e:                               # the gate answers; it never 500s
+                code, obj = 503, {"error": {"message": f"the load of {asked} could not start ({e})"}}
+            err = obj.get("error") if isinstance(obj, dict) else None
+            msg = str(err.get("message") or "") if isinstance(err, dict) else ""
+            if code == 404:                                      # not in the registry: the plain gate answer
+                return False
+            if code in (200, 409):
+                if code == 409:
+                    message = ("router mode: a swap is already in progress - when it lands, GET /v1/status "
+                               "shows the loaded model; retry then")
+                else:
+                    message = (f"router mode: loading {asked} - the server re-executes into it in place; "
+                               f"retry in a few seconds (GET /v1/status shows when the model changed)")
+                self._json(503, {"error": {"type": "server_error", "code": "model_loading",
+                                           "message": message}}, {"Retry-After": "5"})
+                return True
+            if code == 501:                                      # no run config: the 501 names the setup command
+                self._json(501, {"error": {"type": "invalid_request_error", "code": "model_not_configured",
+                                           "message": msg or f"no run config for {asked} - set one up from the "
+                                                              f"Models tab (Set up) or POST /models/setup"}})
+                return True
+            self._json(code if code >= 400 else 503,
+                       {"error": {"type": "server_error", "code": "model_load_failed",
+                                  "message": msg or f"the load of {asked} failed"}})
+            return True
+
         def _post(self):
             path = own_path(self.path.split("?")[0].rstrip("/"))   # issue #55: Claude Code posts /v1/messages?beta=true
             if path in self.TRANSLATE_POST:                # their own keys (DeepL's header, LibreTranslate's body)
@@ -9447,6 +9616,19 @@ def make_handler(svc: Service):
                 self._loras_post(path)                   # its own page checks (an upload is not JSON)
                 return
             if path.startswith("/v1/") and self._foreign_page():
+                return
+            if svc.router_shell and path in ROUTER_NO_MODEL_PATHS and not svc.loaded():
+                # router mode with no model loaded: inference and the engine's load controls refuse until the UI
+                # loads one (POST /models/load re-executes this server into the model's own run config).  A
+                # request that NAMES a registry model starts that load itself - the API loads on demand: the
+                # same net_pool.model_load the UI's POST /models/load runs, and THIS request answers 503
+                # model_loading (the re-exec leaves no process to answer it); the client's next attempt rides
+                # the normal path once the server has re-executed into the model.  The svc.loaded() guard keeps
+                # a shell that somehow has a live engine out of the gate: its requests are served, not refused.
+                if self._router_autoload(path):
+                    return
+                self._json(503, {"error": {"type": "server_error", "code": "model_not_loaded",
+                                           "message": ROUTER_NO_MODEL}})
                 return
             if path == "/settings":
                 self._settings()
@@ -9532,6 +9714,96 @@ def make_handler(svc: Service):
                 except (EngineStarting, EngineDied, EngineStuck) as e:
                     # 台帳 0793（upstream 085860e4f4）: 起動できない engine の /load も理由付きの 503
                     self._json(503, {"error": {"type": "server_error", "message": str(e)}})
+                return
+            if path in ("/models/install", "/models/install/cancel", "/models/setup",   # the Models view (serve/net_pool.py)
+                       "/models/load", "/models/unload"):
+                if not self._own_page("a model can be installed, set up, loaded or unloaded"):
+                    return
+                body = self._body()
+                try:
+                    req = json.loads(body or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "send a JSON object"}})
+                    return
+                if path == "/models/install/cancel":
+                    code, obj = net_pool.cancel_job(req)      # {"job": id}: 200 ok, 400 no id, 404 unknown, 409 done
+                elif path == "/models/unload":
+                    code, obj = net_pool.model_unload(svc)
+                elif path == "/models/load":
+                    code, obj = net_pool.model_load(svc, net_pool.run_config(svc), req)
+                elif path == "/models/setup":
+                    code, obj = net_pool.model_setup(svc, net_pool.run_config(svc), req)
+                else:
+                    code, obj = net_pool.install(svc, net_pool.run_config(svc), req)
+                self._json(code, obj)
+                return
+            if path == "/wizard/build":
+                # the first-run wizard's Build step (serve/wizard_build.py): one build job at a time, its log
+                # streamed by GET /wizard/build/log.  501 when no command is configured - the wizard reads that
+                # as "missing" and falls back to POST /models/install, so the route is safe on any host.
+                if not self._own_page("a build can be started from this page"):
+                    return
+                body = self._body()
+                try:
+                    req = json.loads(body or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "send a JSON object"}})
+                    return
+                code, obj = wizard_build.start_build(req)
+                self._json(code, obj)
+                return
+            if path in ("/helpers/pair", "/helpers/unpair", "/helpers/check", "/helpers/local-role", "/helpers/service"):
+                # the Helper PC column (serve/net_pairs.py): pairing, removing a pair, a bare state check, the
+                # role label monitor-extras.js sets, and this PC's helper service on/off (the setup.py --helper
+                # on|off toggle, minus the compile).  All of them change this PC's settings or services or ask
+                # another PC, so like /models they only answer this page.
+                if not self._own_page("helpers can be paired from this page"):
+                    return
+                body = self._body()
+                try:
+                    req = json.loads(body or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "send a JSON object"}})
+                    return
+                try:
+                    if path == "/helpers/pair":
+                        code, obj = net_pairs.pair(req)
+                    elif path == "/helpers/unpair":
+                        code, obj = net_pairs.unpair(req)
+                    elif path == "/helpers/check":
+                        code, obj = net_pairs.check(req)
+                    elif path == "/helpers/service":
+                        code, obj = net_pairs.service(req)
+                    else:
+                        code, obj = net_pairs.local_role(req)
+                except Exception as e:                     # a pairing route must never take the server down
+                    code, obj = 500, {"error": {"type": "server_error", "message": f"that did not work: {e}"}}
+                self._json(code, obj)
+                return
+            if path == "/lb/enable":
+                # the Monitor's Reverse-proxy card: start/stop icarus-lb.service (serve/lb_control.py).  It
+                # changes this PC's services, so like the helpers it only answers this page.
+                if not self._own_page("the reverse proxy can be changed from this page"):
+                    return
+                body = self._body()
+                try:
+                    req = json.loads(body or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "send a JSON object"}})
+                    return
+                try:
+                    code, obj = lb_control.enable(req)
+                except Exception as e:                     # a proxy switch must never take the server down
+                    code, obj = 500, {"error": {"type": "server_error", "message": f"that did not work: {e}"}}
+                self._json(code, obj)
                 return
             try:
                 if path == "/v1/images/edits":                # a form (OpenAI's multipart) or JSON: read there
@@ -12090,6 +12362,10 @@ def origin_allowed(origin: str, host, names, origins=()) -> bool:
 def serve(svc: Service, host="127.0.0.1", port=8095) -> ThreadingHTTPServer:
     svc.host_names = host_names_for(host, svc.allowed_hosts, svc.trusted_origins)
     svc.start_telemetry()
+    try:                                             # the LAN hello: answers Scan LAN's broadcast (never fatal)
+        net_discover.start()
+    except Exception as e:
+        print(f"[icarus] the discovery responder did not start: {e}")
     httpd = Server((host, port), make_handler(svc))
     httpd.svc = svc
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -12846,7 +13122,8 @@ def _main() -> int:
     if a.engine == "xestrata" and (_rt := rttime_limit_note()):   # upstream #3238: said before the first unexplained -9
         print("[icarus] WARNING: " + _rt, flush=True)
     cfg = read_config(a.config) if a.config else {}
-    split_joined_args(cfg)
+    router_shell = bool(cfg.get("router"))            # router mode ("router": true): start as a shell - no engine,
+    split_joined_args(cfg)                            # no model until the UI loads one (POST /models/load)
     if a.replicas is not None:
         cfg["replicas"] = a.replicas
     if a.split_serve is not None:
@@ -12865,7 +13142,7 @@ def _main() -> int:
     # otherwise.  The cards' VRAM, the RAM, their number and the model's size choose here, and the log says what each
     # choice is.  An explicit value in the config is the user's own and is left as it is.
     plan = None
-    if a.engine == "xestrata" and cfg:
+    if a.engine == "xestrata" and cfg and not router_shell:   # the shell has no model to size a load for
         plan = autotune.resolve(cfg, autotune.read(cfg))
         cfg = plan.cfg
         print("[icarus] the machine's choices:", flush=True)
@@ -12880,13 +13157,24 @@ def _main() -> int:
         a.tokenizer = cfg["tokenizer"]
     tok = ByteTokenizer()
     tpath = Path(a.tokenizer)
-    if a.engine == "xestrata" and not (tpath / "vocab.json").exists():
-        ap.error(f"the model's tokenizer is missing ({tpath / 'vocab.json'}); run setup again")
-    if (tpath / "vocab.json").exists():
-        import strata_tokenizer as ST
-        tok = ST.Tokenizer.from_dir(tpath)
+    # router mode starts with no model: the byte tokenizer stands in - no pack or vocab check, because the model's
+    # own run config (which POST /models/load re-executes into) names its own tokenizer
+    if not router_shell:
+        if a.engine == "xestrata" and not (tpath / "vocab.json").exists():
+            ap.error(f"the model's tokenizer is missing ({tpath / 'vocab.json'}); run setup again")
+        if (tpath / "vocab.json").exists():
+            import strata_tokenizer as ST
+            tok = ST.Tokenizer.from_dir(tpath)
     hub = hub_from_config(cfg, a.mcp_config)            # before the minutes of loading: a bad entry stops here
-    if a.engine == "xestrata":
+    if router_shell:
+        # Router mode: the server starts as a shell - no engine, no model.  The UI's POST /models/load re-executes
+        # this process into the model's own run config (serve/router_swap.py); until a model is loaded, inference
+        # answers 503 model_not_loaded.  The xestrata-only locals the start's tail reads (groups, split_serve,
+        # effort_end) get their "none" values here, as the mock branch does for effort_end.
+        engine, vision, sampling_defaults = NullEngine(), None, {}
+        vision_error = vision_fallback = None
+        effort_end = groups = split_serve = None
+    elif a.engine == "xestrata":
         if not cfg:
             ap.error("--engine xestrata needs --config")
         vision = None
@@ -13023,10 +13311,13 @@ def _main() -> int:
     if not tpl.exists():
         ap.error(f"no chat template: {tpath / 'chat_template.jinja'} is missing (prepare the model again with setup)")
     svc = Service(engine, tok, ChatTemplate(tpl),
-                  model_name=cfg.get("model_name", "qwen3.8-flash-next"), vision=vision,
+                  model_name="" if router_shell else cfg.get("model_name", "qwen3.8-flash-next"), vision=vision,
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or (not a.no_fit_max_tokens
                                                       and cfg.get("fit_max_tokens") is not False))
+    svc.stats = stats_history                    # the Monitor's History card (GET /stats/history) and the swap
+                                                 # timeline (router_swap records through it). Tests build Service
+                                                 # directly and leave this unset, so no test writes the real file.
     svc.vision_error = vision_error
     svc.vision_fallback = vision_fallback
     if vision is not None:
@@ -13037,8 +13328,12 @@ def _main() -> int:
     if (tpath / "vocab.json").exists():
         svc.tokenizer_dir = str(tpath.resolve())
     svc.public_urls = True                             # #28: a request's image URL only from a public address
-    if a.engine == "xestrata":                          # the model card's sampling when nothing else is said
+    if a.engine == "xestrata" and not router_shell:    # the model card's sampling when nothing else is said
         svc.model_arch = card_family(cfg)
+    svc.router_shell = router_shell                    # the shell flag the handlers, /v1/status and _models read
+    if router_shell:
+        print("[icarus] router mode: no model loaded - inference answers 503 model_not_loaded; load one from the "
+              "Models tab, or POST /models/load {\"id\": ...}", flush=True)
     svc.answer_room = cfg.get("answer_room") is not False
     svc.mtp_greedy = cfg.get("mtp_greedy") is True and "--mtp" in eargs   # opt-in, off by default
     svc.reasoning_close_retry = cfg.get("reasoning_close_retry") is True    # #1053: opt-in, off by default

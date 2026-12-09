@@ -33,7 +33,7 @@ setup checks the GPU, RAM and CPU, chooses a SYCL compiler and builds the engine
 - **Where things go**: the model files in `XeStrata-data` next to the Icarus folder, the model configs
   (`xestrata-<model>.json`) in `~/.config/xestrata` and the logs in `~/.local/state/xestrata` (as with the packages).
 
-**Afterwards**, `./setup.sh` starts the model right away.
+**Afterwards**, `./setup.sh` starts Icarus right away; load a model from the Models tab when you want one.
 The README's `icarus` options work the same with `./setup.sh`. The terminal chat is `.venv/bin/python chat.py`, the terminal monitor `.venv/bin/python monitor.py`.
 
 **The window**: `./setup.sh gui` opens the window.

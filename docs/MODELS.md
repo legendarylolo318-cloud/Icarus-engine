@@ -23,6 +23,24 @@ The rest (image generation, translation, web search, and the like) keeps its def
 and [the low-RAM mode](DETAILS.md#less-ram-than-the-model-the-low-ram-mode). GGUF files you already have are installed
 with `icarus add <file>` ([DETAILS](DETAILS.md#installing-from-your-own-gguf-files---gguf)).
 
+## Installing and loading models
+
+The page's **Models** tab lists every model the server knows - its name, quantization, context, whether it fits this
+PC and why, and a status square - with **Load**, **Switch**, **Unload** and **Flags** per model, and **Set up** for
+one without a run config yet.
+
+Installing runs as a job with progress, from GGUF files you have or from a Hugging Face repository. **Set up** shows
+the exact command the server will run (`python3 setup.py --setup --gguf <the model's files> --yes --no-start --json`)
+and runs it once you confirm; nothing is loaded or stopped, so load the model from the table afterwards.
+A job that has not finished yet has a **Cancel** button: it stops the job - a setup's `setup.py` process is killed
+and a download stops at its next check - and the card then reads Cancelled.
+
+After the first setup, `icarus` and `./setup.sh` start Icarus with no model loaded (router mode): **Load** swaps the
+server into that model - it finishes the requests in flight, then restarts into the model's config - and the page
+shows a banner while it comes back. A request for a model with a config starts its load and is answered with 503
+until it is ready. In a terminal, `icarus add <file>` installs GGUF files you have, `icarus change` changes a model's
+settings, and `run-<model>.sh` starts one model directly.
+
 ## Qwen4-35B-A3B
 
 Qwen's 35B model with 3B active a token, the same layer design as Qwen3.8-Flash-Next at a smaller width. It runs on

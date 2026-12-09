@@ -815,8 +815,15 @@ The app has three tabs:
 - **Chat**: streaming answers; the model's thinking (folded away once it answers); code with a copy button;
   pictures when images are on; sampling and thinking-level settings.
   Chats stay in your browser.
+- **Models**: every model the server knows - its name, quantization, context, whether it fits this PC and why, and a
+  status square - with **Load**, **Switch**, **Unload** and **Flags** per model. A model without a run config yet gets
+  a **Set up** button, and installing - from GGUF files you have or from a Hugging Face repository - runs as a job
+  with progress; every job that has not finished yet has a **Cancel** button.
 - **Monitor**: what the model is doing (prefill, with progress, or decode, at how many tokens/s);
   GPU load, VRAM, temperature, power and PCIe traffic; CPU, RAM and disk; the context in use; the last requests.
+  Its **History** card shows each model's requests, tokens and tok/s over a 1 h, 24 h or 7 d window, with the model
+  switches as vertical marks; it keeps a week of history - at most 5000 request samples and 500 switches - across
+  restarts and model switches.
   With the model split across several GPUs, or the images on a GPU of their own, tabs above the GPU cards switch
   between all the GPUs together and each one, and their marks say what each GPU does (text, images, helper, its share
   of the layers, prefill / decode).
@@ -833,15 +840,18 @@ The app has three tabs:
   or less is left to the engine).  The server's log says what it set; the config's own value (0 included),
   `--prompt-cache 0`, `--conversation-cache-slots 0` and `XESTRATA_NO_AUTO_CONVERSATION_CACHE=1` keep the engine's
   sizing.
-- **About**: the model and engine settings, and the addresses to connect other apps.
 
-`http://127.0.0.1:8095/?q=your question` opens it with a new chat already asking.
+The **About** window - the page's `#about` address opens it - shows the model and engine, this PC, the updates, the
+settings (the API key, the language, the dark theme) and the addresses to connect other apps.
+
+`http://127.0.0.1:8095/?q=your question` opens the page with a new chat already asking.
 The API for your apps is at `http://127.0.0.1:8095/v1`.
 
-**Every time after that**, `./setup.sh` just starts the model.
+**Every time after that**, `./setup.sh` starts Icarus with no model loaded (router mode): the page's Models tab
+loads one, and inference is answered with 503 until one is up.
 Loading 23–50 GB into RAM takes a while; nothing is downloaded again.
-Closing the window stops the model.
-With more than one model installed, it asks which one to start; `run-<model>.sh` starts a model directly.
+Closing the window stops Icarus.
+With more than one model installed, `run-<model>.sh` or `./setup.sh --model <name>` starts one directly.
 Running setup again for the same model (another context, say) rewrites the keys setup writes (`exe`, `args`, `port`, `gpu_pci`, `vision`, ...) and keeps the ones you added (`sampling`, `mcp_servers`, `cors_origins`, ...) and a `host` and `api_key` this run does not give.
 The earlier file is kept as `xestrata-<model>.json.bak`.
 For Qwen3.8-Flash-Next the size question marks the installed size `(installed)` and makes it the default, and `--yes` takes it: a repeat run does not move the model to the recommended size and download it.
@@ -867,7 +877,7 @@ Engine options you added to `"args"` by hand are not carried over: setup names t
 For a git checkout it runs `git pull`, then updates the engine, the Python packages and the model settings (it does not start the model).
 It compiles the engine again when its source changed; if that compile fails, it says so and keeps the engine you had.
 
-**New releases**: the server asks GitHub for Icarus's latest release (legendarylolo318-cloud/Icarus-engine) at the start and every six hours after; when it is newer than this copy, it prints a line in its window and shows it on the chat page's About tab.
+**New releases**: the server asks GitHub for Icarus's latest release (legendarylolo318-cloud/Icarus-engine) at the start and every six hours after; when it is newer than this copy, it prints a line in its window, puts a dot in the page's header and offers it in the About window's Updates card.
 About's "Check now" and `./setup.sh --check-update` (`icarus --check-update` with a package) check at once, at any time.
 `XESTRATA_UPDATE_CHECK=0` in the environment turns the automatic checks off ("Check now" and `--check-update` still work).
 
@@ -948,7 +958,8 @@ Such a model goes in with `--gguf`, below.
 
 ### Installing from your own GGUF files (`--gguf`)
 
-A model setup does not list can be installed from GGUF files you have; nothing is downloaded.
+A model setup does not list can be installed from GGUF files you have; nothing is downloaded. The page's [Models
+tab](#the-web-page-chat-models-monitor) installs from GGUF files you have too, as a job you can watch.
 
 ```sh
 icarus --setup --gguf ~/models/My-Model-Q4_K_M-00001-of-00003.gguf --name my-model
@@ -1165,6 +1176,7 @@ To switch between it and other model servers behind one address, see [LLAMA_SWAP
 | OpenAI Responses (stream and non-stream, tools; stateless, [below](#the-responses-api-and-codex-cli)) | `POST /v1/responses` |
 | Model list / health | `GET /v1/models`, `GET /models`, `GET /v1/models/{id}`, `GET /health` |
 | Model properties | `GET /props` (also accepts `?model=<loaded-model-id>`) |
+| Loading, setting up, installing and cancelling model jobs, and this PC's helper service - the web page's own actions, which answer that page only | `POST /models/load`, `POST /models/unload`, `POST /models/setup`, `POST /models/install`, `POST /models/install/cancel`, `POST /helpers/service` |
 | What the model is doing right now | `GET /status`, `GET /slots` (a single slot, busy or idle) |
 | Everything the Monitor tab shows (engine, live state, last requests, hardware) | `GET /metrics` |
 | The same for Prometheus, with vLLM's metric names (`Accept: text/plain` or `?format=prometheus`) | `GET /metrics` |
@@ -1387,7 +1399,7 @@ on easy questions all three think briefly, on hard ones `high` thinks longest an
 - **A model menu for a host that swaps models (upstream 717e7e8).** On a host that runs one model at a time on a GPU and swaps them, `"model_switcher"` in `xestrata-<model>.json` names the RPC that does the swap (a URL taking `{"mode": m}`); the web page's header then has a menu of the models served on this port.
   Choosing one makes the server ask the RPC for the swap, and the page waits for `/health` to name the new model, then reloads.
   Only Icarus's own page can ask for a swap (JSON, as for `/settings`).
-- **Model settings in the web page (upstream #564).** The About tab's Model settings card shows and changes a few keys of `xestrata-<model>.json`:
+- **Model settings in the web page (upstream #564).** A model's **Flags** window in the Models tab shows and changes a few keys of `xestrata-<model>.json`:
   the `sampling` defaults (temperature, top_p, top_k, min_p), `reasoning_budget_tokens`, `fit_max_tokens`, `anthropic_thinking`, `effort_position`, `aliases`, `idle_unload_s`, `lazy_load`, `engine_silence_s`, `api_monitor`, `debug_chat_log`, `debug_chat_log_mib`, `open_browser` and `--vram-reserve-mib`.
   An empty field removes the key (its default).
   Every other key of the file stays as it is, the earlier file is kept as `xestrata-<model>.json.bak`, and the model uses the change from its next start.
@@ -1395,7 +1407,7 @@ on easy questions all three think briefly, on hard ones `high` thinks longest an
 - **Settings for every model.** A few keys can be written, besides a model's `xestrata-<model>.json`, into the user's settings (`~/.config/xestrata/settings.json`, on Windows `%APPDATA%\xestrata\settings.json`), where they apply to every model.
   These are the web search's `search_engine`, `search_url`, `deepseek_api_key` and `tinyfish_api_key` ([Web search](#web-search)), and the debug chat log's `debug_chat_log` and `debug_chat_log_mib` ([Debug chat log](#debug-chat-log)); the two API keys are held in settings.json only.
   A model's config that has the key wins, and an empty value (`""`) turns the key off for that model alone.
-  The Model settings card gives such a key an "Every model" field, and shows the value in use and where it comes from; `off` in the model's field turns it off for that model alone.
+  The Flags window gives such a key an "Every model" field, and shows the value in use and where it comes from; `off` in the model's field turns it off for that model alone.
   `POST /config` with `{"set": {...}, "scope": "global"}` changes settings.json, without `scope` (or with `"model"`) the model's config; settings.json's other keys (setup's) stay as they are.
 - **From other devices on your network.** The server listens on your PC only (`127.0.0.1`) unless you say otherwise:
   run `./setup.sh --host 0.0.0.0 --api-key some-long-secret` (kept in the model's config for the next starts), or add `"host": "0.0.0.0"` and `"api_key": "..."` to `xestrata-<model>.json`.
@@ -1716,7 +1728,7 @@ Valid output is never touched.
 Off by default.
 `/v1/status.structured_output` advertises the formats, the validation method and the buffered streaming.
 
-### The web page (Chat, Images, Monitor, About)
+### The web page (Chat, Models, Monitor)
 
 Open the server's address in a browser.
 Everything in it runs from the server's own files: no CDN, no outside address.
@@ -1762,20 +1774,41 @@ An svg is shown as a picture.
 For an HTML page there is also a warning button, **Run scripts**: after you confirm, that one block runs with scripts, still with no way to the page and no network, until you close the preview.
 It can still use your CPU, and it is code the model wrote.
 
-**Load / Unload** in About loads the model or frees the GPU (`POST /load`, `POST /unload`).
-It asks before unloading and is off while an answer is being written or an image is made (an image made on a GPU of
-its own leaves it on).
-The light or dark theme is switched in About > Settings.
+**Load**, **Switch** and **Unload** in the Models tab bring a model up or free the GPU (`POST /models/load`,
+`POST /models/unload`); the buttons are off while an action runs, and while the server swaps into another model the
+page shows a banner and says to wait for it to come back.
+The light or dark theme is switched in the About window's Settings card.
 
-**Language.** About > Settings lists the page's languages: English, German, French, Spanish, Japanese, Korean, Portuguese, Russian and Chinese.
+**Installing and setting up a model run as jobs on the server.** The Models tab installs from GGUF files you have or
+from a Hugging Face repository (`POST /models/install`, its progress at `GET /models/install/<id>`), and a model
+without a run config yet gets a **Set up** button (`POST /models/setup`): the card shows the exact command the server
+will run (`python3 setup.py --setup --gguf <the model's files> --yes --no-start --json`) and runs it once you confirm
+- nothing is loaded or stopped.
+A job that has not finished yet has a **Cancel** button (`POST /models/install/cancel` with `{"job": <the job's id>}`):
+a setup's `setup.py` process is killed, and a Hugging Face download stops at its next check. The card then reads
+**Cancelled**; cancelling a job that already finished or was already cancelled answers 409. Job records survive a
+restart, so a job from before one can still be cancelled.
+
+The Monitor tab's **Helper PC** card pairs helpers and manages this PC's helper service without a console: **Pair**
+takes the helper's address and code (`POST /helpers/pair`), **Scan LAN** finds helpers on this PC's network
+(`GET /helpers/discover`), the card shows this PC's own pairing code (`GET /helpers/pair-code`, good for ten minutes,
+one host), and **Start helper service** / **Stop helper service** turn this PC's helper service on and off
+(`POST /helpers/service`; docs/NET_EXPERTS.md).
+
+A first-run wizard walks through setting Icarus up on this PC - its role, the model folder and the two-PC pool.
+Its **Build** step runs the server's build command - the `ICARUS_WIZARD_BUILD` environment variable, shlex-split,
+with a `{model}` argument taking the wizard's model - as one job at a time and streams its log live
+(`POST /wizard/build`, `GET /wizard/build/log`). When no command is configured the route answers 501, which the
+wizard reads as missing and falls back to installing the model (`POST /models/install`), so the step works on any
+host.
+
+**Language.** The About window's Settings card lists the page's languages: English, German, French, Spanish, Japanese, Korean, Portuguese, Russian and Chinese.
 The default, **Automatic**, takes the first of the browser's languages (`navigator.languages`) the page has (the region dropped when the whole tag is not one: `ja-JP` is `ja`, `pt-BR` is `pt`), else English.
 A language you pick is kept in this browser; picking Automatic forgets it.
-The Chat view, its settings, the header and the Images view are translated; Monitor and About are still mostly English.
+The Chat view, its settings, the header and the Images view are translated; Monitor and the About window have translations in every language file, and the Models tab's labels are in the English and Chinese files only - a string a language file lacks stays English.
 A language is a file `serve/web/locales/<lang>.json`; the English text lives in the code next to its key.
 `python tools/web_i18n.py` checks every file for the same keys and placeholders (`--write` rewrites `en.json`).
 `/?lang=de` shows a language for one visit.
-
-**Text size.** About > Settings' "Text size" makes the page's text Small, Standard, Large or Larger (0.9, 1, 1.15 and 1.3 times the standard). The choice is kept in this browser. The browser's own zoom makes everything larger, the layout too.
 
 ### API request monitor
 
@@ -1976,7 +2009,7 @@ With `deepseek` and `tinyfish` it asks for the API key without showing it (`--we
 
 - For every model: `"search_url": "http://127.0.0.1:8888"` in `~/.config/xestrata/settings.json` (on Windows `%APPDATA%\xestrata\settings.json`; for DeepSeek `"search_engine": "deepseek"` and `"deepseek_api_key"`, for TinyFish `"search_engine": "tinyfish"` and `"tinyfish_api_key"`).
 - For one model: the same key in `xestrata-<model>.json`. `"search_url": ""` turns the search off for that model alone.
-- The web page: the About tab's Model settings ([Settings for every model](#using-it)).
+- The web page: a model's **Flags** window in the Models tab ([Settings for every model](#using-it)).
 
 It is used from the next start. Without it nothing is searched, and the requests below are answered as before.
 
@@ -2306,7 +2339,7 @@ It writes these engine flags (llama.cpp's) into `xestrata-<model>.json`:
 --control-vector-layer-range 4 44 --cvec-mode project --cvec-dir per-layer
 ```
 
-The engine log then says `control vector mode = project, dir = per-layer, layers 4..44 (41 steered)`, and the web app's About tab lists it.
+The engine log then says `control vector mode = project, dir = per-layer, layers 4..44 (41 steered)`.
 (`--cvec-mode add` is llama.cpp's stock additive mode, for additive vectors.)
 
 **Per request.** A loaded vector is on for every request unless it says otherwise.

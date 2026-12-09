@@ -64,3 +64,4 @@ launcher/.nuget/
 # Optional MCP raster cache
 *.tool-media/
 /.tool-media/
+engine-qwen4_35b_a3b/

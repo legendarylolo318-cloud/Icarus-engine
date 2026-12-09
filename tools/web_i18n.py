@@ -8,6 +8,7 @@
 
 The English text lives in the code (see serve/web/i18n.js):
     tr("key", "English text", vars)                          in serve/web/*.js
+    ["key", "English text", ...]                             a lazy table entry, later passed to tr()
     tr("key", {one: "{n} chat", other: "{n} chats"}, vars)   a plural
     <span data-i18n="key">English text</span>                in serve/web/index.html
                                                              (also data-i18n-title, -label, -placeholder)
@@ -26,6 +27,9 @@ WEB = Path(__file__).resolve().parents[1] / "serve" / "web"
 LOCALES = WEB / "locales"
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
 CALL = re.compile(r"(?<![\w.$])tr\(\s*\"([\w.\-]+)\"\s*,\s*")
+# Lazy tables: entries like ["mon.away", "Away", "css"] that code passes to tr() later
+# (so the text follows a language switch). Key must be dotted so plain data arrays stay out.
+TABLE = re.compile(r"\[\s*\"([\w-]+(?:\.[\w-]+)+)\"\s*,\s*")
 PLURAL_CATEGORIES = ("zero", "one", "two", "few", "many", "other")
 
 
@@ -82,6 +86,15 @@ def js_strings(src: str, name: str = "?") -> dict:
         except Problem as e:
             line = src.count("\n", 0, m.start()) + 1
             raise Problem(f"{name}:{line}: tr({key!r}): {e}")
+        found[key] = value
+    for m in TABLE.finditer(src):
+        key = m.group(1)
+        if key in found:
+            continue                      # a direct tr() literal already carries this key
+        try:
+            value, _ = _string(src, m.end())
+        except Problem:
+            continue                      # not a plain string: not a translation table entry
         found[key] = value
     return found
 

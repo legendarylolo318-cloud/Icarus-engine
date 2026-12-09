@@ -96,6 +96,11 @@ Without `--net-helper`, setup uses the helper you paired before, if it answers. 
 The address is remembered for that model. In the window, "Helper PC ..." has the buttons and the pairing; the address
 and the encryption switch are under Advanced.
 
+Or from the browser, with no console: the Monitor tab's **Helper PC** card. On a PC that runs Icarus, the card shows
+the PC's pairing code (good for ten minutes, one main PC) and **Start helper service** / **Stop helper service** turn
+this PC's helper service on and off; on the main PC, the same card pairs with a helper - **Pair** takes its address
+and code, and **Scan LAN** finds helpers on this PC's network.
+
 ### Which PC should run the model
 
 Setup tells you if the two PCs would work better the other way round. Each PC measures how fast it reads its RAM and
