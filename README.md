@@ -114,11 +114,11 @@ from any folder. The first run takes a while: 20 to 40 minutes to compile, plus 
 
 Setup checks your PC and asks a few questions. Enter takes the recommended answer. If a GPU driver part is missing, it
 prints the command that installs it. When the model is ready, your browser opens <http://127.0.0.1:8095>. Next time,
-`icarus` starts the model right away.
+`icarus` starts right away; load a model from the Models tab when you want one.
 
 | Command | What it does |
 | --- | --- |
-| `icarus` | start the model (the first time: set it up) |
+| `icarus` | start Icarus (the first time: set it up) |
 | `icarus change` | add a model or change settings |
 | `icarus add FILE` | add a model from GGUF files you already have |
 | `icarus helper` | make this PC a helper and show its pairing code |
@@ -150,6 +150,10 @@ icarus connect
 
 It looks for the helper on your network (or give its address: `icarus connect 192.168.1.20`). Setup counts both PCs'
 memory and recommends a model that fits. From then on it uses the helper by itself, and leaves it out for a model that runs faster without it.
+
+Or from the browser: the Monitor tab's **Helper PC** card shows this PC's pairing code and starts or stops this PC's
+helper service, and the main PC pairs from its own card (**Pair** takes the helper's address and code; **Scan LAN**
+finds helpers).
 
 More: [NET_EXPERTS](docs/NET_EXPERTS.md).
 
@@ -193,7 +197,7 @@ icarus add /path/to/model          # the .gguf file (the first shard of a split 
 
 The addresses below are the defaults; if you started it with `--host` or `--port`, use those instead.
 
-- **Browser:** <http://127.0.0.1:8095>
+- **Browser:** <http://127.0.0.1:8095> - chat, and the Models tab installs, sets up and loads models.
 - **Apps and coding agents:** an "OpenAI-compatible" provider at `http://127.0.0.1:8095/v1`, with any key and model name.
 - **From a phone:** start it with `icarus share`, then open the address it prints. It shows the key to give your
   apps.
