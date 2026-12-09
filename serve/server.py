@@ -9579,10 +9579,11 @@ def make_handler(svc: Service):
                     code, obj = net_pool.install(svc, net_pool.run_config(svc), req)
                 self._json(code, obj)
                 return
-            if path in ("/helpers/pair", "/helpers/unpair", "/helpers/check", "/helpers/local-role"):
-                # the Helper PC column (serve/net_pairs.py): pairing, removing a pair, a bare state check, and the
-                # role label monitor-extras.js sets.  All of them change this PC's settings or ask another PC, so
-                # like /models they only answer this page.
+            if path in ("/helpers/pair", "/helpers/unpair", "/helpers/check", "/helpers/local-role", "/helpers/service"):
+                # the Helper PC column (serve/net_pairs.py): pairing, removing a pair, a bare state check, the
+                # role label monitor-extras.js sets, and this PC's helper service on/off (the setup.py --helper
+                # on|off toggle, minus the compile).  All of them change this PC's settings or services or ask
+                # another PC, so like /models they only answer this page.
                 if not self._own_page("helpers can be paired from this page"):
                     return
                 body = self._body()
@@ -9600,6 +9601,8 @@ def make_handler(svc: Service):
                         code, obj = net_pairs.unpair(req)
                     elif path == "/helpers/check":
                         code, obj = net_pairs.check(req)
+                    elif path == "/helpers/service":
+                        code, obj = net_pairs.service(req)
                     else:
                         code, obj = net_pairs.local_role(req)
                 except Exception as e:                     # a pairing route must never take the server down

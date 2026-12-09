@@ -25,8 +25,9 @@ _CODE_RATE_S = 15.0                           # the shortest gap between two sho
 _SCAN_TTL = 60.0
 
 # `icarus-net-worker --pair` prints "Pairing code, good for one host within 10 minutes:", a blank line, then the
-# code on its own indented line (net_worker_main.cpp): 26 letters and digits, per setup.py's prompt.
-_CODE_RE = re.compile(r"Pairing code[^\n]*\n\s*\n\s*([A-Za-z0-9]{8,})")
+# code on its own indented line (net_worker_main.cpp): 26 letters and digits in hyphen-separated groups of four
+# (e.g. 3NJ9-K5PV-XCVY-35ZM-FKST-9QNW-SF) - the hyphens are display formatting; --net-pair takes the code as typed.
+_CODE_RE = re.compile(r"Pairing code[^\n]*\n\s*\n\s*([A-Za-z0-9-]{8,})")
 
 _cache = {}            # address -> (when, probe dict)
 _refreshing = set()    # addresses a background thread is probing right now
@@ -195,8 +196,12 @@ def pair_code():
         return 502, {"error": {"message": f"the worker did not show a code: {e}"}}
     m = _CODE_RE.search(r.stdout or "")
     code = m.group(1) if m else None
-    if r.returncode != 0 or not code:
-        return 502, {"error": {"message": _detail(r.stderr or r.stdout) or "the worker did not show a code"}}
+    if r.returncode != 0:
+        return 502, {"error": {"message": _detail(r.stderr or r.stdout) or f"the worker failed (rc {r.returncode})"}}
+    if not code:
+        # rc 0 but no recognisable code: the worker's output format changed under this build - say that instead of
+        # echoing its hint line, which reads like an instruction to run when it is only explanation
+        return 502, {"error": {"message": "the worker ran but showed no code this build recognises - its output format changed"}}
     _last_code_at = now
     addr = _local_address()
     where = f"{addr}:{net_helper.PORT}" if addr else f"THIS-PC:{net_helper.PORT}"
@@ -310,6 +315,39 @@ def local_role(req):
     s["local_role"] = role
     _write_settings(s)
     return 200, {"ok": True, "role": role}
+
+
+def service(req):
+    """POST /helpers/service {action: "on"|"off"} - this PC's helper service, what `setup.py --helper on|off`
+    does minus the compile: net_helper.turn_on/turn_off are the very functions the CLI calls, and the worker
+    binary in engine/ beside serve/ is the one setup.py already built, so this is seconds, not a build.  A PC
+    with no worker binary there gets the console step named, because compiling the engine is setup.py's long
+    job, not this endpoint's.  Like /lb/enable this changes this PC's services, so the route only answers the
+    server's own page."""
+    action = str(req.get("action") or "").strip().lower()
+    if action not in ("on", "off"):
+        return 400, {"error": {"type": "invalid_request_error", "message": 'the action is "on" or "off"'}}
+    if action == "off":
+        why = net_helper.turn_off()
+        if why:
+            return 502, {"error": {"message": f"the helper service could not be stopped: {why}"}}
+        return 200, {"ok": True, "action": "off", "on": False,
+                     "note": "this PC is no helper: its service is stopped and gone (the pairing and the cached experts stay)"}
+    _exe, worker, _env = _binaries()
+    if not worker.exists():
+        return 409, {"error": {"message": f"{worker} is not there - compile it once from a console: python3 setup.py --helper on"}}
+    try:
+        lib_dirs = json.loads((_ROOT / "engine" / "BUILD.json").read_text(encoding="utf-8")).get("lib_dirs") or []
+    except (OSError, ValueError):
+        lib_dirs = []
+    why = net_helper.turn_on(worker, lib_dirs, net_helper.worker_args())
+    if why:
+        return 502, {"error": {"message": f"the helper service could not be started: {why}"}}
+    time.sleep(2.0)                     # the way setup.py does it: give the service a moment, then report the truth
+    on = net_helper.is_on()
+    return (200 if on else 502), {"ok": on, "action": "on", "on": on, "port": net_helper.PORT,
+                                  "note": "the helper service is running and starts by itself when you log in" if on
+                                  else "the helper service is not running"}
 
 
 def discover(force=False):

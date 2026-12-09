@@ -340,7 +340,9 @@ function renderHelpers(list) {
         <span class="st-metric__sub helper-row__sub">${esc(helpersView.address || "")}</span>
         ${chev(open)}
       </button>
-      <div class="helper-row__body helper-row__body--kv"${open ? "" : " hidden"}>${kvs(lines)}</div>
+      <div class="helper-row__body helper-row__body--kv"${open ? "" : " hidden"}>${kvs(lines)}
+        <div class="helper-row__acts"><button type="button" class="st-btn st-btn--secondary" data-helper-service="${svc.on ? "off" : "on"}">${esc(svc.on ? tr("mon.helperStop", "Stop helper service") : tr("mon.helperStart", "Start helper service"))}</button></div>
+      </div>
     </div>`;
   };
   // a paired helper: its verdict, what the worker reported when it was last ok, memory tiles (the engine's
@@ -437,6 +439,8 @@ function renderHelpers(list) {
   // code from /helpers/pair-code.  All of them degrade to a toast when the server answers 404 (older build).
   const listEl = $("helper-list");
   if (listEl) listEl.addEventListener("click", (e) => {
+    const svcAct = e.target.closest("[data-helper-service]");
+    if (svcAct) { helperService(svcAct.getAttribute("data-helper-service"), svcAct); return; }
     const act = e.target.closest("[data-unpair], [data-recheck]");
     if (act) {
       const unpair = act.hasAttribute("data-unpair");
@@ -469,6 +473,23 @@ function renderHelpers(list) {
           : String(j.note || "not in the pair list"));
       }
     } catch (e) { toast("error", tr("mon.pairTitle", "Helper pairing"), String(e)); }
+    fetchHelpers();
+  }
+  // This PC's helper service: POST /helpers/service (net_pairs.service - the same net_helper.turn_on/turn_off
+  // setup.py --helper on|off calls, minus the compile).  fetchHelpers re-renders the row, so the button's
+  // label follows the service's real state instead of a guess.
+  async function helperService(action, btn) {
+    if (btn) btn.disabled = true;
+    toast("info", tr("mon.helperPc", "Helper PC"),
+      action === "on" ? tr("mon.helperSvcOnBusy", "Starting the helper service…") : tr("mon.helperSvcOffBusy", "Stopping the helper service…"));
+    try {
+      const r = await fetch("helpers/service", {method: "POST", headers: headers(true), body: JSON.stringify({action})});
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { toast("error", tr("mon.helperPc", "Helper PC"), String((j.error && j.error.message) || `HTTP ${r.status}`)); return; }
+      toast("info", tr("mon.helperPc", "Helper PC"), String(j.note ||
+        (action === "on" ? tr("mon.helperSvcOnDone", "The helper service is running") : tr("mon.helperSvcOffDone", "The helper service is stopped"))));
+    } catch (err) { toast("error", tr("mon.helperPc", "Helper PC"), String(err)); }
+    if (btn) btn.disabled = false;
     fetchHelpers();
   }
   const addForm = $("helper-add");
@@ -521,14 +542,28 @@ function renderHelpers(list) {
       const j = await r.json().catch(() => ({}));
       if (out) {
         out.hidden = false;
+        // the server's note is the no-console path: the other PC's own UI pairs over HTTP (its Helper PC >
+        // Pair form), the command line is only the fallback for a PC with no Icarus server.  A 409 means the
+        // service is off here, so the card offers to start it - the one click that used to be a console paste.
         out.innerHTML = r.ok
           ? `<div class="helper-code__code">${esc(j.code || "")}</div>
              <div class="muted small">${esc(tr("mon.codeNote", "Good for ten minutes, one host"))} - ${esc(j.address || "")}</div>
+             <div class="muted small">${esc(j.note || "")}</div>
              <div class="muted small helper-code__cmd">${esc(j.command || "")}</div>`
-          : `<span class="muted small">${esc(String((j.error && j.error.message) || `HTTP ${r.status}`))}</span>`;
+          : `<span class="muted small">${esc(String((j.error && j.error.message) || `HTTP ${r.status}`))}</span>`
+            + (r.status === 409
+              ? `<div class="helper-row__acts"><button type="button" class="st-btn st-btn--secondary" data-helper-service="on">${esc(tr("mon.helperStart", "Start helper service"))}</button></div>`
+              : "");
       }
     } catch (e) { /* the next click tries again */ }
     codeBtn.disabled = false;
+  });
+  // the card's own buttons (the 409's "Start helper service") live outside #helper-list, so they get their
+  // own delegation - the same helperService the This-PC row's toggle calls
+  const codeOutEl = $("helper-code-out");
+  if (codeOutEl) codeOutEl.addEventListener("click", (e) => {
+    const svcAct = e.target.closest("[data-helper-service]");
+    if (svcAct) helperService(svcAct.getAttribute("data-helper-service"), svcAct);
   });
 }
 // gaps: a missing sample breaks the line (the decode speed while an image job has the GPU), else it counts as 0
