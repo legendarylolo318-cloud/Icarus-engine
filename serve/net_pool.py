@@ -11,7 +11,9 @@ the run config's `model_switcher` when one is set - without one, the swap is ans
 that would perform it, because the run config is built by setup and this server holds the port (setup's
 attach_running refuses a second server on a busy one).  POST /models/setup closes that loop: it runs setup.py
 itself (--setup --gguf --yes --no-start --json) as a polled job, so a model the UI lists can be set up
-and then loaded without the terminal.  The pool's persistent state (registered folders,
+and then loaded without the terminal.  POST /models/install/cancel stops an in-flight install or
+setup job: the record goes "cancelling" -> "cancelled", a setup's setup.py process is killed and a
+Hugging Face download's thread stops at its next check.  The pool's persistent state (registered folders,
 install jobs) lives in the user's config folder as net_pool.json (0600, written atomically), next to the model
 configs (serve/places.py).  Phases 2 and 3 add helper pairing and discovery to this module.
 """
@@ -51,6 +53,8 @@ _PACK_FILES = ("dense.bin", "native_experts.txt", "experts.v2.bin")
 _state_lock = threading.Lock()
 _jobs_lock = threading.Lock()
 _JOBS: dict = {}                                        # this process's live install-job records
+_CANCELLED: dict = {}                                   # jid -> Event, set the moment the user cancels the job
+_STOPPERS: dict = {}                                    # jid -> the callable that stops the job's work right now
 _cache: dict = {"at": 0.0, "sig": None, "rows": None, "active": None}
 _cache_lock = threading.Lock()
 
@@ -634,14 +638,20 @@ def _trim_jobs(st: dict) -> None:
             _JOBS.pop(jid, None)
 
 
-def _set_job(jid: str, **fields) -> None:
-    """Update a job's record in the state file and, when live, in this process's mirror."""
+def _set_job(jid: str, force: bool = False, **fields) -> None:
+    """Update a job's record in the state file and, when live, in this process's mirror.
+
+    `force` belongs to the cancel path alone: a job that is cancelling or cancelled ignores every
+    later write, so a worker thread that finishes (or fails) after the user cancelled can never
+    flip the record back to done/error.  Every other caller writes without `force`."""
     with _state_lock:
         st = load_state()
         rec = st.setdefault("jobs", {}).get(jid)
         if rec is None:
             rec = {"id": jid, "source": "", "at": time.time()}
             st["jobs"][jid] = rec
+        if not force and rec.get("state") in ("cancelling", "cancelled"):
+            return
         rec.update(fields)
         save_state(st)
         with _jobs_lock:
@@ -668,6 +678,77 @@ def job_view(jid: str):
     return None
 
 
+# --------------------------------------------------------------------------- cancelling jobs
+
+def _cancel_event(jid: str) -> threading.Event:
+    """The job's cancel flag - set the moment the user cancels, checked by the job's worker thread."""
+    with _jobs_lock:
+        ev = _CANCELLED.get(jid)
+        if ev is None:
+            ev = _CANCELLED[jid] = threading.Event()
+        return ev
+
+
+def _cancelled(jid: str) -> bool:
+    """True once the user cancelled this job (the worker's stop signal)."""
+    with _jobs_lock:
+        ev = _CANCELLED.get(jid)
+    return bool(ev is not None and ev.is_set())
+
+
+def _register_stopper(jid: str, fn) -> None:
+    """The callable that stops this job's underlying work right now (a setup's proc.kill)."""
+    with _jobs_lock:
+        _STOPPERS[jid] = fn
+
+
+def _unregister_stopper(jid: str) -> None:
+    with _jobs_lock:
+        _STOPPERS.pop(jid, None)
+
+
+def cancel_job(jid) -> tuple:
+    """POST /models/install/cancel {"job": …}: stop an in-flight install or setup job.
+
+    The record goes "cancelling" -> "cancelled": the cancel flag is set for the job's worker (a
+    setup's setup.py process is killed through the stopper registered while it runs; an HF download
+    stops at its next check - a thread already blocked inside snapshot_download runs to the end of
+    the current file, and its late done/error writes are ignored by _set_job's cancel guard), then
+    the record is finalised with a clear message.  `jid` may also be the parsed request body, in
+    which case its "job" key is used.  Returns (status, body): 200 {"ok": true, "job", "state"},
+    400 without a job id, 404 for an unknown job, 409 when the job already finished or was already
+    cancelled."""
+    if isinstance(jid, dict):
+        jid = jid.get("job")
+    jid = str(jid or "").strip()
+    if not jid:
+        return 400, {"ok": False, "error": {"message":
+            "send {\"job\": …} - an install or setup job's id"}}
+    with _jobs_lock:
+        rec = _JOBS.get(jid)
+    if rec is None:
+        rec = (load_state().get("jobs") or {}).get(jid)
+    if not isinstance(rec, dict):
+        return 404, {"ok": False, "error": {"message": f"no job {jid} (finished and trimmed?)"}}
+    state = str(rec.get("state") or "")
+    if state in ("done", "error"):
+        return 409, {"ok": False, "error": {"message":
+            f"the job already finished ({state}) - there is nothing to cancel"}}
+    if state in ("cancelling", "cancelled"):
+        return 409, {"ok": False, "error": {"message": "the job is already cancelled"}}
+    _cancel_event(jid).set()
+    with _jobs_lock:
+        stop = _STOPPERS.get(jid)
+    if stop is not None:
+        try:
+            stop()
+        except Exception:                                              # noqa: BLE001 - cancelling wins regardless
+            pass
+    _set_job(jid, force=True, state="cancelling")
+    _set_job(jid, force=True, state="cancelled", message="stopped at your request")
+    return 200, {"ok": True, "job": jid, "state": "cancelled"}
+
+
 def _dir_gb(p: Path):
     total = 0
     try:
@@ -683,6 +764,8 @@ def _dir_gb(p: Path):
 
 
 def _hf_download(jid: str, repo: str) -> None:
+    if _cancelled(jid):                           # cancelled before this thread even started
+        return
     try:
         from huggingface_hub import snapshot_download                       # type: ignore
     except ImportError:
@@ -695,6 +778,8 @@ def _hf_download(jid: str, repo: str) -> None:
         base.mkdir(parents=True, exist_ok=True)
         snapshot_download(repo, local_dir=str(base),
                           ignore_patterns=["*.msgpack", "*.h5", "*.ot", "*.bin", "*.safetensors", "*.onnx"])
+        if _cancelled(jid):                       # the user cancelled while the transfer ran: leave it
+            return
         with _state_lock:
             st = load_state()
             d = str(base)
@@ -829,6 +914,8 @@ def _run_setup(jid: str, argv: list, hooks: dict) -> None:
     in the job's `log` (state file) for after-the-fact reading.  Exit 0 -> done, and the registry cache is
     dropped so the row's `configured` flips on the next poll.  Anything else - including a kill after
     SETUP_TIMEOUT_S - -> error.  Never raises: the job reports its own failure."""
+    if _cancelled(jid):                           # cancelled before setup.py even started
+        return
     try:
         proc = hooks["popen"](argv, hooks["cwd"])
     except OSError as e:
@@ -844,6 +931,7 @@ def _run_setup(jid: str, argv: list, hooks: dict) -> None:
         except OSError:
             pass
 
+    _register_stopper(jid, _kill)                 # the cancel path stops this setup.py the same way
     timer = hooks["timer"](hooks.get("timeout", SETUP_TIMEOUT_S), _kill)
     timer.daemon = True
     timer.start()
@@ -879,6 +967,7 @@ def _run_setup(jid: str, argv: list, hooks: dict) -> None:
     except Exception as e:                                                  # noqa: BLE001 - the job reports it
         fail_text = fail_text or str(e)[:300]
     finally:
+        _unregister_stopper(jid)
         timer.cancel()
 
     tail = log[-_SETUP_LOG_MAX:]

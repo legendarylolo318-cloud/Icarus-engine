@@ -16,7 +16,7 @@
 (() => {
   const V = (window.IcarusViews = window.IcarusViews || {});
   const STATUSES = ["loaded", "loading", "unloaded", "unavailable"];
-  const TERMINAL = ["done", "error"];
+  const TERMINAL = ["done", "error", "cancelled"];
   const state = {
     built: false,        // the DOM skeleton is in #view-models
     loaded: false,       // at least one registry fetch succeeded
@@ -110,6 +110,7 @@
 #view-models .mv-jobs{display:flex;flex-direction:column;gap:var(--st-s-3,12px)}
 #view-models .mv-job{background:var(--st-surface);border:1px solid var(--st-line);border-radius:var(--st-r-lg);padding:var(--st-s-3,12px) var(--st-s-4,16px);display:flex;flex-direction:column;gap:var(--st-s-2,8px)}
 #view-models .mv-job--done{border-color:var(--st-ready,#3FB950)}
+#view-models .mv-job--cancelled{opacity:.72}
 #view-models .mv-swap{display:flex;align-items:center;gap:var(--st-s-3,12px);border-color:var(--st-info,#58a6ff)}
 #view-models .mv-job__row{display:flex;align-items:center;gap:var(--st-s-3,12px)}
 #view-models .mv-job__name{font-weight:600;color:var(--st-ink);max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -233,6 +234,8 @@
       toggleDir(hd.dataset.dir || "");
     };
     $("models-jobs").onclick = (e) => {
+      const c = e.target.closest("button[data-cancel]");
+      if (c) { cancelJob(c.dataset.cancel); return; }
       const b = e.target.closest("button[data-dismiss]");
       if (!b) return;
       state.jobs = state.jobs.filter((j) => j.id !== b.dataset.dismiss);
@@ -455,6 +458,8 @@
       setting: tr("models.job.setting", "Setting up"),
       done: tr("models.job.done", "Done"),
       error: tr("models.job.error", "Failed"),
+      cancelling: tr("models.job.cancelling", "Cancelling…"),
+      cancelled: tr("models.job.cancelled", "Cancelled"),
     };
     return labels[s] || String(s == null ? "" : s);
   };
@@ -462,8 +467,9 @@
   function jobHtml(j) {
     const pct = Math.max(0, Math.min(100, num(j.progress) == null ? 0 : j.progress));
     const bits = [jobLabel(j.st)];
-    // a setup job reports no percentage - its line-by-line `message` is the progress
-    if (!TERMINAL.includes(j.st) && j.kind !== "setup") bits.push(`${Math.round(pct)}%`);
+    // a setup job reports no percentage - its line-by-line `message` is the progress;
+    // a job being cancelled keeps its last percentage out of the label too
+    if (!TERMINAL.includes(j.st) && j.st !== "cancelling" && j.kind !== "setup") bits.push(`${Math.round(pct)}%`);
     if (num(j.gb) != null) bits.push(`${fmt(j.gb, 1)} GB`);
     if (num(j.speed) != null) bits.push(`${fmt(j.speed, 0)} MB/s`);
     if (j.message) bits.push(String(j.message));
@@ -471,11 +477,17 @@
     const tone = j.st === "error" ? ' data-tone="danger"' : "";
     const bar = j.kind === "setup" ? "" :
       `<div class="st-progress"${tone}><div class="st-progress__bar" style="width:${pct}%"></div></div>`;
+    // a job the user can still stop: everything that is not finished (and not mid-cancel)
+    const cancellable = !TERMINAL.includes(j.st) && j.st !== "cancelling";
     return (
-      `<div class="mv-job${j.st === "done" ? " mv-job--done" : ""}">` +
+      `<div class="mv-job${j.st === "done" ? " mv-job--done" : ""}${j.st === "cancelled" ? " mv-job--cancelled" : ""}">` +
       `<div class="mv-job__row">` +
       `<span class="mv-job__name" title="${esc(j.source || j.id)}">${esc(j.source || j.id)}</span>` +
       `<span class="muted mv-job__detail" title="${esc(bits.join(" · "))}">${esc(bits.join(" · "))}</span>` +
+      (cancellable
+        ? `<button type="button" class="st-btn st-btn--secondary mv-btn" data-cancel="${esc(j.id)}"` +
+          ` title="${esc(tr("models.job.cancel.tip", "Stop this job"))}">${esc(tr("models.job.cancel", "Cancel"))}</button>`
+        : "") +
       `<button type="button" class="st-btn st-btn--icon" data-dismiss="${esc(j.id)}"` +
       ` aria-label="${esc(tr("models.job.dismiss", "Dismiss"))}" title="${esc(tr("models.job.dismiss", "Dismiss"))}">` +
       `<svg class="st-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6L18 18M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>` +
@@ -547,6 +559,35 @@
     } finally { btn.disabled = false; }
   }
 
+  // The job card's Cancel: POST /models/install/cancel {job}.  The server flips the job to
+  // "cancelled" (a setup's setup.py is killed; a download's thread stops at its next check) and
+  // the poller picks the new state up.  404 = the server no longer knows the job (restarted or
+  // trimmed): the card is dropped; 409 = it already finished or was cancelled: the next poll
+  // shows the truth.  Like every job call here, a failure never breaks the page.
+  async function cancelJob(jid) {
+    const j = state.jobs.find((x) => x.id === jid);
+    if (!j || TERMINAL.includes(j.st) || j.st === "cancelling") return;
+    const prev = j.st;
+    j.st = "cancelling";                       // optimistic: the Cancel button goes away at once
+    renderJobs();
+    try {
+      await post("models/install/cancel", {job: jid});
+      toast("info", tr("models.job.cancel.sent", "Cancelling {name}…", {name: j.source}));
+    } catch (e) {
+      j.st = prev;
+      if (e && e.status === 404) {
+        state.jobs = state.jobs.filter((x) => x.id !== jid);
+        toast("warn", tr("models.job.cancel.gone", "{name} is no longer on the server", {name: j.source}));
+      } else if (e && e.status === 409) {
+        toast("info", tr("models.job.cancel.conflict", "{name} already finished or was cancelled", {name: j.source}));
+      } else {
+        toast("error", tr("models.job.cancel.failed", "Could not cancel {name}", {name: j.source}), errText(e));
+      }
+    }
+    renderJobs();
+    pollJobs();                                // pick the new state up without waiting for the timer
+  }
+
   async function pollJobs() {
     if (jobsFetching) return;
     const active = state.jobs.filter((j) => !TERMINAL.includes(j.st));
@@ -562,7 +603,11 @@
           if (num(r.speed_mbps) != null) j.speed = r.speed_mbps;
           if (typeof r.message === "string") j.message = r.message;
           const je = dataErr(r); if (je) j.error = je;
-        } catch (e) { /* a flaky poll keeps the last known state; the next tick tries again */ }
+        } catch (e) {
+          // a flaky poll keeps the last known state; the next tick tries again - but a 404 means
+          // the server no longer knows the job (restarted or trimmed), so the card is dropped
+          if (e && e.status === 404) state.jobs = state.jobs.filter((x) => x.id !== j.id);
+        }
         if (!j.notified && TERMINAL.includes(j.st)) {
           j.notified = true;
           const setup = j.kind === "setup";
@@ -571,6 +616,8 @@
               ? tr("models.job.doneToastSetup", "{name} is set up - load it any time", {name: j.source})
               : tr("models.job.doneToast", "{name} is installed", {name: j.source}));
             refresh();                                   // the table reflects it (a set-up model gains Load)
+          } else if (j.st === "cancelled") {
+            toast("info", tr("models.job.cancelledToast", "{name} was cancelled", {name: j.source}));
           } else {
             toast("error", setup
               ? tr("models.job.failToastSetup", "Setup of {name} failed", {name: j.source})
