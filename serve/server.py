@@ -9496,6 +9496,53 @@ def make_handler(svc: Service):
             except BadBody as e:                              # #893: a malformed or oversized chunked body
                 self._json(e.status, {"error": {"type": "invalid_request_error", "message": str(e)}})
 
+        def _router_autoload(self, path) -> bool:
+            """Router mode, load-on-request: a gated request whose body names a model starts the same in-place
+            swap the UI's POST /models/load runs - net_pool.model_load validates the run config, drains, and
+            os.execv's this server into the model's own config - and THIS request answers 503 model_loading with
+            a Retry-After: the re-exec leaves no process to answer it, so the client's NEXT attempt is the one
+            that gets served (the engine's first-request load blocks until the weights are ready, then answers;
+            #1527/#344).  A name that matches nothing in the registry falls through to the plain model_not_loaded
+            answer, and a model without a run config gets the 501 that names the setup command.  -> True when
+            the request was answered here."""
+            if path in ("/v1/vram", "/v1/unload", "/unload"):   # these bodies name no model: no read, no load
+                return False
+            try:
+                req = json.loads(self._body() or b"{}")
+            except Exception:                                    # a body that cannot be read names no model
+                return False
+            asked = (req.get("model") or req.get("id")) if isinstance(req, dict) else None
+            asked = str(asked or "").strip()
+            if not asked:
+                return False
+            try:
+                code, obj = net_pool.model_load(svc, net_pool.run_config(svc), {"id": asked})
+            except Exception as e:                               # the gate answers; it never 500s
+                code, obj = 503, {"error": {"message": f"the load of {asked} could not start ({e})"}}
+            err = obj.get("error") if isinstance(obj, dict) else None
+            msg = str(err.get("message") or "") if isinstance(err, dict) else ""
+            if code == 404:                                      # not in the registry: the plain gate answer
+                return False
+            if code in (200, 409):
+                if code == 409:
+                    message = ("router mode: a swap is already in progress - when it lands, GET /v1/status "
+                               "shows the loaded model; retry then")
+                else:
+                    message = (f"router mode: loading {asked} - the server re-executes into it in place; "
+                               f"retry in a few seconds (GET /v1/status shows when the model changed)")
+                self._json(503, {"error": {"type": "server_error", "code": "model_loading",
+                                           "message": message}}, {"Retry-After": "5"})
+                return True
+            if code == 501:                                      # no run config: the 501 names the setup command
+                self._json(501, {"error": {"type": "invalid_request_error", "code": "model_not_configured",
+                                           "message": msg or f"no run config for {asked} - set one up from the "
+                                                              f"Models tab (Set up) or POST /models/setup"}})
+                return True
+            self._json(code if code >= 400 else 503,
+                       {"error": {"type": "server_error", "code": "model_load_failed",
+                                  "message": msg or f"the load of {asked} failed"}})
+            return True
+
         def _post(self):
             path = own_path(self.path.split("?")[0].rstrip("/"))   # issue #55: Claude Code posts /v1/messages?beta=true
             if path in self.TRANSLATE_POST:                # their own keys (DeepL's header, LibreTranslate's body)
@@ -9508,9 +9555,16 @@ def make_handler(svc: Service):
                 return
             if path.startswith("/v1/") and self._foreign_page():
                 return
-            if svc.router_shell and path in ROUTER_NO_MODEL_PATHS:
+            if svc.router_shell and path in ROUTER_NO_MODEL_PATHS and not svc.loaded():
                 # router mode with no model loaded: inference and the engine's load controls refuse until the UI
-                # loads one (POST /models/load re-executes this server into the model's own run config)
+                # loads one (POST /models/load re-executes this server into the model's own run config).  A
+                # request that NAMES a registry model starts that load itself - the API loads on demand: the
+                # same net_pool.model_load the UI's POST /models/load runs, and THIS request answers 503
+                # model_loading (the re-exec leaves no process to answer it); the client's next attempt rides
+                # the normal path once the server has re-executed into the model.  The svc.loaded() guard keeps
+                # a shell that somehow has a live engine out of the gate: its requests are served, not refused.
+                if self._router_autoload(path):
+                    return
                 self._json(503, {"error": {"type": "server_error", "code": "model_not_loaded",
                                            "message": ROUTER_NO_MODEL}})
                 return
