@@ -3594,11 +3594,22 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             n_stream = cc.missed;
                             // how many: core's rule (the share measured on this prompt's layers; the gate's arm without
                             // the share takes none)
+                            // XESTRATA_EXACT=1 (canon_prefill_on) on a layer whose experts the GPU does not compute in the
+                            // CPU's bits (canon_l below): a fixed half, not the measured share.  The two sides round
+                            // such an expert differently, and the share, an average of the clock's times carried from
+                            // request to request, moved the experts the CPU took and the greedy text with them (Qwen4-35B-A3B
+                            // Q5_K_S's K-quant experts, RX 9070 XT, 2026-12-09: 4 texts in 35 runs over 7 processes, 3
+                            // processes with two or three; fixed, one text a process).  Which experts are candidates
+                            // still follows what the VRAM and the RAM hold, so two processes can differ.  The GPU alone
+                            // (no share) fixed no more of that and read the prompt 35% slower.
+                            const bool exact_fixed =
+                                canon_prefill_on() && cpu_share_env() < 0.0 &&
+                                !(mmq_plan().any && mmq_plan().layer[(size_t) l] && canon_prefill_layer(lay_c.fmt[(size_t) l]));
                             const int64_t take = std::min<int64_t>(
                                 (int64_t) cand.size(),
-                                !cpu_arm
-                                    ? 0
-                                    : strata::core::cpu_share_count(n_stream, 0, cpu_share_env(), &m.cpu_meter, nullptr));
+                                !cpu_arm ? 0
+                                         : strata::core::cpu_share_count(n_stream, 0, exact_fixed ? 0.5 : cpu_share_env(),
+                                                                         &m.cpu_meter, nullptr));
                             // the MoE input for the CPU's experts, only when it takes some (a layer whose experts all have
                             // more rows than the CPU takes, MAXT, copied the whole input for nothing: 323 MB at 32K tokens)
                             if (take > 0 && (!strata::gpu::copy_async(m.cpu_x, m.mixed, (size_t) T * N * sizeof(float), m.cs) ||
