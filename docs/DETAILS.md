@@ -759,7 +759,7 @@ This adds only what the README leaves out.
 - **Disk**: about 60–110 GB for the model and about 6 GB for the MTP layer (1 GB more with images).
   **The original model's Q2_0 on an AVX-512 CPU** also writes a one-time copy of its experts (about 40 GB) for the fast CPU kernel.
   An NVMe SSD is strongly recommended.
-- **Time**: the first run takes a while to download and to build the engine.
+- **Time**: the first model takes a while to download and to build the engine.
   With `--intel-llvm-build`, building intel/llvm takes another 13–20 minutes.
 
 With the packages, the first start writes these, and nothing in the program's folders (`/usr`):

@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Router-mode start (ROUTER-MODE-plan step 3): setup.py's no-flag path.
 
-Covers router_config()'s carry-over rules, start_router()'s command shape and its already-running attach, and
-that router.json is never mistaken for a model config.  subprocess.call, server_on_port, systemd_service_active
+Covers router_config()'s carry-over rules, start_router()'s command shape and its already-running attach, that
+router.json is never mistaken for a model config, and that a clean install's no-flag start comes up as the shell
+(the CLI's four questions belong to --setup/--model; the web UI's first-run wizard installs the first model).  subprocess.call, server_on_port, systemd_service_active
 and webbrowser.open are stubbed: nothing is started, no port is probed, no config outside a tmp dir is written -
 the live server on 8095 is never touched.
 
@@ -149,6 +150,68 @@ class StartRouterCase(ConfCase):
              redirect_stdout(io.StringIO()):
             setup.start_router(self.have, None)
         self.assertEqual(len(self.calls), 1)          # server.py gets the busy port, as before
+
+
+class CleanInstallCase(ConfCase):
+    """A clean install (no model config yet) with no flags: the router shell comes up - the CLI's four questions
+    belong to --setup/--model, and the web UI's first-run wizard (auto-opened against the live server) installs
+    the first model.  Nothing outside the tmp dir is touched: the data folder, the earlier-config adoption and
+    the checkout/web-search/script-guard setup are stubbed, and PACKAGED is truthy so no pip install runs."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+        data = self.conf / "data"          # inside this test's own tmp dir: unique, cleaned up with it
+        data.mkdir()
+        for name in ("data_folder", "previous_config", "move_checkout_configs", "web_search_setup",
+                     "script_guard_setup", "load_settings"):
+            self.assertTrue(hasattr(setup, name), name)
+        patches = [
+            mock.patch("subprocess.call", side_effect=lambda cmd, **kw: self.calls.append(list(cmd)) or 0),
+            mock.patch.object(setup, "server_on_port", return_value=None),
+            mock.patch.object(setup, "systemd_service_active", return_value=False),
+            mock.patch.object(setup, "data_folder", return_value=(data, [])),
+            mock.patch.object(setup, "previous_config", return_value=None),
+            mock.patch.object(setup, "load_settings", return_value={}),
+            mock.patch.object(setup, "move_checkout_configs"),
+            mock.patch.object(setup, "web_search_setup"),
+            mock.patch.object(setup, "script_guard_setup"),
+            mock.patch.object(setup, "PACKAGED", {"version": "test"}),
+            mock.patch("webbrowser.open", return_value=True),
+            mock.patch.object(sys, "argv", ["setup.py", "--host", "0.0.0.0"]),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_no_flags_on_a_clean_install_starts_the_shell(self):
+        with redirect_stdout(io.StringIO()) as out:
+            rc = setup.main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(self.calls), 1)
+        cmd = self.calls[0]
+        self.assertEqual(cmd[:2], [sys.executable, str(ROOT / "serve" / "server.py")])
+        self.assertEqual(cmd[2:4], ["--engine", "xestrata"])
+        self.assertIn(str(self.conf / "router.json"), cmd)
+        cfg = json.loads((self.conf / "router.json").read_text())
+        self.assertEqual((cfg["router"], cfg["host"], cfg["port"]), (True, "0.0.0.0", 8095))
+        text = out.getvalue()
+        self.assertIn("Starting router mode", text)
+        self.assertNotIn("checking your PC", text)     # the CLI install flow never ran
+
+    def test_explicit_install_flags_do_not_start_the_shell(self):
+        # --setup on a clean install is the install flow, not the shell: the gate is skipped.  The flow's first
+        # act (step 1, "checking your PC") is stubbed to raise, so nothing heavy runs - the point is that the
+        # install flow was entered and start_router was NOT, and no server.py was started.
+        class Entered(Exception):
+            pass
+        with mock.patch.object(sys, "argv", ["setup.py", "--setup"]), \
+             mock.patch.object(setup, "start_router", side_effect=AssertionError("shell must not start")), \
+             mock.patch.object(setup, "step", side_effect=Entered), \
+             redirect_stdout(io.StringIO()):
+            with self.assertRaises(Entered):
+                setup.main()
+        self.assertEqual(self.calls, [])              # no server.py was ever started
 
 
 if __name__ == "__main__":

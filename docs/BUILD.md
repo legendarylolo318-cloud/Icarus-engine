@@ -18,9 +18,10 @@ On a distribution without the packages, or for development, install from the rep
 1. [Download this project](https://github.com/legendarylolo318-cloud/Icarus-engine/archive/refs/heads/main.zip) and unpack it
    (`git clone` works too).
 1. Install the packages in the [table](#packages): setup installs no system packages.
-1. Run **`./setup.sh`** in a terminal and answer its questions, the same as in the [README](../README.md#install).
+1. Run **`./setup.sh`** in a terminal: the server comes up as a router shell and the web UI's first-run wizard
+   installs the first model, the same as in the [README](../README.md#install).
 
-setup checks the GPU, RAM and CPU, chooses a SYCL compiler and builds the engine ([Setup](#setup)), downloads the model and starts it.
+Setting the first model up checks the GPU, RAM and CPU, chooses a SYCL compiler and builds the engine ([Setup](#setup)), and downloads the model.
 
 - **Compiler**: the default is the contrib-llvm build, with intel/llvm's DPC++ 7 or later, the one with the CUDA target when there is an NVIDIA GPU.
   When the distribution's `dpclang++` is older, setup asks whether to build intel/llvm here (about 13 minutes;
@@ -29,7 +30,7 @@ setup checks the GPU, RAM and CPU, chooses a SYCL compiler and builds the engine
 
   contrib-llvm uses parts that are not free software (oneMKL, and for NVIDIA GPUs the CUDA toolkit).
   `--license free` builds with free software only (Intel and AMD GPUs).
-- **Time**: the first run takes a while for the download (60-110 GB) and the build. If it stops, the next run continues.
+- **Time**: the first model takes a while for the download (60-110 GB) and the build. If it stops, the next run continues.
 - **Where things go**: the model files in `XeStrata-data` next to the Icarus folder, the model configs
   (`xestrata-<model>.json`) in `~/.config/xestrata` and the logs in `~/.local/state/xestrata` (as with the packages).
 
@@ -231,7 +232,7 @@ The same executable runs on Intel GPUs too.
 
 ## Setup
 
-`./setup.sh` goes through these steps:
+`./setup.sh --setup` goes through these steps - the web UI's model install runs the same command:
 
 1. It checks the GPU: through sysfs and the kernel driver's memory query, an Intel GPU on the xe or i915 driver,
    its VRAM, the render node's permissions, Resizable BAR and the PCIe link.

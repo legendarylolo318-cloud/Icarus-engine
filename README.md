@@ -104,17 +104,17 @@ the engine for you. Step by step instructions, with a helper PC too: [COMPILE](d
 ```bash
 git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
 cd Icarus-engine
-./setup.sh                # checks your PC, compiles, downloads a model and starts it
+./setup.sh                # a router shell comes up; the web UI's first-run wizard installs the model
 ```
 
 Setup offers to install the packages the build needs (it asks for your password). After the first run, `icarus` works
-from any folder. The first run takes a while: 20 to 40 minutes to compile, plus the model's download.
+from any folder. The shell is up in seconds; the first model takes a while: 20 to 40 minutes to compile, plus the model's download.
 
 ### Either way
 
-Setup checks your PC and asks a few questions. Enter takes the recommended answer. If a GPU driver part is missing, it
-prints the command that installs it. When the model is ready, your browser opens <http://127.0.0.1:8095>. Next time,
-`icarus` starts right away; load a model from the Models tab when you want one.
+The first-run wizard in the browser walks through installing the first model; `--setup` asks the same in the
+terminal. Enter takes the recommended answer. If a GPU driver part is missing, it prints the command that installs
+it. Next time, `icarus` starts right away; load a model from the Models tab when you want one.
 
 | Command | What it does |
 | --- | --- |

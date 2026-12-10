@@ -6,16 +6,17 @@
 
     ./setup.sh installs Python if needed and runs this file
 
-The first time it asks four questions - which model (the original Qwen3.8-Flash-Next or the Swift 1.5 fine-tune),
-which size, how much context, and whether the model should also read images - then installs everything and starts
-the model on http://127.0.0.1:8095 (OpenAI- and Anthropic-compatible API; a small page there shows that it runs).
-Every later start skips straight to running: nothing that is already downloaded, installed or prepared is done
-again.  A start without flags comes up as a router shell - no model is loaded, the web UI loads one (its Models
+A start without flags comes up as a router shell - no model is loaded, the web UI loads one (its Models
 tab, or POST /models/load) and the server swaps itself into the model's own config; inference answers 503
-model_not_loaded until then.  --setup (or --model/--family) installs another model or changes settings and starts
-it directly.
+model_not_loaded until then.  On a clean install that is the first start too: the server is up in seconds and
+the web UI's first-run wizard sets the first model up.  Every later start skips straight to running: nothing
+that is already downloaded, installed or prepared is done again.  --setup (or --model/--family) installs
+instead: it asks four questions - which model (the original Qwen3.8-Flash-Next or the Swift 1.5 fine-tune),
+which size, how much context, and whether the model should also read images - then installs everything and
+starts the model on http://127.0.0.1:8095 (OpenAI- and Anthropic-compatible API; a small page there shows that
+it runs).
 
-What the first run does (each step is skipped when it is already done):
+What setting a model up does (each step is skipped when it is already done):
 
   1. checks your PC: the GPU (Intel, AMD; NVIDIA in the contrib build, the default) and its driver, RAM, CPU, free
      disk space
@@ -11747,14 +11748,16 @@ def main() -> int:
                                                 "vram_reserve_mib": a.vram_reserve_mib, "open_browser": a.browser,
                                                 "ple_io": a.ple_io, "route_tail_skip": a.route_tail_skip, "net_helper": a.net_helper,
                                "net_helper_insecure": a.net_helper_insecure})
-    if have and not (a.setup or a.model or a.family or a.check or a.no_start):
+    if not (a.setup or a.model or a.family or a.check or a.no_start):
         # ROUTER-MODE-plan step 3, and the user's pick: "always pure router mode" - a no-flag start comes up as
         # a router shell, the saved model is NOT preloaded, and the UI (or POST /models/load) loads one, which
-        # swaps the server into the model's own config.  --setup (or --model/--family) still sets a model up and
-        # starts it directly.  The engine is not recompiled here: the shell never starts the engine, and a stale
-        # engine is the wizard's business (--setup updates it before a model starts).  The Python packages are
-        # checked though: the server itself imports them, and a .venv made again (setup.sh drops one without pip)
-        # or a model folder brought from another install has none (No module named 'jinja2').
+        # swaps the server into the model's own config.  A clean install (no model config yet) comes up as a
+        # shell too: the web UI's first-run wizard sets the first model up, so the CLI's questions belong to
+        # --setup/--model alone.  --setup (or --model/--family) still sets a model up and starts it directly.
+        # The engine is not recompiled here: the shell never starts the engine, and a stale engine is the
+        # wizard's business (--setup updates it before a model starts).  The Python packages are checked though:
+        # the server itself imports them, and a .venv made again (setup.sh drops one without pip) or a model
+        # folder brought from another install has none (No module named 'jinja2').
         if not PACKAGED:
             pip_install(requirement_lines() if REQUIREMENTS.exists() else PY_PACKAGES,
                         "numpy, jinja2, regex, pyyaml, tqdm, requests, pillow, psutil, jsonschema")
