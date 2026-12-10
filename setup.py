@@ -11752,7 +11752,12 @@ def main() -> int:
         # a router shell, the saved model is NOT preloaded, and the UI (or POST /models/load) loads one, which
         # swaps the server into the model's own config.  --setup (or --model/--family) still sets a model up and
         # starts it directly.  The engine is not recompiled here: the shell never starts the engine, and a stale
-        # engine is the wizard's business (--setup updates it before a model starts).
+        # engine is the wizard's business (--setup updates it before a model starts).  The Python packages are
+        # checked though: the server itself imports them, and a .venv made again (setup.sh drops one without pip)
+        # or a model folder brought from another install has none (No module named 'jinja2').
+        if not PACKAGED:
+            pip_install(requirement_lines() if REQUIREMENTS.exists() else PY_PACKAGES,
+                        "numpy, jinja2, regex, pyyaml, tqdm, requests, pillow, psutil, jsonschema")
         return start_router(have, a.port, host=a.host, api_key=a.api_key, browser=a.browser)
 
     # ---- 1. the PC
