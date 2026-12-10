@@ -199,6 +199,19 @@ class CleanInstallCase(ConfCase):
         self.assertIn("Starting router mode", text)
         self.assertNotIn("checking your PC", text)     # the CLI install flow never ran
 
+    def test_cli_install_flag_runs_the_install_flow_not_the_shell(self):
+        # --cli-install is the CLI install flow under the name a first launch asks for: it sets a.setup, so the
+        # gate is skipped and the flow is entered (its first act, step 1, stubbed to raise) - no shell starts.
+        class Entered(Exception):
+            pass
+        with mock.patch.object(sys, "argv", ["setup.py", "--cli-install"]), \
+             mock.patch.object(setup, "start_router", side_effect=AssertionError("shell must not start")), \
+             mock.patch.object(setup, "step", side_effect=Entered), \
+             redirect_stdout(io.StringIO()):
+            with self.assertRaises(Entered):
+                setup.main()
+        self.assertEqual(self.calls, [])              # no server.py was ever started
+
     def test_explicit_install_flags_do_not_start_the_shell(self):
         # --setup on a clean install is the install flow, not the shell: the gate is skipped.  The flow's first
         # act (step 1, "checking your PC") is stubbed to raise, so nothing heavy runs - the point is that the

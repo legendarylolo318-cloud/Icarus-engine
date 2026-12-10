@@ -112,8 +112,8 @@ from any folder. The shell is up in seconds; the first model takes a while: 20 t
 
 ### Either way
 
-The first-run wizard in the browser walks through installing the first model; `--setup` asks the same in the
-terminal. Enter takes the recommended answer. If a GPU driver part is missing, it prints the command that installs
+The first-run wizard in the browser walks through installing the first model; `--cli-install` (or `--setup`)
+asks the same in the terminal. Enter takes the recommended answer. If a GPU driver part is missing, it prints the command that installs
 it. Next time, `icarus` starts right away; load a model from the Models tab when you want one.
 
 | Command | What it does |

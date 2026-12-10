@@ -10,8 +10,9 @@ A start without flags comes up as a router shell - no model is loaded, the web U
 tab, or POST /models/load) and the server swaps itself into the model's own config; inference answers 503
 model_not_loaded until then.  On a clean install that is the first start too: the server is up in seconds and
 the web UI's first-run wizard sets the first model up.  Every later start skips straight to running: nothing
-that is already downloaded, installed or prepared is done again.  --setup (or --model/--family) installs
-instead: it asks four questions - which model (the original Qwen3.8-Flash-Next or the Swift 1.5 fine-tune),
+that is already downloaded, installed or prepared is done again.  --setup (or --model/--family, or
+--cli-install - the same flow under the name a first launch asks for) installs instead: it asks four
+questions - which model (the original Qwen3.8-Flash-Next or the Swift 1.5 fine-tune),
 which size, how much context, and whether the model should also read images - then installs everything and
 starts the model on http://127.0.0.1:8095 (OpenAI- and Anthropic-compatible API; a small page there shows that
 it runs).
@@ -31,7 +32,8 @@ What setting a model up does (each step is skipped when it is already done):
 Options: --family qwen|swift, --model Q2_0|IQ2_XS|IQ3_XXS|IQ3_S, --context 32768, --rope-scaling none|linear|yarn
 (--rope-scale F; past the trained 262144 setup adds yarn and the factor final context / 262144),
 --vision yes|no|gpu|cpu, --port 8095, --yes (recommended
-answers, no questions), --setup (install another model / change settings instead of starting), --no-start,
+answers, no questions), --setup (install another model / change settings instead of starting), --cli-install
+(first launch: the CLI install flow instead of the UI wizard), --no-start,
 --host 0.0.0.0 --api-key KEY (reach it over IPv4; use --host :: for IPv6), --experimental-speed-projection on|off
 (EXPERIMENTAL, off by default),
 --models-dir DIR, --gguf-dir DIR (use GGUF files you already have), --check (only check this PC), --check-update
@@ -11447,6 +11449,9 @@ def main() -> int:
                          "ones), the data folder and the installed models as one JSON object, and exit (the Windows "
                          "launcher's first screen)")
     ap.add_argument("--setup", action="store_true", help="install another model or change settings")
+    ap.add_argument("--cli-install", action="store_true",
+                    help="first launch: answer the setup questions in the terminal instead of coming up as the "
+                         "router shell for the web UI's first-run wizard (the --setup flow)")
     ap.add_argument("--no-start", action="store_true", help="install only, do not start the model")
     ap.add_argument("--update", action="store_true",
                     help="update the engine, Python packages and model settings as a start would, without starting "
@@ -11504,6 +11509,8 @@ def main() -> int:
                          "or built from launcher/ with the .NET 10 SDK); ARGS go to it (--lang CODE, "
                          "--software-render)")
     a = ap.parse_args()
+    if a.cli_install:                                 # the CLI install flow under the name a first launch asks
+        a.setup = True                                # for: everything --setup does (questions, adoption skip, no shell)
     if a.gui is not None:
         return run_gui(a.gui)
     if a.license == "contrib-icpx":
@@ -11753,7 +11760,8 @@ def main() -> int:
         # a router shell, the saved model is NOT preloaded, and the UI (or POST /models/load) loads one, which
         # swaps the server into the model's own config.  A clean install (no model config yet) comes up as a
         # shell too: the web UI's first-run wizard sets the first model up, so the CLI's questions belong to
-        # --setup/--model alone.  --setup (or --model/--family) still sets a model up and starts it directly.
+        # --setup/--cli-install/--model alone.  --setup (or --model/--family) still sets a model up and starts
+        # it directly; --cli-install is that flow under the name a first launch asks for.
         # The engine is not recompiled here: the shell never starts the engine, and a stale engine is the
         # wizard's business (--setup updates it before a model starts).  The Python packages are checked though:
         # the server itself imports them, and a .venv made again (setup.sh drops one without pip) or a model
