@@ -38,6 +38,11 @@ Icarus is a modified [XeStrata](https://github.com/MistVVK/XeStrata), which is a
 <tr><td><b>More than text</b></td><td><a href="docs/IMAGE.md">Make pictures</a>, <a href="docs/TRANSLATE.md">translate</a>, make videos larger.</td></tr>
 </table>
 
+<p align="center">
+  <img src="docs/assets/screenshots/chat-thinking.png" alt="The browser app: a Qwen4-35B-A3B answer at 75 tok/s, with the Thinking level chosen in the message box" width="49%">
+  <img src="docs/assets/screenshots/setup-wizard.png" alt="The first-run setup wizard in the browser app" width="49%">
+</p>
+
 ## How fast is it?
 
 Two PCs, tokens per second while answering, eight 400-token replies (2026-12-02, one run per model):
@@ -197,7 +202,9 @@ icarus add /path/to/model          # the .gguf file (the first shard of a split 
 
 The addresses below are the defaults; if you started it with `--host` or `--port`, use those instead.
 
-- **Browser:** <http://127.0.0.1:8095> - chat, and the Models tab installs, sets up and loads models.
+- **Browser:** <http://127.0.0.1:8095> - chat (the Thinking choice beside the message box sets how long the model
+  thinks), and the Models tab installs, sets up and loads models.  On a clean install its setup wizard takes you
+  from a model folder to a running model.
 - **Apps and coding agents:** an "OpenAI-compatible" provider at `http://127.0.0.1:8095/v1`, with any key and model name.
 - **From a phone:** start it with `icarus share`, then open the address it prints. It shows the key to give your
   apps.

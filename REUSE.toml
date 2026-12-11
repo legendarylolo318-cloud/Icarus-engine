@@ -128,6 +128,12 @@ path = ["docs/assets/banner.jpg"]
 SPDX-FileCopyrightText = "1636 Peter Paul Rubens"
 SPDX-License-Identifier = "LicenseRef-PublicDomain"
 
+# the README's screenshots of the browser app
+[[annotations]]
+path = ["docs/assets/screenshots/*.png"]
+SPDX-FileCopyrightText = "2026 MistVVK and the XeStrata contributors"
+SPDX-License-Identifier = "LGPL-3.0-or-later"
+
 [[annotations]]
 path = ["third_party/main/aozora-bunko/nowaki-*.txt"]
 SPDX-FileCopyrightText = "1907 Natsume Soseki"

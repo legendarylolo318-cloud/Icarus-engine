@@ -114,6 +114,17 @@ class ChatTemplate:
         if self.harmony:
             return {"levels": ["none", "low", "medium", "high"], "default": "medium"}
         if "reasoning_effort" in self.source:
+            # a template that names the efforts it takes (Qwen4's: xhigh, high, low and off; it raises on any
+            # other, medium included) offers those; its off is the page's none (enable_thinking false)
+            named = re.search(r"reasoning_effort\s+not\s+in\s*[(\[]([^)\]]*)[)\]]", self.source)
+            if named:
+                said = set(re.findall(r"['\"](\w+)['\"]", named.group(1)))
+                levels = [v for v in ("low", "medium", "high", "xhigh", "max") if v in said]
+                if levels:
+                    m = re.search(r"reasoning_effort\s+if\s+reasoning_effort\s+is\s+not\s+none\s+else\s+['\"](\w+)['\"]",
+                                  self.source)
+                    default = m.group(1) if m and m.group(1) in levels else ("high" if "high" in levels else levels[-1])
+                    return {"levels": ["none"] + levels, "default": default}
             return {"levels": ["none", "low", "medium", "high"], "default": "high"}
         if "enable_thinking" in self.source:
             return {"levels": ["none", "on"], "default": "on"}

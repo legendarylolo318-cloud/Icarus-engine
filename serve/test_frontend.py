@@ -415,6 +415,15 @@ class ThinkingLevels(unittest.TestCase):
                                         (ONOFF_TPL, ["none", "on"], "on")):
             self.assertEqual(self.template(source).thinking, {"levels": levels, "default": default})
 
+    def test_a_template_naming_its_efforts_offers_those(self):
+        # Qwen4-35B-A3B's: xhigh, high, low and off, and an error for any other (medium included)
+        source = ("{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}"
+                  "{{- raise_exception('Unexpected reasoning effort') -}}{%- endif -%}"
+                  "{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}"
+                  "{%- if enable_thinking is defined %}{{ effort }}{% endif %}")
+        self.assertEqual(self.template(source).thinking,
+                         {"levels": ["none", "low", "high", "xhigh"], "default": "high"})
+
     def test_glm_takes_its_efforts_by_name(self):
         t = self.template(GLM_TPL)
         for given, level in (("low", "Low"), ("medium", "High"), ("high", "High"), ("xhigh", "Max"),

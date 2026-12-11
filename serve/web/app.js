@@ -3426,7 +3426,7 @@ function thinkingEffort(s) {
 function thinkingButtons() {
   const t = thinkingInfo();
   const names = {none: tr("drawer.off", "Off"), low: tr("drawer.low", "Low"), medium: tr("drawer.medium", "Medium"),
-                 high: tr("drawer.high", "High"), max: tr("drawer.max", "Max"), on: tr("drawer.on", "On")};
+                 high: tr("drawer.high", "High"), xhigh: tr("drawer.xhigh", "Extra high"), max: tr("drawer.max", "Max"), on: tr("drawer.on", "On")};
   $("s-thinking").replaceChildren(...t.levels.map((v) => {
     const b = document.createElement("button");
     Object.assign(b, {type: "button", textContent: names[v] || v});
@@ -3443,7 +3443,7 @@ function thinkingButtons() {
 function chatThink() {
   const t = thinkingInfo(), sel = $("chat-think");
   const names = {none: tr("drawer.off", "Off"), low: tr("drawer.low", "Low"), medium: tr("drawer.medium", "Medium"),
-                 high: tr("drawer.high", "High"), max: tr("drawer.max", "Max"), on: tr("drawer.on", "On")};
+                 high: tr("drawer.high", "High"), xhigh: tr("drawer.xhigh", "Extra high"), max: tr("drawer.max", "Max"), on: tr("drawer.on", "On")};
   sel.replaceChildren(...t.levels.map((v) => {
     const o = document.createElement("option");
     o.value = v;
@@ -3472,7 +3472,7 @@ function outputs() {
   const sel = segValue("s-thinking");
   const what = {none: tr("drawer.thinkNone", "answers right away"), low: tr("drawer.thinkLow", "short"),
                 medium: tr("drawer.thinkMedium", "medium"), high: tr("drawer.thinkHigh", "thorough"),
-                max: tr("drawer.thinkMax", "the most thorough"), on: tr("drawer.thinkOn", "thinks first")};
+                xhigh: tr("drawer.thinkXhigh", "very thorough"), max: tr("drawer.thinkMax", "the most thorough"), on: tr("drawer.thinkOn", "thinks first")};
   $("o-thinking").textContent = sel ? what[sel] + (sel === thinkingInfo().default ? ` ${tr("drawer.thinkDefault", "(default)")}` : "") : "";
   const busyMode = segValue("s-busy");
   $("o-busy").textContent = {queue: tr("drawer.busyQueueNote", "Your message waits and goes as soon as the answer is done."),
