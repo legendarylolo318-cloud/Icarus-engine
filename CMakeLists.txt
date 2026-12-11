@@ -2050,6 +2050,12 @@ endif()
     target_include_directories(net_experts_test PRIVATE src/core)
     add_test(NAME net_experts_test COMMAND net_experts_test)
     set_tests_properties(net_experts_test PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    # the worker's parsing against malformed frames (cut, edge values, random bytes): no crash, no hang
+    add_executable(net_experts_fuzz_test src/core/net_experts_fuzz_test.cpp)
+    target_link_libraries(net_experts_fuzz_test PRIVATE strata_net_experts)
+    target_include_directories(net_experts_fuzz_test PRIVATE src/core)
+    add_test(NAME net_experts_fuzz_test COMMAND net_experts_fuzz_test)
+    set_tests_properties(net_experts_fuzz_test PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 LABELS slow)
     # the LAN links' frames, arrays (precisions, zstd, chunks), the shard cache's streamed writes, the image link's
     # session and its shards over loopback, plain and TLS: no GPU, no model
     add_executable(net_frame_test src/core/net_frame_test.cpp)

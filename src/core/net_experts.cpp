@@ -527,6 +527,7 @@ bool Client::finish(float* partial, std::string& err) {
     const int64_t n_rows = pending_reply_ == Reply::Rows ? pending_entries_ : (int64_t) n_tok;
     const uint8_t* rows = r.take((size_t) (n_rows * H) * elem_bytes((Elem) oe));
     if (rows == nullptr) { err = "the Result's rows are cut short"; return false; }
+    if (r.o != r.n) { err = "the Result runs past its rows"; return false; }   // a reply of another request's shape
     if (oe == (uint8_t) Elem::F16) from_half(rows, partial, n_rows * H);
     else std::memcpy(partial, rows, (size_t) (n_rows * H) * sizeof(float));
     worker_ms_ += worker_ms;
