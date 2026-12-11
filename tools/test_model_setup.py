@@ -222,6 +222,35 @@ class SetupTests(unittest.TestCase):
         self.assertIn("did not finish", j["error"])
         self.assertEqual(proc.kills, 1)
 
+    def test_a_talking_setup_is_not_cut(self):
+        # the guard counts silence: every line setup.py says starts it again (a first engine compile is long)
+        armed = []
+
+        class Timer:
+            def __init__(self, secs, fn):
+                self.cancelled = False
+                armed.append(self)
+
+            def start(self):
+                pass
+
+            def cancel(self):
+                self.cancelled = True
+        lines = [ev("step", "compiling"), ev("progress", "x"), ev("ok", "written")]
+        code, resp, _ = self.call({"id": "ornith-1.5-122b"}, proc=FakeProc(lines, 0),
+                                  hooks_over={"timer": Timer, "timeout": 30})
+        self.assertEqual(self.job(resp)["state"], "done")
+        self.assertEqual(len(armed), 1 + len(lines))          # armed at start, then again after every line
+        self.assertTrue(all(t.cancelled for t in armed))      # and none left running
+
+    def test_build_steps_show_with_their_share(self):
+        log = lambda t: json.dumps({"type": "log", "text": t})          # noqa: E731
+        lines = [log("-- Configuring done"), log("[12/63] Building CXX object x.o"), log("warning: noise")]
+        code, resp, _ = self.call({"id": "ornith-1.5-122b"}, proc=FakeProc(lines, 1))
+        j = self.job(resp)
+        self.assertEqual(j["progress"], 19.0)
+        self.assertIn("[12/63]", j["error"])                  # the last thing it said, since nothing failed louder
+
     def test_unstartable_popen_reports(self):
         def boom(argv, cwd):
             raise OSError("no such interpreter")
@@ -230,6 +259,46 @@ class SetupTests(unittest.TestCase):
         j = self.job(resp)
         self.assertEqual(j["state"], "error")
         self.assertIn("cannot start setup.py", j["error"])
+
+    # -- the wizard's model step (POST /wizard/model-dir) ---------------------------
+
+    def model_dir(self, body, rows=None):
+        reg = {"models": [self.row()] if rows is None else rows, "active": None, "dirs": []}
+        with mock.patch.object(net_pool, "registry", return_value=reg):
+            return net_pool.wizard_model_dir(self.svc, {}, body)
+
+    def test_model_dir_registers_the_folder_and_lists_its_models(self):
+        code, resp = self.model_dir({"path": str(self.gguf.parent)})
+        self.assertEqual(code, 200)
+        self.assertEqual([m["id"] for m in resp["models"]], ["ornith-1.5-122b"])
+        self.assertIs(resp["models"][0]["configured"], False)
+        st = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertIn(str(self.gguf.parent.resolve()), st["dirs"])
+        # a .gguf path means its folder; the folder is kept once
+        code, resp = self.model_dir({"path": str(self.gguf)})
+        self.assertEqual(code, 200)
+        st = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(st["dirs"].count(str(self.gguf.parent.resolve())), 1)
+
+    def test_model_dir_leaves_out_other_folders_and_incomplete_models(self):
+        other = self.row(id="elsewhere", path="/somewhere/else.gguf")
+        half = self.row(id="half", _incomplete=True)
+        code, resp = self.model_dir({"path": str(self.gguf.parent)}, rows=[self.row(), other, half])
+        self.assertEqual([m["id"] for m in resp["models"]], ["ornith-1.5-122b"])
+
+    def test_model_dir_refuses_a_missing_folder(self):
+        code, resp = self.model_dir({"path": str(self.root / "nope")})
+        self.assertEqual(code, 400)
+        self.assertIn("no such folder", resp["error"]["message"])
+        self.assertFalse(self.state.exists())
+        self.assertEqual(self.model_dir({})[0], 400)
+
+    def test_model_dir_hf_names_the_download_folder(self):
+        with mock.patch.object(net_pool, "_settings", return_value={"data_dir": str(self.root / "data")}):
+            code, resp = self.model_dir({"hf": "owner/repo-GGUF"})
+        self.assertEqual(code, 200)
+        self.assertEqual(resp["path"], str(self.root / "data" / "models" / "hf--owner--repo-GGUF"))
+        self.assertEqual(self.model_dir({"hf": "not a repo"})[0], 400)
 
     # -- the registry's configured flag -------------------------------------------
 

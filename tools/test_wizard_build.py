@@ -245,6 +245,27 @@ class WizardBuildTests(unittest.TestCase):
         self.assertNotEqual(c["job"], a["job"])
         self.assertEqual(self.wait_for(c["job"])["state"], "done")
 
+    def test_sudo_state_never_prompts(self):
+        seen = []
+
+        def run(argv, **kw):
+            seen.append(argv)
+            return mock.Mock(returncode=1)
+        with mock.patch.object(wizard_build.os, "geteuid", return_value=1000), \
+                mock.patch.object(wizard_build.shutil, "which", return_value="/usr/bin/sudo"), \
+                mock.patch.object(wizard_build.subprocess, "run", side_effect=run):
+            self.assertEqual(wizard_build.sudo_state(), "password")
+        self.assertEqual(seen, [["/usr/bin/sudo", "-n", "true"]])
+        with mock.patch.object(wizard_build.os, "geteuid", return_value=1000), \
+                mock.patch.object(wizard_build.shutil, "which", return_value="/usr/bin/sudo"), \
+                mock.patch.object(wizard_build.subprocess, "run", return_value=mock.Mock(returncode=0)):
+            self.assertEqual(wizard_build.sudo_state(), "ok")
+        with mock.patch.object(wizard_build.os, "geteuid", return_value=1000), \
+                mock.patch.object(wizard_build.shutil, "which", return_value=None):
+            self.assertEqual(wizard_build.sudo_state(), "none")
+        with mock.patch.object(wizard_build.os, "geteuid", return_value=0):
+            self.assertEqual(wizard_build.sudo_state(), "root")
+
     def test_no_command_configured_is_501(self):
         code, resp = wizard_build.start_build({"model": "x"},
                                               {"cwd": str(self.root), "log_dir": lambda: self.logs})

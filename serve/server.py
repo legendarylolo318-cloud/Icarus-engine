@@ -9739,6 +9739,25 @@ def make_handler(svc: Service):
                     code, obj = net_pool.install(svc, net_pool.run_config(svc), req)
                 self._json(code, obj)
                 return
+            if path in ("/wizard/sudo", "/wizard/model-dir"):
+                # the first-run wizard's permission check (sudo without a password, never asking for one) and
+                # its model step (serve/net_pool.py wizard_model_dir: the folder joins the registry's folders)
+                if not self._own_page("the wizard runs from this page"):
+                    return
+                body = self._body()
+                try:
+                    req = json.loads(body or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "send a JSON object"}})
+                    return
+                if path == "/wizard/model-dir":
+                    code, obj = net_pool.wizard_model_dir(svc, net_pool.run_config(svc), req)
+                else:
+                    code, obj = 200, {"ok": True, "sudo": wizard_build.sudo_state()}
+                self._json(code, obj)
+                return
             if path == "/wizard/build":
                 # the first-run wizard's Build step (serve/wizard_build.py): one build job at a time, its log
                 # streamed by GET /wizard/build/log.  501 when no command is configured - the wizard reads that

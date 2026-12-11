@@ -261,6 +261,7 @@
   "composer.loading": "모델을 불러오는 중입니다(1~2분). 끝나면 답이 이어집니다",
   "composer.placeholder": "무엇이든 물어보세요…",
   "composer.save": "이 채팅을 Markdown으로 저장",
+  "composer.thinking": "생각: 모델이 답하기 전에 얼마나 생각할지",
   "composer.saveLabel": "이 채팅 저장",
   "composer.send": "보내기",
   "composer.stop": "중지",

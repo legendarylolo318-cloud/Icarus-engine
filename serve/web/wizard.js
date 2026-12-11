@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Niko1221 and the Strata contributors
 // SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 // SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
-// serve/web/wizard.js - the first-run wizard: sudo gate -> splash -> PC role -> branch, with the two-PC
-// reverse-proxy (icarus-lb) setup step and a Build step with a live log tail.  Renders into #wizard-root,
+// serve/web/wizard.js - the first-run wizard: sudo gate -> splash -> PC role -> model folder -> Build (the model
+// set up through POST /models/setup, its progress live) -> the optional two-PC reverse-proxy (icarus-lb) step.  Renders into #wizard-root,
 // which the shell (Part F) adds; every container and fetch here is guarded, so the file is a no-op when
 // the shell has not added the overlay yet or the /wizard endpoints do not exist (yet).
 /* global tr, toast, headers */
@@ -59,8 +59,8 @@
     {id: "splash", label: () => trf("wiz.step.splash", "Welcome")},
     {id: "role", label: () => trf("wiz.step.role", "This PC")},
     {id: "models", label: () => trf("wiz.step.models", "Model folder"), mainOnly: true},
-    {id: "lb", label: () => trf("wiz.step.lb", "Two-PC pool")},
     {id: "build", label: () => trf("wiz.step.build", "Build")},
+    {id: "lb", label: () => trf("wiz.step.lb", "Two-PC pool"), optional: true},
     {id: "done", label: () => trf("wiz.step.done", "Finish")},
   ];
   const activeSteps = () => STEPS.filter((s) => !(s.mainOnly && state.role === "helper"));
@@ -68,7 +68,8 @@
 
   const state = {
     open: false, idx: 0, role: null, sudo: null,          // sudo: null = unchecked, "ok" | "fail" | "missing"
-    modelsDir: "", lb: {deploy: true, hermes: false, a: "", b: "", slots: 3, sentKey: ""}, build: {job: null, phase: "idle", error: "", logPath: ""},
+    modelsDir: "", models: [], hf: "", hfPath: "", model: "",   // the folder's models (POST /wizard/model-dir), the one to set up
+    lb: {deploy: true, hermes: false, a: "", b: "", slots: 3, sentKey: ""}, build: {job: null, phase: "idle", error: "", logPath: "", kind: ""},
   };
   let buildTimer = null, autoOpened = false, built = false, busy = false;
 
@@ -96,7 +97,11 @@
         </div>
       </div>`;
     $("wz-close").onclick = () => close();
-    $("wz-skip").onclick = () => { remember("skipped", "1"); close(); };
+    $("wz-skip").onclick = () => {
+      const cur = activeSteps()[state.idx];
+      if (cur && cur.optional) { go(state.idx + 1); return; }         // "Not now": this step only
+      remember("skipped", "1"); close();
+    };
     $("wz-back").onclick = () => go(state.idx - 1);
     $("wz-next").onclick = () => next();
     $("wz-scrim").onclick = () => close();
@@ -116,7 +121,11 @@
   function setFooter(primaryLabel, opts = {}) {
     const back = $("wz-back"), next = $("wz-next"), skip = $("wz-skip");
     if (back) back.hidden = state.idx === 0;
-    if (skip) skip.hidden = !!opts.hideSkip || state.idx === activeSteps().length - 1;
+    if (skip) {
+      const cur = activeSteps()[state.idx];
+      skip.hidden = !!opts.hideSkip || state.idx === activeSteps().length - 1;
+      skip.textContent = cur && cur.optional ? trf("wiz.notNow", "Not now") : trf("wiz.skip", "Skip for now");
+    }
     if (next) {
       next.hidden = !!opts.hideNext;
       next.textContent = primaryLabel || trf("wiz.continue", "Continue");
@@ -150,7 +159,7 @@
       busy = false;
       if (ph === "running") return;                                      // the button is disabled while building
     }
-    if (id === "done") { busy = false; finish(); return; }
+    if (id === "done") return done(finish());
     go(state.idx + 1);
     busy = false;
   }
@@ -180,10 +189,13 @@
       if (btn) { btn.disabled = true; }
       const r = await postWizard("sudo", {action: "check"});
       const note = $("wz-sudo-note");
-      state.sudo = r.ok ? "ok" : r.missing ? "missing" : "fail";
+      const said = r.ok && r.data ? r.data.sudo : "";
+      state.sudo = !r.ok ? (r.missing ? "missing" : "fail") : said === "password" ? "password" : said === "none" ? "none" : "ok";
       if (note) {
         note.hidden = false;
-        if (state.sudo === "ok") { note.className = "wz-note wz-note--ok"; note.textContent = trf("wiz.sudo.ok", "Permissions look good."); }
+        if (state.sudo === "password") { note.className = "wz-note wz-note--info"; note.textContent = trf("wiz.sudo.password", "sudo works here and will ask for your password in the terminal where Icarus runs when a step needs it."); }
+        else if (state.sudo === "none") { note.className = "wz-note wz-note--warn"; note.textContent = trf("wiz.sudo.none", "There is no sudo on this PC: a step that needs administrator rights says what to run as root."); }
+        else if (state.sudo === "ok") { note.className = "wz-note wz-note--ok"; note.textContent = trf("wiz.sudo.ok", "Permissions look good."); }
         else if (state.sudo === "missing") { note.className = "wz-note wz-note--warn"; note.textContent = trf("wiz.sudo.missing", "This server cannot check permissions from the browser; sudo may be asked for on the PC itself during later steps."); }
         else { note.className = "wz-note wz-note--danger"; note.textContent = trf("wiz.sudo.fail", "Could not check permissions: {error}", {error: r.error || ""}); }
       }
@@ -196,7 +208,7 @@
       <div class="wz-splash">
         <div class="wz-splash__word">Icarus</div>
         <div class="wz-splash__tag">${esc(trf("wiz.splash.tagline", "Big models on two PCs"))}</div>
-        <p>${esc(trf("wiz.splash.text", "This wizard sets up Icarus on this PC: its role, the model folder, the two-PC pool, and the first build. It takes a few minutes."))}</p>
+        <p>${esc(trf("wiz.splash.text", "This wizard sets up Icarus on this PC: its role, the model folder and the first build, then (if you have one) the second PC."))}</p>
       </div>`;
     setFooter(trf("wiz.continue", "Continue"));
   }
@@ -264,11 +276,23 @@
     }
     const looksLikeRepo = !/^[/~.]/.test(state.modelsDir) && !state.modelsDir.includes(".gguf");
     const r = await postWizard("model-dir", looksLikeRepo ? {hf: state.modelsDir} : {path: state.modelsDir});
-    if (note) {
-      note.hidden = false;
-      if (r.ok) { note.className = "wz-note wz-note--ok"; note.textContent = trf("wiz.models.saved", "Model folder saved."); }
-      else { note.className = "wz-note wz-note--warn"; note.textContent = trf("wiz.models.saveFail", "Could not save the model folder: {error}", {error: r.error || ""}); }
+    const show = (cls, text) => { if (note) { note.hidden = false; note.className = "wz-note " + cls; note.textContent = text; } };
+    if (!r.ok) {                                             // stay here: without a model there is nothing to build
+      const err = r.error && r.error.message ? r.error.message : r.error;
+      show("wz-note--danger", trf("wiz.models.saveFail", "Could not save the model folder: {error}", {error: err || ""}));
+      return;
     }
+    const d = r.data || {};
+    state.hf = d.hf || "";
+    state.hfPath = d.hf ? d.path || "" : "";
+    state.models = Array.isArray(d.models) ? d.models : [];
+    if (!state.hf && !state.models.length) {
+      show("wz-note--danger", trf("wiz.models.none", "No model (GGUF file or pack) was found in {path}.", {path: d.path || state.modelsDir}));
+      return;
+    }
+    const pick = state.models.find((m) => !m.configured && !m.pack) || state.models.find((m) => !m.pack) || state.models[0];
+    state.model = pick ? pick.id : "";
+    state.build = {job: null, phase: "idle", error: "", logPath: "", kind: ""};
     go(state.idx + 1);
   }
 
@@ -436,7 +460,14 @@
     const ph = state.build.phase;
     body.innerHTML = `
       <h2>${esc(trf("wiz.build.title", "Build"))}</h2>
-      <p>${esc(trf("wiz.build.text", "Build (or fetch) the model for this PC. The log streams live below."))}</p>
+      <p>${esc(state.role === "helper"
+        ? trf("wiz.build.helperText", "A helper PC needs the worker compiled and its service started: run ./setup.sh --helper on in the Icarus folder on this PC, then pair it from the main PC's Monitor tab.")
+        : trf("wiz.build.text", "Sets the model up for this PC: the engine is compiled the first time (20-40 minutes), then the model is prepared. Progress shows below."))}</p>
+      ${state.role !== "helper" && state.models.length > 1 ? `<div class="wz-field">
+        <label for="wz-build-model">${esc(trf("wiz.build.model", "Model"))}</label>
+        <select class="st-input" id="wz-build-model" ${ph === "running" ? "disabled" : ""}>${state.models.map((m) =>
+          `<option value="${esc(m.id)}" ${m.id === state.model ? "selected" : ""}>${esc(m.title)}${m.quant ? " · " + esc(m.quant) : ""}${m.gb ? " · " + esc(m.gb) + " GB" : ""}${m.pack ? " · " + esc(trf("wiz.build.pack", "pack")) : ""}${m.configured ? " ✓" : ""}</option>`).join("")}</select>
+      </div>` : ""}
       <div id="wz-build-status" class="wz-note" hidden></div>
       <pre class="wz-log" id="wz-build-log" hidden aria-label="${esc(trf("wiz.build.title", "Build"))}"></pre>
       <div class="st-progress" id="wz-build-progress" hidden><div class="wz-progress__bar" id="wz-build-bar" style="width:0%"></div></div>
@@ -448,6 +479,9 @@
       </div>`;
     const retry = $("wz-build-retry");
     if (retry) retry.onclick = () => startBuild();
+    const sel = $("wz-build-model");
+    if (sel) sel.onchange = () => { state.model = sel.value; };
+    if (state.role === "helper") { setFooter(trf("wiz.continue", "Continue")); state.build.phase = "skipped"; return; }
     setFooter(ph === "idle" ? trf("wiz.build.start", "Start build") : trf("wiz.continue", "Continue"),
               {disabled: ph === "running"});
     if (ph === "running") { setBuildStatus("running"); startBuildPoll(); }
@@ -467,26 +501,52 @@
     const model = (typeof health !== "undefined" && health && health.model) || "";
     state.build = {job: null, phase: "running", error: "", logPath: ""};
     renderBuild($("wz-body"));
-    let r = await postWizard("build", {model});
+    let r = await postWizard("build", {model: state.model || model});
     if (r.ok) {
       state.build.job = (r.data && r.data.job) || null;
+      state.build.kind = "build";
       startBuildPoll();
       return;
     }
     if (!r.missing) { showBuildFailed(r.error, ""); return; }
-    // no /wizard/build: try the model-install job route (contract §6) as the build
-    const dir = state.modelsDir;
-    if (dir) {
-      const looksLikeRepo = !/^[/~.]/.test(dir) && !dir.includes(".gguf");
-      const r2 = await api("POST", "models/install", looksLikeRepo ? {hf: dir} : {gguf: dir});
-      if (r2.ok && r2.data && r2.data.job) {
-        state.build.job = r2.data.job;
-        startBuildPoll();
-        return;
-      }
-      if (r2.ok) { state.build.phase = "done"; renderBuild($("wz-body")); setBuildStatus("done"); return; }
+    // no build command configured (the usual case): a Hugging Face repo is downloaded first (POST /models/install),
+    // then the chosen model is set up by setup.py itself (POST /models/setup), both polled at /models/install/<job>
+    if (state.hf && !state.models.length) {
+      const r2 = await api("POST", "models/install", {hf: state.hf});
+      if (!r2.ok || !r2.data || !r2.data.job) { showBuildFailed(errText(r2), ""); return; }
+      state.build.job = r2.data.job;
+      state.build.kind = "download";
+      startBuildPoll();
+      return;
     }
-    showBuildUnavailable();
+    await setupModel();
+  }
+  const errText = (r) => (r.error && r.error.message) || (typeof r.error === "string" ? r.error : "") || ("HTTP " + r.status);
+  // a download that finished: the folder's models, then the setup of the first of them
+  async function afterDownload() {
+    const r = await postWizard("model-dir", {path: state.hfPath});
+    state.models = r.ok && r.data && Array.isArray(r.data.models) ? r.data.models : [];
+    if (!state.models.length) { showBuildFailed(trf("wiz.build.noModel", "The download holds no model this PC can run."), ""); return; }
+    state.model = state.models[0].id;
+    renderBuild($("wz-body"));
+    setBuildStatus("running");
+    await setupModel();
+  }
+  async function setupModel() {
+    if (!state.model) { showBuildUnavailable(); return; }
+    const r = await api("POST", "models/setup", {id: state.model});
+    if (!r.ok) { showBuildFailed(errText(r), ""); return; }
+    if (r.data && r.data.job) {
+      state.build.job = r.data.job;
+      state.build.kind = "setup";
+      startBuildPoll();
+      return;
+    }
+    // already configured: nothing to run
+    state.build.phase = "done";
+    renderBuild($("wz-body"));
+    setBuildStatus("done");
+    if (r.data && r.data.note) appendLog(r.data.note);
   }
 
   function showBuildUnavailable() {
@@ -520,14 +580,18 @@
     built = true;
     const log = $("wz-build-log");
     if (log) { log.hidden = false; log.textContent = ""; }
-    let misses = 0;
+    let misses = 0, lastMsg = "";
     const tick = async () => {
       const cur = activeSteps()[state.idx];
       if (!state.open || !cur || cur.id !== "build") { stopBuildPoll(); return; }
       const job = state.build.job;
-      let r = await api("GET", "wizard/build/log?tail=120");
-      if (!r.ok && job) r = await api("GET", "wizard/build/" + encodeURIComponent(job));
-      if (!r.ok && job) r = await api("GET", "models/install/" + encodeURIComponent(job));
+      let r = {ok: false};
+      if (state.build.kind === "build") {
+        r = await api("GET", "wizard/build/log?tail=120");
+        if (!r.ok && job) r = await api("GET", "wizard/build/" + encodeURIComponent(job));
+      } else if (job) {
+        r = await api("GET", "models/install/" + encodeURIComponent(job));
+      }
       if (!r.ok) {
         misses += 1;
         if (misses >= 3) { stopBuildPoll(); showBuildUnavailable(); }
@@ -536,12 +600,18 @@
       }
       misses = 0;
       const d = r.data || {};
-      const text = Array.isArray(d.lines) ? d.lines.join("\n") : (typeof d.text === "string" ? d.text : (Array.isArray(d) ? d.join("\n") : ""));
+      let text = Array.isArray(d.lines) ? d.lines.join("\n") : (typeof d.text === "string" ? d.text : (Array.isArray(d) ? d.join("\n") : ""));
+      if (!text && d.message && d.message !== lastMsg) { lastMsg = d.message; text = d.message; }   // a setup job's latest line
       if (text) appendLog(text);
       const bar = $("wz-build-bar"), prog = $("wz-build-progress");
       if (prog && typeof d.progress === "number") { prog.hidden = false; if (bar) bar.style.width = Math.max(0, Math.min(100, d.progress)) + "%"; }
       if (d.log || d.log_path || d.logPath) { state.build.logPath = d.log || d.log_path || d.logPath; }
       const st = String(d.state || d.status || "").toLowerCase();
+      if (["done", "complete", "completed", "ready", "ok"].includes(st) && state.build.kind === "download") {
+        stopBuildPoll();
+        afterDownload();
+        return;
+      }
       if (["done", "complete", "completed", "ready", "ok"].includes(st)) {
         stopBuildPoll(); state.build.phase = "done"; setBuildStatus("done");
         setFooter(trf("wiz.continue", "Continue"));
@@ -578,11 +648,26 @@
         <div class="wz-splash__word">Icarus</div>
         <h2>${esc(trf("wiz.done.title", "All set"))}</h2>
         <p>${esc(trf("wiz.done.text", "Icarus is configured. Open the Models tab to load a model, or the Monitor tab to watch the PCs."))}</p>
+        <div class="wz-note" id="wz-done-note" hidden></div>
       </div>`;
-    setFooter(trf("wiz.done.finish", "Finish"), {hideSkip: true});
+    const ready = state.role !== "helper" && state.build.phase === "done" && state.model;
+    setFooter(ready ? trf("wiz.done.load", "Load the model") : trf("wiz.done.finish", "Finish"), {hideSkip: true});
   }
 
-  function finish() {
+  async function finish() {
+    if (state.role !== "helper" && state.build.phase === "done" && state.model) {
+      // the model just set up: POST /models/load swaps this router shell into it (the page reloads with the server)
+      const note = $("wz-done-note");
+      const r = await api("POST", "models/load", {id: state.model});
+      if (!r.ok && note) {
+        note.hidden = false; note.className = "wz-note wz-note--danger";
+        note.textContent = trf("wiz.done.loadFail", "Could not load it: {error} - load it from the Models tab.", {error: errText(r)});
+        state.model = "";
+        setFooter(trf("wiz.done.finish", "Finish"), {hideSkip: true});
+        return;
+      }
+      say("success", trf("wiz.done.loading", "Loading the model"), trf("wiz.done.loadingText", "The server restarts into it; the page follows in a moment."));
+    }
     remember("done", String(Date.now()));
     remember("skipped", "");
     close();

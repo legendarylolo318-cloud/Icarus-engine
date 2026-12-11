@@ -364,6 +364,7 @@
   "composer.loading": "正在加载模型（一两分钟）；之后回答会继续",
   "composer.placeholder": "想问什么都可以…",
   "composer.save": "将此聊天保存为 Markdown",
+  "composer.thinking": "思考：模型在回答前思考多久",
   "composer.saveLabel": "保存此聊天",
   "composer.send": "发送",
   "composer.stop": "停止",

@@ -140,6 +140,9 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
               <svg class="st-icon"><use href="web/sprite.svg#i-new-chat"/></svg></button>
             <button type="button" class="st-btn st-btn--icon" id="export-btn" title="Save this chat as Markdown" aria-label="Save this chat" data-i18n-title="composer.save" data-i18n-label="composer.saveLabel">
               <svg class="st-icon"><use href="web/sprite.svg#i-download"/></svg></button>
+            <!-- the thinking level of the next answers (the drawer's Thinking, kept in step: chatThink) -->
+            <select class="st-input chat-images chat-think" id="chat-think" title="Thinking: how long the model thinks before it answers" aria-label="Thinking"
+                    data-i18n-title="composer.thinking" data-i18n-label="drawer.thinking" hidden></select>
             <!-- how much of its context the open chat uses (paintCtxRing) -->
             <button type="button" class="ctx-ring" id="ctx-ring" hidden><svg viewBox="0 0 36 36" aria-hidden="true">
               <circle class="ctx-ring__track" cx="18" cy="18" r="15"/><circle class="ctx-ring__fill" id="ctx-ring-fill" cx="18" cy="18" r="15"/></svg><span

@@ -170,6 +170,7 @@
   "composer.send": "Send",
   "composer.sendHint": "Ctrl+Enter: send",
   "composer.stop": "Stop",
+  "composer.thinking": "Thinking: how long the model thinks before it answers",
   "disk.danger": "Disk is critically full",
   "disk.detail": "{free} GiB free of {total} GiB on {volume}.",
   "disk.recovered": "Disk space recovered",

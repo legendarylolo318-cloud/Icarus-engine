@@ -38,7 +38,9 @@ _CACHE_TTL_S = 20.0                   # a registry scan is reused this long (the
 _MAX_FILES = 4000                     # GGUF files per scan root before it is cut short
 _MAX_DEPTH = 5                        # folder levels a scan walks below its root
 _MAX_JOBS = 20                        # install jobs kept in the state file
-SETUP_TIMEOUT_S = 1800.0              # a setup.py run past this is killed (a hung probe must not pin the guard)
+SETUP_TIMEOUT_S = 1800.0              # a setup.py run SILENT this long is killed (a hung probe must not pin the guard;
+                                      # a first setup compiles the engine for 20-40 minutes, so a busy run is never cut)
+_BUILD_STEP = re.compile(r"\[(\d+)/(\d+)\] ")  # ninja's step line, which a setup job shows while the engine compiles
 _SETUP_LOG_MAX = 40                   # setup lines kept on the job record (the page shows the last one; the file keeps the tail)
 ROOT = Path(__file__).resolve().parents[1]   # the repo root: setup.py and serve/ live under it
 
@@ -833,6 +835,42 @@ def install(svc, cfg, body):
     return 200, {"job": jid, "ok": True}
 
 
+def wizard_model_dir(svc, cfg, body):
+    """POST /wizard/model-dir: the first-run wizard's model step.  {"path": a folder or a .gguf} adds the folder
+    to the folders the registry scans (as POST /models/install does for one file) and answers the models found
+    there, so the wizard's Build step can set one up through POST /models/setup; {"hf": "owner/repo"} only
+    checks the name (the Build step downloads it through POST /models/install)."""
+    hf = str(body.get("hf") or "").strip()
+    if hf:
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", hf):
+            return 400, {"ok": False, "error": {"message": f"{hf}: a Hugging Face repo is owner/name"}}
+        base = Path(_settings().get("data_dir") or places.user_dir("data")) / "models" / \
+            ("hf--" + hf.replace("/", "--").replace(":", "--"))           # where _hf_download puts it
+        return 200, {"ok": True, "hf": hf, "path": str(base), "models": []}
+    raw = str(body.get("path") or "").strip()
+    if not raw:
+        return 400, {"ok": False, "error": {"message": "send {\"path\": a model folder} or {\"hf\": \"owner/repo\"}"}}
+    p = Path(raw).expanduser()
+    if p.is_file():
+        p = p.parent
+    if not p.is_dir():
+        return 400, {"ok": False, "error": {"message": f"no such folder on this PC: {p}"}}
+    d = str(p.resolve())
+    with _state_lock:
+        st = load_state()
+        if d not in st["dirs"]:
+            st["dirs"].append(d)
+            save_state(st)
+    reg = registry(svc, cfg, rescan=True)
+    inside = [m for m in reg["models"]
+              if str(m.get("path") or "") == d or str(m.get("path") or "").startswith(d + os.sep)]
+    _mark_configured(svc, inside)
+    return 200, {"ok": True, "path": d, "models": [
+        {"id": m.get("id"), "title": m.get("title") or m.get("id"), "quant": m.get("quant") or "",
+         "gb": m.get("model_gb"), "pack": m.get("family") == "pack", "configured": bool(m.get("configured"))}
+        for m in inside if not m.get("_incomplete")]}
+
+
 # --------------------------------------------------------------------------- load / unload
 
 def model_load(svc, cfg, body):
@@ -932,9 +970,14 @@ def _run_setup(jid: str, argv: list, hooks: dict) -> None:
             pass
 
     _register_stopper(jid, _kill)                 # the cancel path stops this setup.py the same way
-    timer = hooks["timer"](hooks.get("timeout", SETUP_TIMEOUT_S), _kill)
-    timer.daemon = True
-    timer.start()
+    timeout = hooks.get("timeout", SETUP_TIMEOUT_S)
+
+    def _arm():                                   # the guard counts silence, restarted by every line setup.py says
+        t = hooks["timer"](timeout, _kill)
+        t.daemon = True
+        t.start()
+        return t
+    timer = _arm()
 
     log, last, fail_text, code = [], "", "", None
     try:
@@ -944,6 +987,8 @@ def _run_setup(jid: str, argv: list, hooks: dict) -> None:
                 continue
             log.append(line[-400:])
             del log[:-_SETUP_LOG_MAX]
+            timer.cancel()
+            timer = _arm()
             try:
                 ev = json.loads(line)
             except ValueError:
@@ -958,6 +1003,12 @@ def _run_setup(jid: str, argv: list, hooks: dict) -> None:
                 text = f"{what} ({ev.get('done')}/{total})" if total else what
             elif kind == "ask":                       # only without --yes; answered by default there
                 text = str(ev.get("question") or "").strip()
+            elif kind == "log":                       # a program's own line: only a build's [n/total] counts
+                m = _BUILD_STEP.match(text)
+                if not m:
+                    continue
+                _set_job(jid, progress=round(100.0 * int(m.group(1)) / max(1, int(m.group(2))), 1))
+                kind = "progress"
             if kind == "fail":
                 fail_text = text or fail_text
             elif kind in ("step", "ok", "warn", "say", "progress", "ask") and text and text != last:
@@ -975,7 +1026,7 @@ def _run_setup(jid: str, argv: list, hooks: dict) -> None:
         _set_job(jid, state="done", progress=100.0, message=(last or "done")[:300], log=tail)
         _invalidate_registry_cache()
     else:
-        why = (f"setup.py did not finish within {int(hooks.get('timeout', SETUP_TIMEOUT_S)) // 60} minutes "
+        why = (f"setup.py did not finish: it said nothing for {int(timeout) // 60} minutes "
                "and was stopped") if killed["flag"] else (fail_text or last or f"setup.py exited with {code}")
         _set_job(jid, state="error", error=why[:300], log=tail)
 

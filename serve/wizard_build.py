@@ -32,6 +32,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import threading
 import time
@@ -164,6 +165,25 @@ def _drain(job: dict, tail: int) -> list:
 
 
 # --------------------------------------------------------------------------- POST /wizard/build
+
+def sudo_state() -> str:
+    """The wizard's permission check: "root" (running as root), "ok" (sudo works without a password now),
+    "password" (sudo is there and will ask for one on this PC's terminal), "none" (no sudo; on Windows
+    too).  `sudo -n` never prompts, so the check cannot hang the server."""
+    if os.name != "posix":
+        return "none"
+    if os.geteuid() == 0:
+        return "root"
+    exe = shutil.which("sudo")
+    if not exe:
+        return "none"
+    try:
+        r = subprocess.run([exe, "-n", "true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return "password"
+    return "ok" if r.returncode == 0 else "password"
+
 
 def start_build(body, hooks=None) -> tuple:
     """POST /wizard/build {"model": …}: start the configured build command as a job.  Returns (status, body):

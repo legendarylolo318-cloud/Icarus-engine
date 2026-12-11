@@ -264,6 +264,7 @@
   "composer.loading": "Le modèle se charge (une ou deux minutes) ; la réponse continue ensuite",
   "composer.placeholder": "Posez une question…",
   "composer.save": "Enregistrer cette conversation en Markdown",
+  "composer.thinking": "Réflexion : combien de temps le modèle réfléchit avant de répondre",
   "composer.saveLabel": "Enregistrer cette conversation",
   "composer.send": "Envoyer",
   "composer.stop": "Arrêter",

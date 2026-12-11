@@ -261,6 +261,7 @@
   "composer.loading": "El modelo se está cargando (uno o dos minutos); luego sigue la respuesta",
   "composer.placeholder": "Pregunta lo que quieras…",
   "composer.save": "Guardar este chat como Markdown",
+  "composer.thinking": "Razonamiento: cuánto piensa el modelo antes de responder",
   "composer.saveLabel": "Guardar este chat",
   "composer.send": "Enviar",
   "composer.stop": "Detener",

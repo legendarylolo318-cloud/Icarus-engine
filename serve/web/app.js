@@ -3437,7 +3437,32 @@ function thinkingButtons() {
   }));
   $("s-thinking").closest(".st-field").hidden = !t.levels.length;
   loadDrawer();
+  chatThink();
 }
+// the same choice in the message box's row: a change is kept at once (no Apply), as the drawer's Apply keeps it
+function chatThink() {
+  const t = thinkingInfo(), sel = $("chat-think");
+  const names = {none: tr("drawer.off", "Off"), low: tr("drawer.low", "Low"), medium: tr("drawer.medium", "Medium"),
+                 high: tr("drawer.high", "High"), max: tr("drawer.max", "Max"), on: tr("drawer.on", "On")};
+  sel.replaceChildren(...t.levels.map((v) => {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = `${tr("drawer.thinking", "Thinking")}: ${names[v] || v}`;
+    return o;
+  }));
+  sel.value = thinkingChosen(settings);
+  sel.hidden = t.levels.length < 2;
+}
+$("chat-think").onchange = async () => {
+  const v = $("chat-think").value;
+  settings = {...settings, thinking: v && v !== thinkingInfo().default ? v : "", thinking_v: 2};
+  store.set("sampling", settings);
+  if ($("drawer").dataset.open !== "true") loadDrawer();
+  else for (const b of $("s-thinking").children) b.setAttribute("aria-checked", String(b.dataset.v === v));
+  if (sharedOn) {
+    try { await saveShared(true, settings); } catch (e) { toast("error", tr("drawer.savedHere", "Saved here, but not for other apps"), e.message, 6000); }
+  }
+};
 const SAMPLING_SLIDERS = [["s-temp", "temperature"], ["s-topp", "top_p"], ["s-topk", "top_k"]];
 function outputs() {
   const t = +$("s-temp").value;
@@ -3511,6 +3536,7 @@ $("s-apply").onclick = async () => {
     updateAssistant(el, m, !!busy && busy.msg === m);  // the element send() holds stays the same while an answer streams
   }
   const share = checked("s-share");
+  $("chat-think").value = thinkingChosen(settings);
   openDrawer(false);
   if (share || sharedOn) {
     try {

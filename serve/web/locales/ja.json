@@ -261,6 +261,7 @@
   "composer.loading": "モデルを読み込んでいます（1〜2 分）。終わると答えが続きます",
   "composer.placeholder": "なんでも聞いてください…",
   "composer.save": "このチャットを Markdown で保存",
+  "composer.thinking": "思考: 答える前にモデルがどれだけ考えるか",
   "composer.saveLabel": "このチャットを保存",
   "composer.send": "送信",
   "composer.stop": "停止",

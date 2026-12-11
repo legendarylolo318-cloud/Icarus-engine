@@ -261,6 +261,7 @@
   "composer.loading": "Модель загружается (минуту-две); потом ответ продолжится",
   "composer.placeholder": "Спрашивайте что угодно…",
   "composer.save": "Сохранить этот чат как Markdown",
+  "composer.thinking": "Размышление: сколько модель думает перед ответом",
   "composer.saveLabel": "Сохранить этот чат",
   "composer.send": "Отправить",
   "composer.stop": "Остановить",
