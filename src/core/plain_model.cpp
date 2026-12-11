@@ -34,6 +34,8 @@
 #include "strata/core/split_role.hpp"
 #include "strata/program/split_rules.hpp"
 #include "strata/core/expert_tier.hpp"
+#include "strata/core/exact_draft_rows.hpp"
+#include "strata/kernels/exact.hpp"
 #include "strata/core/remote_experts.hpp"
 #include "strata/core/net_experts.hpp"
 #include "strata/core/on_device.hpp"
@@ -1388,7 +1390,8 @@ bool PlainModel::load_qwen(std::string& err) {
     if (model_mtp_ || lookup > 0 || beside > 0) {
         if (model_mtp_) opt_.spec = std::min({opt_.spec, opt_.max_t, k::kVerifyMaxT + 1});
         n_mtp_ = model_mtp_ ? opt_.spec - 1 : 0;
-        n_snap_load_ = std::max(n_mtp_, lookup);
+        // (EXACT: the widest window's copies for every --spec, so the expert tier is sized the same: exact_draft_rows.hpp)
+        n_snap_load_ = plain_snapshot_rows(n_mtp_, lookup, widest, model_mtp_, k::exact_sums());
         n_snap_ = std::max(n_snap_load_, beside);
         gdn_snap_.assign(gdn_state_.size(), {});
         conv_snap_.assign(gdn_state_.size(), {});

@@ -81,6 +81,7 @@
 #include "strata/core/mtp.hpp"
 #include "strata/core/dflash2.hpp"
 #include "strata/core/window_rows.hpp"
+#include "strata/core/exact_draft_rows.hpp"
 #include "strata/core/coupled_draft.hpp"
 #include "strata/prefill/prefill.hpp"
 #include "strata/prefill/kva.hpp"   // STRATA_KVA: the engine's part (kva_engine)
@@ -5073,8 +5074,8 @@ int main(int argc, char** argv) {
         const strata::core::OnDevice on_mtp(last_st ? last_st->dev : -1);
         // --pipeline-windows 2: 8 rows (the chain runs on past the window in flight: its drafts, its bonus token and
         // the next window's drafts), and the round/step graphs carry the forcing kernel
-        const int mtp_t = o.pipeline_windows >= 2 ? strata::kernels::kVerifyNarrowT
-                                                  : std::min(o.spec, (int) strata::kernels::kVerifyNarrowT);
+        // (EXACT: the narrow window's rows for every --spec, so the expert cache is sized the same: exact_draft_rows.hpp)
+        const int mtp_t = strata::core::mtp_draft_rows(o.spec, o.pipeline_windows, strata::kernels::exact_sums());
         if (o.pipeline_windows >= 2) mtp.set_force_capture(true);
         if (!o.mtp.empty() && !mtp.load(o.mtp, draft_geometry, last_st ? last_st->ss : ss, mtp_t, err, o.mtp_window)) { std::fprintf(stderr, "icarus generate: %s%s\n", err.c_str(), vram_free_note().c_str()); return 1; }
     }
