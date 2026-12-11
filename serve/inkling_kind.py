@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import re
 
+from serve import runconfig
+
 ARCH = "inkling2_loop"
 MAX_PARALLEL = 64
 # the engine's options (ink_main.cpp) with a value, and without
@@ -36,7 +38,7 @@ def engine_args(cfg: dict, announce: bool = True) -> list[str]:
     """The engine's arguments: the config's that the Inkling engine takes, then the slots and the drafter from the
     config's keys.  An option it does not take is left out and said (once, at the start)."""
     args, dropped = [], []
-    src = list(cfg.get("args") or [])
+    src = list(cfg.get("args") or []) + runconfig.parse_custom_args(cfg.get("custom_args"))
     i = 0
     while i < len(src):
         a = str(src[i])

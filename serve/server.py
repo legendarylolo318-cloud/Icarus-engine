@@ -4106,7 +4106,8 @@ def vram_elastic_key(cfg: dict) -> str:
         st = exe.stat()
     except OSError:
         return ""
-    args = hashlib.sha256(json.dumps([str(x) for x in cfg.get("args") or []]).encode()).hexdigest()[:16]
+    args = hashlib.sha256(json.dumps([
+        str(x) for x in cfg.get("args") or []] + [str(cfg.get("custom_args") or "")]).encode()).hexdigest()[:16]
     return f"{exe} {st.st_mtime_ns} {st.st_size} {cfg.get('gpu_pci') or cfg.get('gpu') or ''} {args}"
 
 
@@ -4212,7 +4213,8 @@ def engine_args(cfg: dict) -> list[str]:
     args += parallel_args(cfg, args)
     args += pool_cores_args(cfg, args)
     args = conversation_save_args(cfg, learned_profile_args(cfg, conversation_cache_args(cfg, args)))
-    return draft_costs_args(cfg, args)
+    args = draft_costs_args(cfg, args)
+    return args + runconfig.parse_custom_args(cfg.get("custom_args"))
 
 
 def conversation_cache_args(cfg: dict, args: list[str]) -> list[str]:
@@ -9082,7 +9084,8 @@ def make_handler(svc: Service):
                 return
             if path == "/config":                            # #564: the Settings view's keys of the run config
                 if self._authorized():
-                    self._config_get()
+                    model_id = (parse_qs(urlsplit(self.path).query).get("model") or [""])[0].strip()
+                    self._config_get(model_id or None)
                 return
             if path == "/switcher":
                 if self._authorized():
@@ -11045,12 +11048,34 @@ def make_handler(svc: Service):
             except (lora_api.LoraError, OSError) as e:
                 self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
 
-        def _config_get(self):
-            if not svc.config_path:
-                self._json(404, {"error": {"message": "this server was started without a run config"}})
+        def _config_target(self, model_id: str | None):
+            """The run config file /config reads or writes: the named registry model's xestrata-*.json, else this
+            server's own config_path."""
+            if not model_id:
+                if not svc.config_path:
+                    return None, (404, {"error": {"message": "this server was started without a run config"}})
+                return Path(svc.config_path), None
+            from serve import router_swap
+            rows = net_pool.registry(svc, net_pool.run_config(svc)).get("models") or []
+            row = next((m for m in rows if m.get("id") == model_id or m.get("title") == model_id), None)
+            if row is not None:
+                target = router_swap.find_config_for(row, router_swap.config_dir(svc))
+                if target is None:
+                    title = row.get("title") or model_id
+                    return None, (404, {"error": {
+                        "message": f"no run config for {title} yet - run Setup for this model first"}})
+                return target, None
+            if svc.config_path and not svc.router_shell and model_id == svc.model:
+                return Path(svc.config_path), None
+            return None, (404, {"error": {"message": f"no model {model_id} in the registry"}})
+
+        def _config_get(self, model_id: str | None = None):
+            target, err = self._config_target(model_id)
+            if err is not None:
+                self._json(*err)
                 return
             try:
-                cfg = runconfig.load(svc.config_path)
+                cfg = runconfig.load(target)
             except (OSError, ValueError) as e:
                 self._json(500, {"error": {"type": "server_error", "message": f"the run config cannot be read: {e}"}})
                 return
@@ -11058,7 +11083,7 @@ def make_handler(svc: Service):
                 settings = runconfig.load_settings(svc.settings_path)
             except (OSError, ValueError):
                 settings = {}                           # shown as unset; a change to it is refused (POST)
-            self._json(200, runconfig.view(cfg, svc.config_path, settings, svc.settings_path))
+            self._json(200, runconfig.view(cfg, target, settings, svc.settings_path))
 
         def _config_post(self):
             """#564: change a few documented keys of the run config - JSON from Icarus's own page only, as
@@ -11066,16 +11091,26 @@ def make_handler(svc: Service):
             body = self._body()
             if not self._own_page("the run config can be changed"):
                 return
-            if not svc.config_path:
-                self._json(404, {"error": {"message": "this server was started without a run config"}})
-                return
-            scope, settings = "model", {}
             try:
                 req = json.loads(body or b"{}")
-                if isinstance(req, dict) and req.get("scope") is not None:
-                    scope = req["scope"]
+            except ValueError as e:
+                self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                return
+            scope = req["scope"] if isinstance(req, dict) and req.get("scope") is not None else "model"
+            model_id = str(req.get("model") or "").strip() if isinstance(req, dict) else ""
+            if scope == "model" and not model_id and svc.router_shell:
+                self._json(400, {"error": {"type": "invalid_request_error",
+                                           "message": "no model is loaded (router mode) - open Flags for a model in "
+                                                      "the Models tab"}})
+                return
+            target, err = self._config_target(model_id or None)
+            if err is not None:
+                self._json(*err)
+                return
+            settings = {}
+            try:
                 with svc.config_lock:
-                    cfg = runconfig.load(svc.config_path)
+                    cfg = runconfig.load(target)
                     try:
                         settings = runconfig.load_settings(svc.settings_path)
                     except (OSError, ValueError) as e:
@@ -11090,7 +11125,7 @@ def make_handler(svc: Service):
                     else:
                         new, changed = runconfig.apply(cfg, sets, scope)
                         if changed:
-                            bak = runconfig.save(svc.config_path, new)
+                            bak = runconfig.save(target, new)
             except ValueError as e:
                 self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
                 return
@@ -11100,10 +11135,10 @@ def make_handler(svc: Service):
                 return
             if changed:
                 where = (f"{svc.settings_path} (every model)" if scope == "global" else
-                         f"{Path(svc.config_path).name} (the earlier file: {bak.name})")
+                         f"{target.name} (the earlier file: {bak.name})")
                 print(f"[icarus] the Settings view changed {', '.join(changed)} in {where}; used from the next start",
                       flush=True)
-            self._json(200, {**runconfig.view(new, svc.config_path, settings, svc.settings_path), "changed": changed})
+            self._json(200, {**runconfig.view(new, target, settings, svc.settings_path), "changed": changed})
 
         def _foreign_origin(self) -> bool:
             """A web page of another origin sent this.  The Origin must be this server's own address (host and port),
@@ -13255,6 +13290,7 @@ def _main() -> int:
               "loading the model (the first start takes a minute or two) ...", flush=True)
         try:
             split = layer_split_value(cfg)              # upstream #644: before the (minutes-long) start
+            runconfig.parse_custom_args(cfg.get("custom_args"))
         except ValueError as e:
             raise SystemExit(f"[icarus] config {e}")
         warn_budget_over_ram(engine_args(cfg) if "args" in cfg else [])      # #1080

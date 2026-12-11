@@ -36,8 +36,10 @@
   };
   async function getJson(url) {
     const r = await fetch(url, { headers: hdrs(false), cache: "no-store" });
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    return r.json();
+    let j = null;
+    try { j = await r.json(); } catch (e) { j = null; }
+    if (!r.ok) throw new Error((j && j.error && (j.error.message || j.error)) || "HTTP " + r.status);
+    return j;
   }
   async function postJson(url, body) {
     const r = await fetch(url, { method: "POST", headers: hdrs(true), body: JSON.stringify(body || {}) });
@@ -185,10 +187,13 @@ dialog.icm-dialog::backdrop { background: color-mix(in srgb, var(--st-bg) 62%, t
         } catch (e) { /* keep the id as the name */ }
       }
     }
-    let cfg = null;
-    try { cfg = await getJson("config"); } catch (e) { cfg = null; }
+    let cfg = null, cfgErr = "";
+    try { cfg = await getJson(id ? "config?model=" + encodeURIComponent(id) : "config"); } catch (e) {
+      cfg = null;
+      cfgErr = String((e && e.message) || e || "");
+    }
     if (!mine()) return;
-    renderFlags(cfg, regModel);
+    renderFlags(cfg, regModel, cfgErr);
   }
   const name0 = (f) => (f && (f.name || f.id)) || "";
 
@@ -212,9 +217,11 @@ dialog.icm-dialog::backdrop { background: color-mix(in srgb, var(--st-bg) 62%, t
       ' value="' + esc(text) + '" placeholder="' + esc(ph) + '" autocomplete="off">';
   }
 
-  function renderFlags(cfg, regModel) {
+  function renderFlags(cfg, regModel, cfgErr) {
     const d = flagsDlg, f = flags;
     if (!d || !f) return;
+    const saveBtn = d.querySelector("[data-icm-save]");
+    if (saveBtn) saveBtn.disabled = !cfg;
     const keys = cfg && Array.isArray(cfg.keys) ? cfg.keys.filter((k) => k && k.key) : [];
     const argNames = ["custom_args", "args", "extra_args"];
     const argKey = keys.find((k) => argNames.indexOf(k.key) >= 0) || null;
@@ -222,7 +229,14 @@ dialog.icm-dialog::backdrop { background: color-mix(in srgb, var(--st-bg) 62%, t
     f.rows = [];
     const parts = [];
     if (cfg && cfg.file) parts.push('<p class="muted small icm-note">' + esc(cfg.file) + "</p>");
-    if (!cfg) parts.push('<p class="muted small">' + esc(t("flags.unavailable", "Flag list unavailable: the server did not answer.")) + "</p>");
+    if (!cfg) {
+      parts.push('<p class="muted small">' + esc(cfgErr || t("flags.unavailable", "Flag list unavailable: the server did not answer.")) + "</p>");
+      const body = d.querySelector(".icm-body");
+      body.innerHTML = parts.join("");
+      f.argsEl = null;
+      setMsg(d, "");
+      return;
+    }
     const everyFile = (cfg && cfg.global_file) || "settings.json";
     const flagBox = [];
     for (const k of keys) {
@@ -245,16 +259,15 @@ dialog.icm-dialog::backdrop { background: color-mix(in srgb, var(--st-bg) 62%, t
       f.rows.push({ k, original: k.value });
     }
     if (flagBox.length) parts.push('<div class="icm-flags">' + flagBox.join("") + "</div>");
-    // the free-form engine arguments: prefilled from the registry's model entry when it carries them
-    let argsInit = "";
-    if (regModel) {
+    // the free-form engine arguments: stored custom_args wins; fall back to any registry args/flags
+    const storedArgs = argKey && argKey.value != null ? (Array.isArray(argKey.value) ? argKey.value.join(" ") : String(argKey.value)) : "";
+    let argsInit = storedArgs;
+    if (!argsInit && regModel) {
       const a = regModel.args != null ? regModel.args : regModel.flags;
       if (Array.isArray(a)) argsInit = a.join(" ");
       else if (typeof a === "string") argsInit = a;
     }
-    const storedArgs = argKey && argKey.value != null ? (Array.isArray(argKey.value) ? argKey.value.join(" ") : String(argKey.value)) : "";
     f.argsOriginal = storedArgs;
-    if (!argsInit) argsInit = storedArgs;
     parts.push('<div class="icm-argfield"><label class="st-label" for="icm-flag-args">' + esc(t("flags.args", "Custom engine arguments")) + "</label>" +
       '<textarea class="st-input" id="icm-flag-args" rows="3" spellcheck="false">' + esc(argsInit) + "</textarea>" +
       '<span class="muted small">' + esc(t("flags.argsNote", "Added to the model's engine command when it starts. Empty uses the defaults.")) + "</span></div>");
@@ -305,7 +318,8 @@ dialog.icm-dialog::backdrop { background: color-mix(in srgb, var(--st-bg) 62%, t
     const btn = d.querySelector("[data-icm-save]");
     if (btn) btn.disabled = true;
     try {
-      const b = await postJson("config", { set, scope: "model" });
+      const reqBody = f.id ? { set, scope: "model", model: f.id } : { set, scope: "model" };
+      const b = await postJson("config", reqBody);
       const changed = b && Array.isArray(b.changed) ? b.changed : Object.keys(set);
       say("success", t("flags.saved", "Flags saved"),
           changed.length ? t("about.cfgSaved", "Saved ({keys}). Start the model again to use it.", { keys: changed.join(", ") }) : "", 6000);

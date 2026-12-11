@@ -19,14 +19,15 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import urllib.parse
 from pathlib import Path
 
 from serve import option_values, sampling, settings
 
-# (key, kind, help).  kind: "bool", "int>=0", "num>=0", ("enum", values), "names", or ("sampling", check) for a key
-# of the "sampling" block, ("arg", flag) for an engine option kept in "args".
+# (key, kind, help).  kind: "bool", "int>=0", "num>=0", ("enum", values), "names", "args", or ("sampling", check) for
+# a key of the "sampling" block, ("arg", flag) for an engine option kept in "args".
 EDITABLE = [
     ("sampling.temperature", ("sampling", "num>=0"),
      "Default temperature for requests that send none (0 = greedy; without it the model card's: 1.0 thinking, "
@@ -60,6 +61,8 @@ EDITABLE = [
     ("vram_reserve_mib", ("arg", "--vram-reserve-mib"),
      ("VRAM in MiB the engine leaves free for other programs (engine default: a 32nd of the card's memory, "
       "between 700 and 768 MiB)")),
+    ("custom_args", "args",
+     "Extra arguments added to the engine command when this model starts (empty: defaults)"),
     ("search_engine", ("enum", list(option_values.SEARCH_ENGINES)),
      "Web search: searxng (the server at search_url), deepseek (DeepSeek's search API, billed per search) or "
      "tinyfish (TinyFish's search API, free up to a daily allowance)"),
@@ -127,6 +130,33 @@ def view(cfg: dict, path: str | Path, settings: dict | None = None, settings_pat
                     "model."}
 
 
+def parse_custom_args(v) -> list[str]:
+    """Split and check `custom_args` (a shell-style string or a list of tokens) into engine argv entries."""
+    if v is None:
+        return []
+    if isinstance(v, list):
+        tokens: list[str] = []
+        for item in v:
+            if not isinstance(item, str) or "\x00" in item or "\r" in item or "\n" in item:
+                raise ValueError(f"custom_args: expected argument strings, not {v!r}")
+            s = item.strip()
+            if not s:
+                raise ValueError("custom_args: empty argument entry")
+            tokens.append(s)
+    elif isinstance(v, str):
+        if "\x00" in v or len(v) > 4096:
+            raise ValueError("custom_args: expected engine arguments (up to 4096 characters, no NUL bytes)")
+        try:
+            tokens = shlex.split(v)
+        except ValueError as e:
+            raise ValueError(f"custom_args: {e}") from e
+    else:
+        raise ValueError(f"custom_args: expected a string or list of arguments, not {v!r}")
+    if len(tokens) > 128 or sum(len(t) for t in tokens) > 4096:
+        raise ValueError("custom_args: too many arguments (at most 128 tokens / 4096 characters)")
+    return tokens
+
+
 def _number(key, v, whole=False, lo=0.0, hi=None, lo_open=False):
     if not sampling.number(v, whole=whole, lo=lo, hi=hi, lo_open=lo_open):
         rng = f"{'more than' if lo_open else 'at least'} {lo:g}" + (f" and at most {hi:g}" if hi is not None else "")
@@ -170,6 +200,9 @@ def check(key: str, v, cfg: dict):
         if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() and len(x) <= 128 for x in v):
             raise ValueError(f"{key}: expected a list of model names, not {v!r}")
         return v or None
+    if k == "args":
+        tokens = parse_custom_args(v)
+        return shlex.join(tokens) if tokens else None
     if k == "int>=0":
         return _number(key, v, whole=True)
     if k == "num>=0":
