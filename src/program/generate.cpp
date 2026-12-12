@@ -466,6 +466,8 @@ struct Options {
     /// (DraftPolicy::mtp_window); "min-p" is the floor on the drafts' probabilities, --spec-min-p.  A request's own
     /// spec_min_p (setup's calibration) takes the min-p rule for that request.
     std::string spec_window = "auto";
+    /// --spec-adapt evict[:C0,C1,..]: the auto window's size by EVICT's rule (DraftPolicy::set_adapt)
+    std::string spec_adapt = "off";
     bool spec_window_given = false;   ///< --spec-window was given (else the file tier takes min-p, below)
     /// Stop when the model emits an end-of-turn token (<|endoftext|> 248044, <|im_end|> 248046, or --eos-ids).
     bool stop_eos = false;
@@ -745,6 +747,11 @@ void usage() {
                  "  --spec-window R      auto (default): each round keeps a draft while the tokens it is expected to\n"
                  "                       add raise the window's tokens per ms, at the measured window costs; min-p:\n"
                  "                       the floor below\n"
+                 "  --spec-adapt off|evict[:C0,C1,..]  evict: of every window from no draft up, the one with the most\n"
+                 "                       expected tokens per ms, its check and its drafts timed apart (instead of\n"
+                 "                       auto's draft by draft).  C0,C1,..: fixed round times in ms with 0, 1, ..\n"
+                 "                       drafts, so the same windows on every run; XESTRATA_EXACT=1 without them fixes\n"
+                 "                       a built-in shape.  A run prints the times it learned in this form\n"
                  "  --spec-min-p P       --spec-window min-p: how sure the draft layer must be to extend a verify window\n"
                  "                       by another guess (setup writes 0.5; --calibrate measures it on this PC, see\n"
                  "                       docs/DETAILS.md)\n"
@@ -2486,6 +2493,7 @@ int main(int argc, char** argv) {
     shared.spec_window = &o.spec_window;
     shared.spec_window_given = &o.spec_window_given;
     shared.spec_min_p = &o.spec_min_p;
+    shared.spec_adapt = &o.spec_adapt;
     shared.window_hashes = &o.window_hashes;
     shared.draft_costs = &o.draft_costs;
     shared.draft_costs_key = &o.draft_costs_key;
@@ -9976,6 +9984,8 @@ int main(int argc, char** argv) {
         strata::spec::SuffixDrafter sfx(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
         strata::spec::DraftPolicy policy(S);   // MTP or lookup window, learned over the whole process
         strata::spec::DraftPolicy policy_idle(S);   // --draft auto: the other drafter's costs (swapped in per request)
+        policy.set_adapt(o.spec_adapt, strata::kernels::exact_sums());
+        policy_idle.set_adapt(o.spec_adapt, strata::kernels::exact_sums());
         bool policy_is_df2 = df2_loaded;   // which drafter's costs `policy` holds
         strata::spec::DraftCosts dcosts;   // --draft-costs: `policy`'s table, opened at the first request after the start
         bool dc_tried = o.draft_costs.empty();
@@ -10090,6 +10100,8 @@ int main(int argc, char** argv) {
             if (!probe_usage.empty()) drive.d.usage = probe_usage;
             policy = strata::spec::DraftPolicy(S);
             policy_idle = strata::spec::DraftPolicy(S);
+            policy.set_adapt(o.spec_adapt, strata::kernels::exact_sums());
+            policy_idle.set_adapt(o.spec_adapt, strata::kernels::exact_sums());
             policy_is_df2 = df2_loaded;
             drafter_policy = strata::spec::DrafterPolicy();
             sfx.reset();
@@ -14317,8 +14329,12 @@ int main(int argc, char** argv) {
                             }
                         }
                     }
-                    if (!bypassed)
-                        drafted = mtp.draft(T, outv.data(), p, a, drafts.data(), err, dprob.data(), draft_more);
+                    if (!bypassed) {
+                        const Clock::time_point td0 = Clock::now();
+                        int made = 0;
+                        drafted = mtp.draft(T, outv.data(), p, a, drafts.data(), err, dprob.data(), draft_more, &made);
+                        policy.note_draft(made, std::chrono::duration<double, std::milli>(Clock::now() - td0).count());
+                    }
                     // --draft auto: keep the idle DFlash2 ring current with this window's accepted rows (not in the
                     // start's measurement: its MTP arm is timed as the MTP alone runs)
                     if (drafted && df2_loaded && !req_df2 && req_probe == -2) {
@@ -15446,6 +15462,7 @@ int main(int argc, char** argv) {
         const double df2_conf = o.draft_conf > 0.0 ? o.draft_conf : df2_default_conf(xcache.slots());
         if (use_df2) df2.set_max_drafts(o.spec - 1);
         strata::spec::DraftPolicy policy(o.spec);   // MTP or lookup window (see draft_policy.hpp)
+        policy.set_adapt(o.spec_adapt, strata::kernels::exact_sums());
         // the window rule, as the chain drafts: another draft after n when the rule would keep it (--spec-window)
         const bool minp_rule = o.spec_window == "min-p";
         policy.set_scale_all(minp_rule);
@@ -15727,7 +15744,10 @@ int main(int argc, char** argv) {
                 }
                 df2.note_rows(window.data(), a + 1, p);
             } else if (!drafted && use_mtp) {
-                drafted = mtp.draft(T, outv.data(), p, a, drafts.data(), err, dprob.data(), draft_more);
+                const Clock::time_point td0 = Clock::now();
+                int made = 0;
+                drafted = mtp.draft(T, outv.data(), p, a, drafts.data(), err, dprob.data(), draft_more, &made);
+                policy.note_draft(made, std::chrono::duration<double, std::milli>(Clock::now() - td0).count());
             } else if (!drafted) {
                 drafted = true;   // no drafter: the next window is the anchor alone (a lookup may fill it)
             }
@@ -15775,8 +15795,11 @@ int main(int argc, char** argv) {
             std::printf("%-24s", "window sizes");
             for (size_t i = 1; i < window_hist.size(); ++i) std::printf(" T%zu:%lld", i, (long long) window_hist[i]);
             if (minp_rule) std::printf("  (min draft probability %.2f)\n", o.spec_min_p);
+            else if (policy.evict()) std::printf("  (--spec-adapt evict: the most expected tokens per ms)\n");
             else std::printf("  (expected tokens per ms at the measured window costs)\n");
         }
+        if (const std::string costs = policy.cost_report(); !costs.empty())
+            std::printf("%-24s %s\n", "window costs", costs.c_str());
         if (o.suffix_draft > 0)
             std::printf("%-24s %lld windows, drafts accepted %lld of %lld\n", "suffix drafts", (long long) sfx_windows,
                         (long long) sfx_ok, (long long) sfx_drafts);

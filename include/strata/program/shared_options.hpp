@@ -11,6 +11,7 @@
 #include "strata/prefill/prefill.hpp"
 #include "strata/platform/aux_cpus.hpp"
 #include "strata/platform/env.hpp"
+#include "strata/spec/draft_policy.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -61,6 +62,7 @@ struct SharedOptionFields {
     bool* spec_window_given = nullptr;
     bool spec_window_all = false;   ///< --spec-window all is taken (PlainModel's every-draft window)
     double* spec_min_p = nullptr;
+    std::string* spec_adapt = nullptr;   ///< --spec-adapt off|evict[:C0,C1,..] (DraftPolicy::set_adapt)
     std::string* window_hashes = nullptr;   ///< --window-hashes PATH: a fingerprint line per verify window
     /// --serve, --draft-costs FILE / --draft-costs-key TEXT: the window costs' table (strata/spec/draft_policy.hpp,
     /// DraftCosts) and the server's part of what it is valid for
@@ -311,6 +313,30 @@ int parse_shared_option(const std::string& a, Next&& next, const SharedOptionFie
                          f.spec_window_all ? ", all" : "", v.c_str());
             return -1;
         }
+        if (v != "auto" && f.spec_adapt && !f.spec_adapt->empty() && *f.spec_adapt != "off") {
+            std::fprintf(stderr, "%s: --spec-adapt %s sizes the windows itself: not with --spec-window %s\n", f.who,
+                         f.spec_adapt->c_str(), v.c_str());
+            return -1;
+        }
+        return 1;
+    }
+    if (a == "--spec-adapt" && f.spec_adapt && f.spec_window) {
+        *f.spec_adapt = next(a.c_str());
+        bool evict = false;
+        std::vector<double> costs;
+        std::string why;
+        if (!strata::spec::DraftPolicy::parse_adapt(*f.spec_adapt, evict, costs, why)) {
+            std::fprintf(stderr, "%s: --spec-adapt %s\n", f.who, why.c_str());
+            return -1;
+        }
+        if (!evict) return 1;
+        if (f.spec_window_given && *f.spec_window_given && *f.spec_window != "auto") {
+            std::fprintf(stderr, "%s: --spec-adapt %s sizes the windows itself: not with --spec-window %s\n", f.who,
+                         f.spec_adapt->c_str(), f.spec_window->c_str());
+            return -1;
+        }
+        *f.spec_window = "auto";   // the measured-cost rule, by EVICT's choice (given: the file tier keeps it)
+        if (f.spec_window_given) *f.spec_window_given = true;
         return 1;
     }
     if (a == "--spec-min-p" && f.spec_min_p) {

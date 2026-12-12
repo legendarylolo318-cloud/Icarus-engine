@@ -490,6 +490,7 @@ bool PlainModel::load(const PlainOptions& opt, std::string& err) {
     }
     // the window rule's sizes: a wide window's (up to max_t), else the 8 rows it always had
     if (opt_.max_t > k::kVerifyNarrowT) policy_ = strata::spec::DraftPolicy(opt_.max_t);
+    policy_.set_adapt(opt_.spec_adapt, k::exact_sums());
     if (opt_.cpu) return cpu_load(err);
     // the processor's own graphics through Level Zero: the first Level Zero adapter only (plain_generate.cpp's
     // linkless_gpu_adapter chooses it before the devices are listed; a user's SYCL_UR_USE_LEVEL_ZERO_V2=1 is refused)
@@ -5836,12 +5837,15 @@ bool PlainModel::spec_step(const std::vector<int32_t>& stop, int64_t limit, int3
         return false;
     }
     int32_t d = -1;
+    const auto t2 = std::chrono::steady_clock::now();
     if (!mtp_run(n + 1, out, pos + 1, &d, err)) return false;
     drafts_.push_back(d);
     // Skip autoregressive MTP chain steps when a strong suffix match just verified whole.
     const bool skip_chain = from_ext && n == nd && match >= 6;
     const bool ok = skip_chain ? true : mtp_chain(n_mtp_, cur_pos_ + 1, err);
-    spec_ms_draft_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+    const auto t3 = std::chrono::steady_clock::now();
+    spec_ms_draft_ += std::chrono::duration<double, std::milli>(t3 - t1).count();
+    policy_.note_draft((int) drafts_.size(), std::chrono::duration<double, std::milli>(t3 - t2).count());
     observe();
     return ok;
 }

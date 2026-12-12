@@ -245,6 +245,9 @@ struct PlainOptions {
     /// 95.8 tok/s, RTX 4070 80.0 / 84.2 against 79.4 / 84.7; GLM-5.3-Flash at 56 GB of RAM on the B70 4.17 against
     /// 4.13, 2026-10-26).
     std::string spec_window = "all";
+    bool spec_window_given = false;   ///< --spec-window was given (--spec-adapt refuses another rule's)
+    /// --spec-adapt evict[:C0,C1,..]: "auto"'s window by EVICT's rule (DraftPolicy::set_adapt)
+    std::string spec_adapt = "off";
     /// --coupled-draft (STRATA_SPEC_COUPLED=1): under sampling the MTP layer samples its drafts with the request's chain
     /// and the uniform of the window row that checks each (coupled_draft.hpp) instead of taking the most likely token
     bool coupled_draft = false;

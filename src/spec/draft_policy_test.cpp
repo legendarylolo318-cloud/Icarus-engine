@@ -16,7 +16,10 @@
 //      of them, priced at their median, and a start that reads it uses it at once; a table loaded without real
 //      sizes is held back (live costs) until kCalibReqs requests have run;
 //   8. at the take-over a size without real rounds is priced between the nearest real sizes, monotone up to the ends,
-//      and a context bucket with no table of its own copies a monotone one.
+//      and a context bucket with no table of its own copies a monotone one;
+//   9. --spec-adapt evict: the option's values; the window is the exhaustive best of (expected tokens) / C(k) over
+//      k from 0, on a curve with a step too; a fixed table is not moved by round times; live costs learn the check and
+//      the drafts apart, try the sizes not measured yet, and get over a stalled round.
 #include "strata/spec/draft_policy.hpp"
 
 #include <cmath>
@@ -324,6 +327,101 @@ int main() {
         check(mono, "take-over with no real sizes: a priced first size and no fall");
         check(std::fabs(cf.table[0][1] - 40.0) < 1e-6 && std::fabs(cf.table[0][6] - 40.0) < 1e-6,
               "take-over with no real sizes: guesses are clamped to the highest one");
+    }
+    {
+        bool on = false;
+        std::vector<double> c;
+        std::string e;
+        check(DraftPolicy::parse_adapt("off", on, c, e) && !on, "evict: off");
+        check(DraftPolicy::parse_adapt("evict", on, c, e) && on && c.empty(), "evict: no table");
+        check(DraftPolicy::parse_adapt("evict:10,12.5,30", on, c, e) && on && c.size() == 3 && c[1] == 12.5, "evict: a table");
+        bool bad = true;
+        for (const char* v : {"evict:", "evict:1,", "evict:1,x", "evict:0", "evict:-1", "evict:nan", "evict2", "auto",
+                              "evict:1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1"})
+            bad &= !DraftPolicy::parse_adapt(v, on, c, e) && !e.empty();
+        check(bad, "evict: malformed values are refused");
+    }
+    {
+        // the exhaustive best at the policy's own calibrated acceptance (none observed: the drafts' probabilities)
+        const double costs[2][5] = {{11.0, 13.5, 16.0, 18.5, 21.0}, {10.0, 19.0, 19.5, 20.0, 40.0}};   // a line, a step
+        bool best = true, zero = false, over_step = false;
+        for (const auto& c : costs) {
+            DraftPolicy p(5);
+            std::string v = "evict:";
+            for (int k = 0; k < 5; ++k) v += (k ? "," : "") + std::to_string(c[k]);
+            p.set_adapt(v, false);
+            for (int i = 0; i < 625; ++i) {
+                float q[4];
+                for (int j = 0, r = i; j < 4; ++j, r /= 5) q[j] = 0.1f + 0.2f * (float) (r % 5);
+                int want = 0;
+                double held = 1.0, exp = 1.0, rate = 1.0 / c[0];
+                for (int k = 1; k <= 4; ++k) {
+                    held *= (double) q[k - 1];
+                    exp += held;
+                    if (exp / c[k] > rate) { rate = exp / c[k]; want = k; }
+                }
+                best &= p.mtp_window(q, 5) == want + 1;
+                zero |= want == 0;
+                over_step |= &c == &costs[1] && want >= 2 && 1.0 + (double) q[0] < c[1] / c[0];
+            }
+        }
+        check(best, "evict: the exhaustive best window for every set of probabilities");
+        check(zero, "evict: no draft checked where none pays");
+        check(over_step, "evict: a first draft that does not pay alone is kept before ones that do");
+    }
+    {
+        DraftPolicy a(4), b(4);
+        a.set_adapt("evict", true);
+        b.set_adapt("evict", true);
+        check(a.fixed() && a.adapt_fixed(), "evict: frozen without a table is the built-in shape");
+        const float q[3] = {0.8f, 0.6f, 0.9f};
+        bool same = true;
+        for (int i = 0; i < 200; ++i) {   // the same tokens, other times
+            same &= a.mtp_window(q, 4) == b.mtp_window(q, 4) && a.mtp_extend(q, 1, 4) == b.mtp_extend(q, 1, 4);
+            const int t = a.mtp_window(q, 4);
+            a.observe_mtp_drafts(q, t, t / 2);
+            b.observe_mtp_drafts(q, t, t / 2);
+            a.note_draft(3, 1.0);
+            a.observe(false, t, t / 2, 0, 5.0);
+            b.note_draft(3, 9.0);
+            b.observe(false, t, t / 2, 0, 50.0 + i);
+        }
+        check(same, "evict: frozen, the round times change no window");
+    }
+    {
+        DraftPolicy p(4);
+        p.set_adapt("evict", false);
+        const float sure[3] = {0.99f, 0.99f, 0.99f}, poor[3] = {0.05f, 0.05f, 0.05f};
+        check(p.mtp_window(sure, 4) == 4, "evict: a likely window not measured yet is tried");
+        check(p.mtp_window(poor, 4) == 1, "evict: an unlikely one is not");
+        for (int i = 0; i < 60; ++i) {
+            const int t = 1 + i % 4;
+            p.note_draft(3, 3.0);
+            p.observe(false, t, t - 1, 0, 10.0 + 2.0 * t + 3.0);
+        }
+        check(std::fabs(p.cost_ms(3) - 19.0) < 0.2, "evict: a round's cost is its check and its drafts");
+        check(p.mtp_window(sure, 4) == 4 && p.mtp_window(poor, 4) == 1, "evict: the learned costs decide");
+        check(p.mtp_extend(sure, 1, 4) && !p.mtp_extend(poor, 1, 4), "evict: the chain goes on only where it can pay");
+    }
+    {
+        // one stalled round (a page-in, a graph capture), wherever it falls among a size's rounds, does not price it out
+        const float one[2] = {0.6f, 0.02f};
+        bool kept = true;
+        for (int at = 0; at < 6; ++at) {
+            DraftPolicy p(3);
+            p.set_adapt("evict", false);
+            for (int i = 0; i < 18; ++i) {
+                const int t = 1 + i % 3;
+                p.note_draft(2, 1.6);
+                p.observe(false, t, t - 1, 0, 14.0 + 1.3 * t + 1.6 + (t == 2 && i / 3 == at ? 200.0 : 0.0));
+            }
+            kept &= p.mtp_window(one, 3) == 2;
+        }
+        check(kept, "evict: one stalled round does not price its window out");
+        DraftPolicy p(3);
+        p.set_adapt("evict", false);
+        for (int i = 0; i < 60; ++i) p.observe(false, 1 + i % 3, 0, 0, i < 18 ? 20.0 : 60.0);
+        check(p.cost_ms(1) > 50.0, "evict: rounds that stay slow are the new price");
     }
     std::filesystem::remove_all(std::filesystem::path(path).parent_path());
     std::printf(g_fail ? "FAIL\n" : "PASS\n");

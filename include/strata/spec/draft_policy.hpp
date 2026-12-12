@@ -26,6 +26,12 @@
 // replaces them once every size has its own rounds: from then on no round time moves a cost and the same request gives
 // the same windows on every start.  Until then live costs decide, exactly as without the table.  The token statistics
 // keep learning either way.
+//
+// --spec-adapt evict (EVICT, arXiv:2605.00342): the MTP's window is the k in 0..K with the most expected tokens per
+// round ms, (1 + q1 + q1 q2 + ..) / C(k), over every k instead of the rule above's step by step: with missed experts
+// on the CPU or a helper PC a round's time steps with the union of the experts its rows route to, so C(k) is not
+// convex and a step that does not pay can hide one that does.  The check's time by its rows and the drafter's time by
+// its drafts are measured apart: the drafts made are paid whatever the window keeps of them.
 #pragma once
 
 #include "strata/kernels/window_limits.hpp"
@@ -34,6 +40,7 @@
 #include <chrono>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace strata::spec {
 
@@ -122,6 +129,8 @@ public:
     bool passive() const { return passive_; }
     bool calibrating() const { return calib_on_; }
     bool table_held() const { return held_table_; }
+    /// set_adapt fixed the costs: --draft-costs has nothing to learn
+    bool adapt_fixed() const { return evict_fixed_; }
     /// The request boundaries: they place each round in its busy run (only its first kFreshS seconds count).
     void request_start();
     void request_end();
@@ -131,6 +140,20 @@ public:
     bool calibrate(CostFile& cf, std::string& report);
     /// The largest window size (the table is built up to it).
     int top_size() const { return max_t_; }
+
+    // ---- --spec-adapt evict (see the file comment)
+    /// The option's value, "off", "evict" or "evict:C0,C1,..." (round ms with 0, 1, .. drafts checked): false with
+    /// `err` when it is none of these.  `costs` gets the table, empty without one.
+    static bool parse_adapt(const std::string& value, bool& evict, std::vector<double>& costs, std::string& err);
+    /// mtp_window and mtp_extend choose by EVICT's rule from now on.  `value` as parse_adapt takes it ("off": nothing
+    /// changes).  With a table, or with `freeze` (XESTRATA_EXACT=1: the same windows on every run), no round time moves
+    /// a cost: the table's, else the built-in shape's.
+    void set_adapt(const std::string& value, bool freeze);
+    bool evict() const { return evict_; }
+    /// Before a round's observe(): the drafter made `n` drafts in `ms` of that round (evict prices them apart).
+    void note_draft(int n, double ms);
+    /// The rounds by window size, "T1 12.3 ms x8, ..", and with evict the costs C(k) in --spec-adapt's own form.
+    std::string cost_report() const;
 
     struct Pick {
         bool lookup = false;
@@ -195,6 +218,11 @@ private:
     double draft_q_mean() const;           // the mean acceptance of a tested draft
     bool mtp_step_pays(int t, double held, double q, double expected) const;
     void add_cost(int t, double round_ms);
+    double size_ms(int t) const;                  // cost_ms without evict's drafting time
+    bool unpriced(int t) const;                   // a size to try: hardly measured, or long ago
+    double draft_ms(int n) const;                 // evict: the time of making n drafts
+    double evict_cost(int k, int made) const;     // evict: a round that checks k of `made` drafts
+    int evict_best(const float* probs, int n, double& rate) const;
     // fixed costs: see set_fixed_costs and start_calibration
     void calib_add(int bucket, int t, double ms);
     void apply_table();
@@ -216,6 +244,12 @@ private:
     std::array<std::array<double, kMaxT + 1>, kCtxBuckets> last_{};   // the round each size was last measured
     std::array<double, kBuckets> cok_{}, cbad_{};          // chained lookup drafts, the same (reached rounds only)
     double dq_ok_ = 0, dq_p_ = 0, dq_n_ = 0;               // MTP drafts tested: accepted, their probabilities, count
+    bool evict_ = false, evict_fixed_ = false;             // set_adapt; its costs never move
+    std::array<double, kMaxT + 1> dms_{}, dms_n_{};        // evict: ms of making n drafts
+    double dms_mean_ = 0, dms_rounds_ = 0;                 // ... and of a round's, whatever it made
+    double noted_ms_ = 0;                                  // note_draft: the drafting time of the round being observed
+    std::array<double, kMaxT + 1> seen_ms_{}, seen_n_{};   // every round by its size (cost_report)
+    std::array<bool, kMaxT + 1> stalled_{};                // evict: the size's last round was far above its price (add_cost)
     bool fixed_ = false;                                   // set_fixed_costs / use_table: no round time changes a cost
     bool calib_on_ = false, calib_dirty_ = false;
     bool passive_ = false;                                 // start_passive: no learned table before the take-over

@@ -716,7 +716,7 @@ A window's size is part of its rows' computation: the same position's row gave d
 A run whose answer must be the same every time (comparisons across machines or settings, the md5 watch) fixes all three (RX 9060 XT, 64K):
 
 - `XESTRATA_NO_BLAS=1`: every dense product on Icarus's own kernels (the library is not timed).
-- `--spec-window min-p --spec-min-p 0`: every window at `--spec`'s size (no measured times).
+- `--spec-window min-p --spec-min-p 0`: every window at `--spec`'s size (no measured times); or `--spec-adapt evict:C0,C1,..`, which sizes them from fixed times.
 - `--suffix-draft 0`: the suffix drafts do not widen a window.
 
 The three gave the same answer in five 64K A/A runs (2026-11-14).

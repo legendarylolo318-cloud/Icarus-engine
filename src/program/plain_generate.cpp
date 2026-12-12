@@ -2664,6 +2664,10 @@ static void plain_usage(const std::string& arch) {
                  "  --spec-window all|auto|min-p  how many drafts a window checks: all (default); auto while each is\n"
                  "                       expected to raise the tokens per ms at the measured window costs; or while\n"
                  "                       each is at least --spec-min-p P likely under the MTP layer\n"
+                 "  --spec-adapt off|evict[:C0,C1,..]  evict: of every window from no draft up, the one with the most\n"
+                 "                       expected tokens per ms, its check and its drafts timed apart.  C0,C1,..:\n"
+                 "                       fixed round times in ms with 0, 1, .. drafts (the same windows on every run);\n"
+                 "                       XESTRATA_EXACT=1 without them fixes a built-in shape\n"
                  "  --draft-vocab PATH   the drafts over this token subset (int32 ids, data/draft_vocab*.bin)\n"
                  "  --draft mtp|dflash2|auto|off  which drafter proposes (default mtp; the model's MTP layer).  dflash2:\n"
                  "                       the model's DFlash2 pack (--draft-model; GLM-5.3-Flash, Qwen3.6-35B-A3B);\n"
@@ -2828,7 +2832,9 @@ int plain_main(int argc, char** argv) {
     shared.spec_auto_default = 3;
     shared.spec_window = &opt.spec_window;
     shared.spec_window_all = true;
+    shared.spec_window_given = &opt.spec_window_given;
     shared.spec_min_p = &opt.spec_min_p;
+    shared.spec_adapt = &opt.spec_adapt;
     shared.window_hashes = &opt.window_hashes;
     shared.draft_costs = &opt.draft_costs;
     shared.draft_costs_key = &opt.draft_costs_key;
@@ -3472,6 +3478,8 @@ int plain_main(int argc, char** argv) {
                      (double) (model.spec_accepted() + model.spec_windows()) / (double) model.spec_windows(),
                      model.spec_ms_check() / (double) model.spec_windows(),
                      model.spec_ms_draft() / (double) model.spec_windows());
+    if (const std::string costs = model.draft_policy().cost_report(); !costs.empty())
+        std::fprintf(stderr, "icarus (%s): window costs: %s\n", arch.c_str(), costs.c_str());
     if (model.pl_gate().started() > 0)
         std::fprintf(stderr, "icarus (%s): --pipeline-windows 2: %lld guessed windows, %lld held; a guess starts at an "
                              "estimate of %.2f\n", arch.c_str(), (long long) model.pl_gate().started(),

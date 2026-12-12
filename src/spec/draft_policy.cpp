@@ -29,6 +29,7 @@ constexpr double kDecay = 0.97;       // lookup counts: older windows fade
 // on the same thing); worth 4 observations, so a few real windows override it
 constexpr double kPriorQ[DraftPolicy::kBuckets] = {0.75, 0.88, 0.93, 0.96};
 constexpr double kPriorN = 4.0;
+constexpr double kStall = 1.5;       // --spec-adapt evict: a round this many times its size's price is a stall, if alone
 constexpr int kProbes = 3;       // a lookup window size is tried this often before its guessed cost can veto it
 // A size not measured for this many rounds is tried again when a confident lookup could use it: its cost was set in
 // one stretch (a prompt's cache refill, say) and, priced high, it would never be measured again (#1252)
@@ -282,7 +283,7 @@ int DraftPolicy::ctx_bucket(int64_t pos) { return pos < 6144 ? 0 : pos < 24576 ?
 
 void DraftPolicy::set_context(int64_t pos) {
     pos_ = pos;
-    const int b = cost_aware() ? ctx_bucket(pos) : 0;
+    const int b = cost_aware() || evict_ ? ctx_bucket(pos) : 0;
     if (b == bk_) return;
     bk_ = b;
     fill_bucket(b);
@@ -309,13 +310,26 @@ void DraftPolicy::fill_bucket(int b) {
 }
 
 void DraftPolicy::add_cost(int t, double round_ms) {
-    if (calib_on_) calib_add(bk_, t, round_ms);
+    seen_ms_[(size_t) t] += round_ms;
+    seen_n_[(size_t) t] += 1.0;
+    if (calib_on_) calib_add(bk_, t, round_ms);   // (a table's prices are whole rounds)
     if (fixed_) return;
+    if (evict_) {
+        round_ms = std::max(round_ms - noted_ms_, 0.0);
+        // one round far above its size's price is a stall and is left out; the ones right after it are the new price
+        const bool high = cost_n_[bk_][t] >= kProbes && round_ms > kStall * cost_[bk_][t];
+        if (high && !stalled_[(size_t) t]) { stalled_[(size_t) t] = true; return; }
+        stalled_[(size_t) t] = high;
+    }
     double w = 1.0;
     // a round far above what is known for its width (a graph capture, a cold-miss stall) counts as a tenth of a sample
-    if (cost_n_[bk_][t] >= kProbes && round_ms > 3.0 * cost_[bk_][t]) w = 0.1;
-    const double alpha = cost_aware() ? std::max(kCostAlpha * w, w / (cost_n_[bk_][t] + w)) : kCostAlpha;
-    cost_[bk_][t] = cost_n_[bk_][t] > 0 ? (1.0 - alpha) * cost_[bk_][t] + alpha * round_ms : round_ms;
+    if (!evict_ && cost_n_[bk_][t] >= kProbes && round_ms > 3.0 * cost_[bk_][t]) w = 0.1;
+    const double alpha = cost_aware() || evict_ ? std::max(kCostAlpha * w, w / (cost_n_[bk_][t] + w)) : kCostAlpha;
+    const bool first = evict_ && cost_n_[bk_][t] < kProbes;   // the smallest of a size's first rounds: one stall among
+                                                              // them would price the size out of the argmax for good
+    cost_[bk_][t] = !(cost_n_[bk_][t] > 0) ? round_ms
+                    : first ? std::min(cost_[bk_][t], round_ms)
+                            : (1.0 - alpha) * cost_[bk_][t] + alpha * round_ms;
     cost_n_[bk_][t] += w;
     last_[bk_][t] = rounds_;
 }
@@ -329,9 +343,25 @@ double DraftPolicy::lookup_rate(int match) const {
     return (ok_[b] + kPriorN * kPriorQ[b]) / (ok_[b] + bad_[b] + kPriorN);
 }
 
-double DraftPolicy::cost_ms(int t) const {
+double DraftPolicy::cost_ms(int t) const { return size_ms(t) + (evict_ && !fixed_ ? dms_mean_ : 0.0); }
+
+double DraftPolicy::size_ms(int t) const {
     t = std::clamp(t, 1, kMaxT);
-    if (cost_n_[bk_][t] > 0) return cost_[bk_][t];
+    if (cost_n_[bk_][t] > 0) {
+        double c = cost_[bk_][t];
+        // a narrower check cannot cost more than a wider one measured: a stall's price is dropped, so the size is
+        // chosen, and measured, again
+        for (int u = t + 1; u <= kMaxT && evict_ && !fixed_; ++u)
+            if (cost_n_[bk_][u] >= kProbes) c = std::min(c, cost_[bk_][u]);
+        return c;
+    }
+    if (evict_) {   // between two measured sizes: on the line through them
+        int lo = t - 1, hi = t + 1;
+        while (lo >= 1 && !(cost_n_[bk_][lo] > 0)) --lo;
+        while (hi <= kMaxT && !(cost_n_[bk_][hi] > 0)) ++hi;
+        if (lo >= 1 && hi <= kMaxT)
+            return cost_[bk_][lo] + (cost_[bk_][hi] - cost_[bk_][lo]) * double(t - lo) / double(hi - lo);
+    }
     // scale from the nearest measured size below: a round's fixed part flattens the measured curve at its small end,
     // and scaled from there the wider sizes came out too dear to be tried (Gyro-M on the RX 9060 XT: 46 ms at one
     // token, 57 at four, the six guessed at 98 against its 74)
@@ -347,6 +377,8 @@ double DraftPolicy::cost_ms(int t) const {
         }
     return den > 0 ? num / den : kShape[t];
 }
+
+bool DraftPolicy::unpriced(int t) const { return !fixed_ && (cost_n_[bk_][t] < kProbes || stale(t)); }
 
 bool DraftPolicy::stale(int t) const { return !fixed_ && cost_n_[bk_][t] > 0 && rounds_ - last_[bk_][t] > kStaleRounds; }
 
@@ -389,6 +421,7 @@ DraftPolicy::Pick DraftPolicy::choose(int t_mtp, int lookup_k, int match) const 
 void DraftPolicy::observe(bool lookup, int t, int accepted, int match, double round_ms) {
     t = std::clamp(t, 1, kMaxT);
     if (round_ms > 0) add_cost(t, round_ms);
+    noted_ms_ = 0.0;
     rounds_ += 1.0;
     if (lookup) {
         const int b = bucket(match);
@@ -429,6 +462,19 @@ bool DraftPolicy::mtp_step_pays(int t, double held, double q, double expected) c
 
 int DraftPolicy::mtp_window(const float* probs, int max_t) const {
     max_t = std::clamp(max_t, 1, max_t_);
+    if (evict_) {
+        int n = 0;   // the drafts made
+        while (n < max_t - 1 && probs[n] > 0.0f) ++n;
+        // a size hardly measured is tried when its drafts are likely to hold (the widest first), none of them when the
+        // first one is not
+        double held[kMaxT + 1] = {1.0};
+        for (int k = 1; k <= n; ++k) held[k] = held[k - 1] * draft_q(probs[k - 1]);
+        for (int k = n; k >= 1; --k)
+            if (held[k] >= kProbeHeld && unpriced(k + 1)) return k + 1;
+        if (n >= 1 && held[1] < kProbeHeld && unpriced(1)) return 1;
+        double rate = 0.0;
+        return evict_best(probs, n, rate) + 1;
+    }
     int t = 1;
     double held = 1.0, expected = 1.0;
     while (t < max_t) {
@@ -444,6 +490,22 @@ int DraftPolicy::mtp_window(const float* probs, int max_t) const {
 bool DraftPolicy::mtp_extend(const float* probs, int n, int max_t) const {
     max_t = std::clamp(max_t, 1, max_t_);
     if (n < 0 || n + 1 >= max_t) return false;
+    if (evict_) {
+        double now = 0.0, held = 1.0, expected = 1.0;
+        evict_best(probs, n, now);
+        for (int j = 0; j < n; ++j) {
+            held *= draft_q(probs[j]);
+            expected += held;
+        }
+        const double q = draft_q_mean();
+        if (held * q >= kProbeHeld && unpriced(n + 2)) return true;
+        for (int k = n + 1; k < max_t; ++k) {   // the drafts not made yet, each as likely as the mean one
+            held *= q;
+            expected += held;
+            if (expected / evict_cost(k, k) > now) return true;
+        }
+        return false;
+    }
     double held = 1.0, expected = 1.0;
     for (int t = 1; t <= n; ++t) {   // the drafts made must pay first, each at its own probability
         const double q = draft_q(probs[t - 1]);
@@ -452,6 +514,104 @@ bool DraftPolicy::mtp_extend(const float* probs, int n, int max_t) const {
         held *= q;
     }
     return mtp_step_pays(n + 1, held, draft_q_mean(), expected);
+}
+
+// ------------------------------------------------------------------------------------------------ --spec-adapt evict
+
+bool DraftPolicy::parse_adapt(const std::string& value, bool& evict, std::vector<double>& costs, std::string& err) {
+    evict = false;
+    costs.clear();
+    if (value.empty() || value == "off") return true;
+    const std::string name = "evict";
+    if (value.compare(0, name.size(), name) != 0 || (value.size() > name.size() && value[name.size()] != ':')) {
+        err = "takes off, evict or evict:C0,C1,.. (round ms with 0, 1, .. drafts), not " + value;
+        return false;
+    }
+    evict = true;
+    if (value.size() == name.size()) return true;
+    for (const char* q = value.c_str() + name.size() + 1;; ++q) {
+        char* e = nullptr;
+        const double ms = std::strtod(q, &e);
+        if (e == q || !(ms > 0.0) || !std::isfinite(ms) || (*e != ',' && *e != '\0') || (int) costs.size() >= kMaxT) {
+            err = "evict's costs are up to " + std::to_string(kMaxT) + " times in ms above 0, separated by commas: " + value;
+            return false;
+        }
+        costs.push_back(ms);
+        if (*e == '\0') return true;
+        q = e;
+    }
+}
+
+void DraftPolicy::set_adapt(const std::string& value, bool freeze) {
+    std::vector<double> costs;
+    std::string err;
+    if (!parse_adapt(value, evict_, costs, err) || !evict_) return;
+    if (!costs.empty())
+        for (int k = 0; k < kCtxBuckets; ++k) set_fixed_costs(costs.data(), (int) costs.size(), k);
+    else if (freeze)
+        set_fixed_costs(nullptr, 0);   // (a table of XESTRATA_SPEC_FIXED_TABLE, set already, stays)
+    evict_fixed_ = fixed_;
+}
+
+void DraftPolicy::note_draft(int n, double ms) {
+    if (!evict_ || n < 1 || !(ms > 0.0)) return;
+    noted_ms_ = ms;
+    n = std::min(n, kMaxT);
+    double& seen = dms_n_[(size_t) n];
+    seen += 1.0;
+    if (seen < 2.0) return;   // the first use of a length captures its graphs
+    const double got = seen - 1.0;
+    double& c = dms_[(size_t) n];
+    const double w = got > (double) kProbes && ms > 3.0 * c ? 0.1 : 1.0;   // a stall, as add_cost
+    if (got <= (double) kProbes) c = got > 1.0 ? std::min(c, ms) : ms;   // as add_cost
+    else c += (ms - c) * std::max(kCostAlpha * w, w / got);
+    dms_rounds_ += 1.0;
+    dms_mean_ += (ms - dms_mean_) * std::max(kCostAlpha * w, w / dms_rounds_);
+}
+
+double DraftPolicy::draft_ms(int n) const {
+    if (n < 1) return 0.0;
+    n = std::min(n, kMaxT);
+    for (int d = 0; d < kMaxT; ++d)   // a count not measured: scaled from the nearest one (its first draft is two steps)
+        for (int m : {n - d, n + d})
+            if (m >= 1 && m <= kMaxT && dms_n_[(size_t) m] >= 2.0) return dms_[(size_t) m] * double(n + 1) / double(m + 1);
+    return 0.0;
+}
+
+double DraftPolicy::evict_cost(int k, int made) const {
+    // a fixed table's prices are whole rounds, drafts included; the first draft is always made
+    return size_ms(k + 1) + (fixed_ ? 0.0 : draft_ms(std::max({k, made, 1})));
+}
+
+int DraftPolicy::evict_best(const float* probs, int n, double& rate) const {
+    double held = 1.0, expected = 1.0;
+    int best = 0;
+    rate = expected / evict_cost(0, n);
+    for (int k = 1; k <= n; ++k) {
+        held *= draft_q(probs[k - 1]);
+        expected += held;
+        const double r = expected / evict_cost(k, n);
+        if (r > rate) { rate = r; best = k; }   // (a tie: the narrower window)
+    }
+    return best;
+}
+
+std::string DraftPolicy::cost_report() const {
+    std::string s;
+    char b[64];
+    for (int t = 1; t <= max_t_; ++t)
+        if (seen_n_[(size_t) t] > 0) {
+            std::snprintf(b, sizeof b, "%sT%d %.2f ms x%.0f", s.empty() ? "" : ", ", t,
+                          seen_ms_[(size_t) t] / seen_n_[(size_t) t], seen_n_[(size_t) t]);
+            s += b;
+        }
+    if (!evict_) return s;
+    s += fixed_ ? "; fixed costs evict:" : "; learned costs evict:";
+    for (int k = 0; k < max_t_; ++k) {
+        std::snprintf(b, sizeof b, "%s%.2f", k > 0 ? "," : "", evict_cost(k, k));
+        s += b;
+    }
+    return s;
 }
 
 void DraftPolicy::observe_mtp_drafts(const float* probs, int t, int accepted) {
@@ -500,6 +660,7 @@ int DraftPolicy::chain(int t_mtp, double p_mtp, int k_avail, int match) const {
 void DraftPolicy::observe_chain(int t_mtp, int k, int accepted, int match, double round_ms) {
     const int t = std::clamp(t_mtp + k, 1, kMaxT);
     if (round_ms > 0) add_cost(t, round_ms);
+    noted_ms_ = 0.0;
     rounds_ += 1.0;
     // the MTP part is an ordinary MTP window as far as its own drafts go
     const int mtp_acc = std::min(accepted, t_mtp - 1);
@@ -621,7 +782,7 @@ void DraftPolicy::take_over_passive() {
         for (int t = 1; t <= fixed_n_[(size_t) k]; ++t) {
             double v;
             if (real_[(size_t) k] >> (t - 1) & 1u) v = real_cost_[(size_t) k][(size_t) t];         // a real size: its own
-            else if (cost_n_[(size_t) k][(size_t) t] > 0 && cost_[(size_t) k][(size_t) t] > 0.0) v = cost_[(size_t) k][(size_t) t];   // live now
+            else if (cost_n_[(size_t) k][(size_t) t] > 0 && cost_[(size_t) k][(size_t) t] > 0.0) v = cost_[(size_t) k][(size_t) t] + (evict_ ? dms_mean_ : 0.0);   // live now
             else {
                 bk_ = k;
                 v = cost_ms(t);   // never measured: the policy's own prior, as without a table
@@ -753,6 +914,7 @@ bool DraftPolicy::calibrate(CostFile& cf, std::string& report) {
 // ---------------------------------------------------------------------------------------------------- DraftCosts
 
 std::string DraftCosts::open(DraftPolicy& p, const std::string& path, const std::string& key) {
+    if (p.adapt_fixed()) return "draft costs: off, the window costs are fixed already (--spec-adapt)";
     p_ = &p;
     path_ = path;
     std::string why;
