@@ -770,6 +770,25 @@ Before, it was a share from the link's speed alone (0.55 from 20 GB/s, below tha
 The RTX 4070 (PCIe 4.0 x4) now computes every miss on the CPU: IQ3_XXS 32K 49.9 -> 57-58.6 tok/s, UD-Q4_K_XL 32K 22.0 -> 25.7.
 The B70 keeps every miss on the CPU, as before; the RX 9060 XT reads 1.0 instead of 4.7 experts a layer over PCIe; neither changes speed.
 
+## FP16 KV is not compressed in VRAM
+
+A lossless FP16 KV (GAAC, LoomKV: code the exponents, keep the mantissas) was measured before writing a decode attention for it, and rejected: it had to save 1.25x and cannot. Qwen4-35B-A3B UD-Q5_K_S's K/V as a session file holds it, the 10 attention layers, 2.4K to 120K tokens of prose and code (2026-12-12):
+
+| Coding of the exponents (sign and mantissa as they are) | Ratio |
+| --- | --- |
+| 2 or 3 bits from a base a channel, 5-bit escapes | 1.12, 1.13 |
+| a block's own width (blocks of 16 to 64 values) | 1.09 to 1.10 |
+| a prefix code a channel, an offset every 32 values | 1.15 |
+| c-blosc2's byte shuffle and ZSTD 1 (`--conversation-save-compress`), 64K and 120K tokens | 1.17 |
+| bound: the exponents' entropy a channel | 1.19 |
+| bound: also the last token's exponent and the mantissa's top 3 bits by channel and exponent | 1.21 |
+
+The mantissas are noise (9.97 of 10 bits) and the sign is a bit, so 1.25x needs the exponents in 1.8 bits; they take 2.5. The ratios do not move with the text or its length. Reading packed values on the RX 9070 XT took 1.37 times as long as plain FP16 at 14 bits a value (the escapes not patched) and 2.3 times at a block's own width.
+
+Files keep the compression they have. On this PC it unpacks at 23 GB/s, below PCIe's 46, so a conversation parked in RAM stays as it is; KV does not go over the network.
+
+A measurement of a session file leaves the draft layer out: past its 32K window its cells are never filled, and their zeros make a long file look 1.3x compressible.
+
 ## Images
 
 Images are available only when chosen in setup (off by default).
