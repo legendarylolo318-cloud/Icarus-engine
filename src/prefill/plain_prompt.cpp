@@ -22,6 +22,7 @@
 #include "strata/core/on_device.hpp"
 #include "strata/core/per_device.hpp"
 #include "strata/core/runtime.hpp"
+#include "strata/kernels/exact.hpp"
 #include "strata/kernels/bf16_gemv.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
@@ -621,7 +622,8 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
         // UD-Q4_K_XL on the RTX 4070 (2026-11-12, 2 rounds): the same with the split measured; with --pcie-frac 0, where
         // no split is measured and the CPU took none, 1K 519 -> 645 tok/s, 4K 1284 -> 1304, 32K 2651 -> 2371
         const double fixed = strata::prefill::cpu_share_setting();
-        const int64_t want = std::min(max_cpu, cpu_share_count(cc.missed, hits, fixed > 0.0 ? fixed : -1.0, nullptr, &split_));
+        const double share = fixed > 0.0 ? fixed : (k::exact_sums() && fixed < 0.0 ? 0.5 : -1.0);
+        const int64_t want = std::min(max_cpu, cpu_share_count(cc.missed, hits, share, nullptr, &split_));
         cpu_share_take(cc.cand, want, P.cpu_cap, [&](int32_t e) { return src_->blob(ml, e); },
                        [&](int32_t e, int32_t, const uint8_t*) {
                            on_cpu[(size_t) e] = 1;

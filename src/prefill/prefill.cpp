@@ -3463,7 +3463,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     bool cpu_arm = true;     // this layer may share (the schedule says so)
                     int cpu_set = -1;        // the wall events' set, -1 when not measured
                     bool cpu_cold = false;   // one-time costs in the window (no reading)
-                    const bool tune_3k = strata::core::cpu_share_staged_3k_mode() < 0 &&
+                    const bool tune_3k = !canon_prefill_on() && strata::core::cpu_share_staged_3k_mode() < 0 &&
                                          strata::core::cpu_share_batched(T, true);
                     if (cpu_maybe && tune_3k) {
                         const int64_t i = m.cpu_layers++;

@@ -47,6 +47,7 @@
 #include "strata/kernels/cpu/expert_layout.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
 #include "strata/kernels/elementwise.hpp"
+#include "strata/kernels/exact.hpp"
 #include "strata/kernels/gdn.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/iq_mmq.hpp"
@@ -4306,7 +4307,7 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
         // plamo3's fused Q, K and V: one product for one row (its Q, K and V side by side in qfull_, which holds twice
         // the queries), three for more (a row's three would interleave with the next's)
         float *kr = kraw_, *vc = vcur_;
-        if (b.qkv_all.data != nullptr && T == 1) {
+        if (b.qkv_all.data != nullptr && T == 1 && !k::exact_sums()) {
             proj(b.qkv_all, hn_, qfull_, T, false);
             kr = qfull_ + NH * HD;
             vc = kr + NKV * HD;
@@ -4417,7 +4418,7 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
                 k::native_qsa_add_rms_norm_weighted_q8_1(x_, post_add, b.post_norm, hn_, xq_, (int) N, T, eps, cs);
             else k::native_qsa_rms_norm_weighted_q8_1(mhc ? g_y_ : x_, b.post_norm, hn_, xq_, (int) N, T, eps, cs);
             float* up = sh_up_;
-            if (b.gu_all.data != nullptr && T == 1) {   // plamo3's fused gate and up: one product for one row
+            if (b.gu_all.data != nullptr && T == 1 && !k::exact_sums()) {   // plamo3's fused gate and up: one product for one row
                 k::native_mmvq(b.gu_all.type, b.gu_all.data, xq_, sh_gate_, (int) N, (int) (2 * FS), T, cs);
                 up = sh_gate_ + FS;
             } else if (b.sh_gate.type != b.sh_up.type ||

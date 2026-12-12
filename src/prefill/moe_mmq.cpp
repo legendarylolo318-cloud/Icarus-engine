@@ -5,6 +5,7 @@
 #include "strata/prefill/moe_mmq.hpp"
 #include "strata/kernels/swiglu_clamp.hpp"
 #include "strata/kernels/canon_math.hpp"
+#include "strata/kernels/exact.hpp"
 #include "strata/core/gpu.hpp"
 #include "strata/core/per_device.hpp"
 #include "strata/core/runtime.hpp"
@@ -496,6 +497,7 @@ static int64_t time_int8_rows_below(const kernels::cpu::NativeFmt& f, size_t blo
 }
 
 int64_t int8_rows_below(const kernels::cpu::NativeFmt& f, size_t blob, int64_t fallback, const ExpertLaunches& launches) {
+    if (kernels::exact_sums()) return INT64_MAX;
     // kept a GPU, format and launch shape: a model opened again in the same process (an image's text encoder, after
     // each image) takes what the first open measured
     struct Kept {

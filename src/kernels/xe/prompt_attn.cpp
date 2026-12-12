@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // src/kernels/xe/prompt_attn.cpp - see include/strata/kernels/prompt_attn.hpp.
 #include "strata/kernels/prompt_attn.hpp"
+#include "strata/kernels/exact.hpp"
 #include "strata/kernels/f16_gpu.hpp"
 #include "strata/kernels/flash_attn.hpp"
 #include "strata/core/graph.hpp"
@@ -521,6 +522,10 @@ void prompt_attn_tune(const QsaShapes& s, int fmt, int64_t max_cells, void* stre
             std::fprintf(stderr, "icarus: prompt attention: %s (XESTRATA_PROMPT_ATTN_PICK)\n", kPickNames[f]);
             return p;
         }
+        if (exact_sums()) {
+            p.short_pick = p.long_pick = p.short_window = p.long_window = kPickMma;
+            return p;
+        }
         // 8K and up to 64K cells (1 to 2 s on a B70); a cache shorter than the long point takes the short one's choice
         const int64_t a = std::min<int64_t>(max_cells, 8192), b = std::min<int64_t>(max_cells, 65536);
         if (!timed) {   // the maker's kernel, its scratch taken now for the plan (as prepare_buffers, nothing freed)
@@ -559,6 +564,8 @@ bool prompt_attn(const float* q, const QsaAttnPools& pools, int64_t pos0, int64_
         pick = fmt != kFmtF16 ? kPickNone : kPickFp16;
     } else if (forced != kPickUntimed) {
         pick = forced;
+    } else if (exact_sums()) {
+        pick = kPickMma;
     } else {
         const Picks& p = picks_for(s, fmt).get(queue.get_device(), [] { return Picks{}; });
         const bool lng = pos0 + T >= p.split;

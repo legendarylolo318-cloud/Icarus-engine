@@ -22,6 +22,7 @@
 #include "strata/core/runtime.hpp"
 #define STRATA_DEVICE_ARCH_TAG_TU xe_qsa_decode_attn
 #include "strata/kernels/device_arch_tag.hpp"
+#include "strata/kernels/exact.hpp"
 #include "strata/platform/env.hpp"
 
 #include <algorithm>
@@ -786,15 +787,18 @@ void run_shape(const float* q, const QsaAttnPools& pools, const int32_t* ids, co
     const int kv_mode = kv_mode_of(pools);
     auto& queue = queue_for(stream);
     const int nkv = (int) s.n_head_kv * split, ps = (int) s.page_size;
-    // a batch window's rows keep one row's slot count, so each row's sums are its own 1-row call's bits
-    const int n_slots = slots_for(queue, cap, nkv, row_pools.n > 0 ? 1 : n_q);
+    // a batch window's rows (and XESTRATA_EXACT=1) keep one row's slot count, so each row's sums are its own 1-row
+    // call's bits regardless of batch width n_q
+    const int n_slots = slots_for(queue, cap, nkv, row_pools.n > 0 || exact_sums() ? 1 : n_q);
     float* part_acc = scratch;
     float* part_m = scratch + (size_t) n_slots * s.n_head * HD;
     float* part_l = part_m + (size_t) n_slots * s.n_head;
     const float scale = 1.0f / std::sqrt((float) HD);
     const QsaAttnPoolsRows pools_rows = row_pools;
     static const int cell_mode = strata::env_auto("QSA_PERCELL");
-    const bool percell = cell_mode >= 0 ? cell_mode == 1 : percell_pick<HD, G>(queue, kv_mode, cap, s, nc, split, min_chunk);
+    const bool percell = cell_mode >= 0 ? cell_mode == 1
+                       : exact_sums()   ? false
+                                        : percell_pick<HD, G>(queue, kv_mode, cap, s, nc, split, min_chunk);
     if (n_slots < (cap + CHUNK - 1) / CHUNK)
         launch_kv<HD, G, true>(kv_mode, nc, queue, q, pools, ids, steps, nkv, ps, scale, part_acc, part_m, part_l,
                                n_slots, n_q, (int) cap, stride, window, split, min_chunk, percell, pools_rows);

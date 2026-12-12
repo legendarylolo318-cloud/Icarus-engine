@@ -23,6 +23,7 @@
 //
 // In a source file of its own, so its kernels are in a device image apart from the Intel-only ones.
 #include "strata/kernels/iq_mmq.hpp"
+#include "strata/kernels/exact.hpp"
 #include "strata/kernels/nvfp4.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/kernels/q8_act.hpp"
@@ -1643,8 +1644,8 @@ sycl::event launch(sycl::queue& q, const void* w, const uint8_t* const* wtab, si
     // 4070 (Qwen3.5-9B's 52 tokens 1127 -> 1083 tok/s, PLaMo 3 Translate 2B's 64 3810 -> 3372, 2026-11-11).
     int64_t kspan = steps * KC, ksplit = 1;
     float* part = nullptr;
-    // (the fixed-point sums take K whole: a part's int64 sums would need a pass of their own)
-    if (!KT::FX && n == 1 && total_rows <= kIqMmqSplitRows && steps >= 4) {
+    // (the fixed-point sums and XESTRATA_EXACT=1 take K whole so row sums do not shift with batch width)
+    if (!KT::FX && !exact_sums() && n == 1 && total_rows <= kIqMmqSplitRows && steps >= 4) {
         const int64_t want = std::min<int64_t>(kIqMmqSplitMax, steps / 2);
         const int64_t span = (steps + want - 1) / want * KC, parts = (steps * KC + span - 1) / span;
         part = part_buffer(q, (size_t) (parts * total_rows * w_rows));
@@ -1827,6 +1828,7 @@ bool intel_sub_group_first(sycl::queue& q, int ty, int64_t mean_rows, int n, int
                            const std::function<sycl::event()>& sg, const std::function<sycl::event()>& wg) {
     static const char* const env = strata::env_get("IQ_MMQ_SUB_GROUP");
     if (env != nullptr && (env[0] == '0' || env[0] == '1')) return env[0] == '1';
+    if (exact_sums()) return false;
     return timed_first(q, ty, mean_rows, n, N, K, 8, sg, wg);
 }
 
@@ -1850,6 +1852,7 @@ int f16_env() {
 bool f16_first(sycl::queue& q, int ty, int64_t mean_rows, int n, int64_t N, int64_t K,
                const std::function<sycl::event()>& f16, const std::function<sycl::event()>& i8) {
     if (f16_env() >= 0) return f16_env() == 1;
+    if (exact_sums()) return false;
     if (rows_class(mean_rows, kF16TopClass) < kF16FirstClass) return false;
     const bool timing = t_choosing;
     const bool pick = timed_first(q, ty, mean_rows, n, N, K, kF16TopClass, f16, i8);

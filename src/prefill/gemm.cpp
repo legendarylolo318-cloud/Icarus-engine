@@ -9,6 +9,7 @@
 #include "strata/platform/downgrade.hpp"
 #include "strata/prefill/kernels.hpp"
 #include "strata/kernels/i8_gemm.hpp"
+#include "strata/kernels/exact.hpp"
 #include "strata/kernels/rows_i8.hpp"
 #include "strata/kernels/elementwise.hpp"
 #include "strata/kernels/dequant_bf16.hpp"
@@ -235,6 +236,7 @@ bool own_first(void* stream, Own k, int64_t T, int64_t N, int64_t K, bool measur
     static const bool library = env_on("BLAS");
     const XmxType t = k == Own::bf16 ? XmxType::bf16 : XmxType::f16;
     if (library || !strata::kernels::mma_products(t, k == Own::kn)) return false;
+    if (strata::kernels::exact_sums()) return true;
     sycl::queue& q = core::Runtime::get().stream(stream);
     const sycl::device dev = q.get_device();
     const Backend b = backend(dev);
@@ -800,6 +802,7 @@ bool w8_fused(void* stream) {
     }();
     if (fixed >= 0) return fixed == 1;
     if (!strata::kernels::i8_gemm_ok(stream)) return false;
+    if (strata::kernels::exact_sums()) return true;
     if (!Gemm::i8_usable(stream)) return true;
     sycl::queue& q = core::Runtime::get().stream(stream);
     struct Kept {
@@ -894,6 +897,7 @@ bool Gemm::llm_w8a8(void* stream, bool dense) {
         return e == nullptr ? -1 : std::strtol(e, nullptr, 10) != 0 ? 1 : 0;
     }();
     if (fixed >= 0) return fixed == 1 && Gemm::i8_usable(stream);
+    if (strata::kernels::exact_sums()) return false;
     if (!dense) return false;   // a MoE model: no timing, no int8 library (the comment above)
     if (!Gemm::i8_usable(stream)) return false;
     sycl::queue& q = core::Runtime::get().stream(stream);

@@ -23,6 +23,7 @@
 #include "strata/core/per_device.hpp"
 #define STRATA_DEVICE_ARCH_TAG_TU xe_mma_gemm
 #include "strata/kernels/device_arch_tag.hpp"
+#include "strata/kernels/exact.hpp"
 #include "strata/kernels/rows_cols.hpp"
 #include "strata/platform/env.hpp"
 #include "device_caps.hpp"
@@ -566,6 +567,7 @@ bool groups_layout_fits(int s, const sycl::queue& q) {
 // run.  RTX 4070: 512 x 320 x 10240 (BF16, the hyper-connection read: 40 tiles) 305 -> 159 us (four times the compute
 // units: no faster).  Not in a decode window's few rows (a captured graph would keep the scratch buffer's address).
 int64_t k_slices(const sycl::queue& q, int64_t T, int64_t tiles, int64_t K) {
+    if (exact_sums()) return 1;
     const int64_t cu = (int64_t) q.get_device().get_info<sycl::info::device::max_compute_units>();
     if (T < 64 || tiles >= 2 * cu) return 1;
     return std::max<int64_t>(1, std::min((2 * cu + tiles - 1) / tiles, K / ((int64_t) 4 * KC)));

@@ -1679,6 +1679,11 @@ if(STRATA_ENABLE_XE)
     add_executable(qsa_dense_attn_parity src/kernels/qsa_dense_attn_parity.cpp)
     target_link_libraries(qsa_dense_attn_parity PRIVATE strata_kernels)
     add_test(NAME qsa_dense_attn_parity COMMAND qsa_dense_attn_parity)
+    # Wave 3: bitwise batch-invariance across M in {1, 2, 4, 8} (and M=32/64 split-K boundaries) under XESTRATA_EXACT=1
+    add_executable(batch_invariant_exact_test src/kernels/batch_invariant_exact_test.cpp)
+    target_link_libraries(batch_invariant_exact_test PRIVATE strata_kernels)
+    add_test(NAME batch_invariant_exact_test COMMAND batch_invariant_exact_test)
+    set_tests_properties(batch_invariant_exact_test PROPERTIES ENVIRONMENT "XESTRATA_EXACT=1")
     # the plain models' prompt attention (Qwen3.5-9B's 16/4 heads of 256) against FP64 (synthetic): the device's kernel
     # (WMMA on RDNA3 and RDNA4), and the FMA one
     add_executable(prompt_attn_parity src/kernels/prompt_attn_parity.cpp)

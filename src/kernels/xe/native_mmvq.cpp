@@ -44,6 +44,7 @@
 #include "native_mmvq_kernels.hpp"
 #define STRATA_DEVICE_ARCH_TAG_TU xe_native_mmvq
 #include "strata/kernels/device_arch_tag.hpp"
+#include "strata/kernels/exact.hpp"
 #include "strata/platform/env.hpp"
 
 #include <algorithm>
@@ -210,16 +211,15 @@ bool time_layout(sycl::queue& q, const void* weights, const void* x_q8_1, float*
     }
 }
 
-bool env_off(const char* name) {
-    const char* v = strata::env_get(name);
-    return v != nullptr && std::strtol(v, nullptr, 10) == 0;
+bool mmvq_tune_on() {
+    static const int tune_env = strata::env_auto("MMVQ_TUNE");
+    return tune_env >= 0 ? tune_env == 1 : !exact_sums();
 }
 
 // the shape's layout on the queue's GPU (true: a sub-group a row), timed over the call's buffers the first time
 template<typename F>
 bool row_layout(sycl::queue& q, void* stream, const void* weights, const void* x_q8_1, float* y, int n_in, int n_out) {
-    static const bool tune = !env_off("MMVQ_TUNE");
-    if (!tune) return steps_rule(n_in / F::DIV, WARP / F::T);
+    if (!mmvq_tune_on()) return steps_rule(n_in / F::DIV, WARP / F::T);
     return layouts_for(LayoutKey{std::type_index(typeid(F)), n_in, n_out}).get(q.get_device(), [&]() -> char {
         if (gpu::is_capturing(stream)) return steps_rule(n_in / F::DIV, WARP / F::T);
         return time_layout<F>(q, weights, x_q8_1, y, n_in, n_out);
@@ -285,7 +285,7 @@ void mmvq_tune(const void* weights, int n_in, int n_out, void* stream, const Reg
     if (n_out <= 0) throw std::invalid_argument("native MMVQ requires n_out > 0");
     validate_pointer(weights);
     auto& q = validate_stream(stream);
-    if (env_off("MMVQ_TUNE") || gpu::is_capturing(stream)) return;
+    if (!mmvq_tune_on() || gpu::is_capturing(stream)) return;
     layouts_for(LayoutKey{std::type_index(typeid(F)), n_in, n_out}).get(q.get_device(), [&]() -> char {
         void* x = sycl::malloc_device(native_q8_1_bytes(n_in, 1), q);
         float* y = sycl::malloc_device<float>((size_t) n_out, q);
