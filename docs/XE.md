@@ -797,6 +797,33 @@ Files keep the compression they have. On this PC it unpacks at 23 GB/s, below PC
 
 A measurement of a session file leaves the draft layer out: past its 32K window its cells are never filled, and their zeros make a long file look 1.3x compressible.
 
+## Expert weights are not packed further
+
+Entropy-coded or bitmap-coded expert weights (MINE's dtANS, ZipServ's TCA-TBE) were measured before writing a decoder, and rejected: quantized weights have almost nothing left to pack. `tools/weight_entropy.py MODEL.gguf` reads a file's expert weights, counts each field of the blocks apart and prints the ratios; `--speeds` adds this machine's RAM and drive. Every expert of three Qwen4-35B-A3B files, and Ornith-1.5-122B's IQ4_XS ones, original bytes over packed bytes with the scales packed too:
+
+| Format | Bits a weight | Entropy | dtANS (4096 slots) | 64-weight bitmaps |
+| --- | --- | --- | --- | --- |
+| IQ4_XS | 4.25 | 1.03 to 1.05 | 1.02 to 1.03 | 1.00 |
+| Q4_K | 4.5 | 1.057 | 1.051 | 1.00 |
+| Q5_K | 5.5 | 1.046 | 1.033 to 1.040 | 1.00 |
+| Q6_K | 6.5625 | 1.046 | 1.031 | 1.00 |
+| Q8_0 | 8.5 | 1.08 | 1.07 to 1.08 | 1.00 (1.03 with one map) |
+| BF16 | 16 | 1.51 | 1.33 | 1.43 |
+
+The quantizer already spreads the codes evenly: a Q5_K code holds 4.86 of its 5 bits, a Q6_K code 5.79 of 6, and the most frequent one has 5% and 4% of the weights. The bitmaps need a few values to have most of the weights, as BF16's exponents do, and make the K-quants larger. Knowing the weight before, the weight above or the sub-block's scale saves at most 0.02 bits more on Qwen4 and 0.06 on Ornith. A real rANS coder, decoded again, comes within 0.01 bits of the entropy.
+
+So packed Q5_K and Q6_K experts read at most 1.05 times as fast, and only where the decoder puts out more than the path reads:
+
+| Path (Core Ultra 7 270K Plus, DDR5, RX 9070 XT) | Reads raw | Needed while reading | Needed after reading |
+| --- | --- | --- | --- |
+| RAM | 90 GB/s | 90 GB/s | 1,970 GB/s |
+| PCIe | 46 GB/s | 46 GB/s | 1,010 GB/s |
+| NVMe, O_DIRECT, 8 readers | 3.0 GB/s | 3.0 GB/s | 67 GB/s |
+| NVMe, page cache, 8 readers | 2.0 GB/s | 2.0 GB/s | 44 GB/s |
+| NVMe, `mmap` without read-ahead, 8 readers | 0.06 GB/s | 0.06 GB/s | 1.1 to 1.5 GB/s |
+
+An AVX2 rANS decoder puts out 0.84 GB/s of Q5_K on one core and 17.7 GB/s on all 24, a fifth of what RAM reads. Only the drive is slower than that, and there the 5% would take about four cores from the experts' own work. `mmap` is slow because it faults a page at a time; reading whole experts, as the engine does, is about 50 times as fast there and packing 1.05 times.
+
 ## Images
 
 Images are available only when chosen in setup (off by default).
