@@ -217,7 +217,8 @@ target_link_libraries(strata-plan PRIVATE strata_plan)
 # These never touched the GPU runtime; they sat inside the CUDA build only because their consumers did.
 add_library(strata_platform STATIC src/platform/memory.cpp src/platform/direct_file.cpp src/platform/process.cpp
                                    src/platform/downgrade.cpp src/platform/io_priority.cpp src/platform/tcp.cpp
-                                   src/platform/sha256.cpp src/platform/thread_name.cpp)
+                                   src/platform/sha256.cpp src/platform/thread_name.cpp
+                                   src/platform/numa_nodes.cpp)
 target_include_directories(strata_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 find_package(Threads REQUIRED)
 target_link_libraries(strata_platform PUBLIC strata_warnings Threads::Threads)
@@ -287,6 +288,10 @@ add_test(NAME platform_memory_test COMMAND platform_memory_test)
 add_executable(numa_balancing_test src/platform/numa_balancing_test.cpp)
 target_include_directories(numa_balancing_test PRIVATE include)
 add_test(NAME numa_balancing_test COMMAND numa_balancing_test)
+# the memory nodes and the pool's order over them (XESTRATA_NUMA=spread), on made-up hosts: no GPU
+add_executable(numa_nodes_test src/platform/numa_nodes_test.cpp)
+target_link_libraries(numa_nodes_test PRIVATE strata_platform)
+add_test(NAME numa_nodes_test COMMAND numa_nodes_test)
 set_tests_properties(platform_memory_test PROPERTIES SKIP_RETURN_CODE 77)   # ulimit -l below the region
 
 # Plan v0.3 P2: the n-gram table read straight from the SSD. The selftest needs only the CPU and a temp file.

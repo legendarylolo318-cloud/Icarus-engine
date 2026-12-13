@@ -1409,6 +1409,11 @@
     "src/kernels/xe/matrix_report.cpp:32"
    ]
   },
+  "NUMA": {
+   "reads": [
+    "src/platform/numa_nodes.cpp:101"
+   ]
+  },
   "NUMA_BALANCING": {
    "reads": [
     "include/strata/platform/numa_balancing.hpp:92"

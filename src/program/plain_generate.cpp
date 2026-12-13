@@ -3411,6 +3411,9 @@ int plain_main(int argc, char** argv) {
         if (pos == (int64_t) prompt.size() && !emit(n - 1)) return 1;
     }
     const Clock::time_point t2 = Clock::now();
+    const strata::core::FileExpertSource* const files = model.file_source();   // its reads while decoding, for the report
+    const auto io0 = files != nullptr ? files->io_counters() : strata::core::FileExpertSource::IoCounters{};
+    const int64_t zc0 = files != nullptr ? files->zero_copies() : 0;
     // with drafts: a window checks them and emits the accepted ones and the token after them
     const bool spec = model.drafts() > 0 && sp.greedy;
     if (spec && (int64_t) produced.size() < n_new && !at_eos(produced.back()) &&
@@ -3462,6 +3465,9 @@ int plain_main(int argc, char** argv) {
         std::fprintf(stderr, "icarus (%s): below the VRAM tier: %lld routed entries read over PCIe; experts taken "
                              "from RAM %lld, from the files %lld (%.1f MB)\n", arch.c_str(), (long long) model.offloaded(),
                      (long long) model.ram_reads(), (long long) model.file_reads(), (double) model.file_read_bytes() / 1e6);
+    if (files != nullptr && files->io_stats())
+        std::fprintf(stderr, "icarus (%s): io path, a generated token: %s\n", arch.c_str(),
+                     files->io_report(io0, zc0, (double) std::max<size_t>(1, produced.size() - 1)).c_str());
     if (const strata::core::NetGroup* net = model.net_experts(); net != nullptr)   // the whole run, by token
         std::fprintf(stderr, "icarus (%s): network experts, a generated token: %s\n", arch.c_str(),
                      net->report({}, (double) std::max<size_t>(1, produced.size())).c_str());

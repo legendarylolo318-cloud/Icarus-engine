@@ -1039,6 +1039,10 @@ Nothing is refused; the engine warns when two entries are the two threads of one
 The host keeps the first core, so leave it out of the list. It moves threads only and does not change the answers.
 Both the Qwen3.8-Flash-Next engine and the plain engine (Ornith, llm-jp, Qwen3.6, GLM-5.3-Flash) take it.
 
+`XESTRATA_NUMA=spread` is for a host whose RAM is split into several memory nodes: two sockets, or one socket set to NPS2, NPS4 or SNC (`lscpu` lists them as "NUMA node(s)").
+It alternates the workers between the nodes, each still pinned to one core, and interleaves the engine's memory over them (Linux), so every node's memory channels carry the experts. `icarus-net-worker` takes it too.
+It is off by default; the engine and the worker say at the start when the host has several nodes. `--pool-cores` keeps its own order, and a memory policy given with `numactl` is kept. It does not change the answers.
+
 `--aux-cpus` decides which CPUs run the threads that are neither CPU pool workers nor the host thread (Linux, `off` by
 default, upstream 91f1e85d): the expert cache's refills, the prefill copies, the file reads, the GPU runtime's threads
 and the like.

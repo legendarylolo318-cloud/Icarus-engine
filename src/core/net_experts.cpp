@@ -1470,15 +1470,19 @@ uint64_t NetExperts::headroom_rule(uint64_t worker, const std::string& who, uint
     constexpr uint64_t small = 4ull << 30, gib = 1ull << 30;
     uint64_t copy = avail > small ? avail - small : 0;
     if (budget > 0) copy = std::min(copy, budget);
-    const bool fits = outside <= copy + worker;
-    char line[420];
+    // a remainder the page cache of the smaller headroom holds (half of it: the rest is the system's) is read from RAM
+    // too, while the usual headroom would leave 4 GiB more of the experts to the files
+    const bool fits = outside <= copy + worker, nearly = !fits && outside <= copy + worker + small / 2;
+    char line[480];
     std::snprintf(line, sizeof line,
                   "%.1f GiB of experts outside the VRAM cache; this host's copy could take %.1f GiB with %.0f GiB left "
                   "free, %s %.1f GiB: %s",
                   (double) outside / gib, (double) copy / gib, (double) small / gib, who.c_str(), (double) worker / gib,
-                  fits ? "all held, the smaller headroom" : "some left for the files, the usual headroom");
+                  fits     ? "all held, the smaller headroom"
+                  : nearly ? "a little left for the files, which their cache holds, the smaller headroom"
+                           : "some left for the files, the usual headroom");
     why = line;
-    return fits ? small : usual;
+    return fits || nearly ? small : usual;
 }
 
 uint64_t NetExperts::copy_headroom(uint64_t outside, uint64_t avail, uint64_t budget, uint64_t usual,

@@ -43,6 +43,24 @@ constexpr int kLayers = 3, kExperts = 16, kBlobs = 6;
 
 }  // namespace
 
+// The headroom beside the host's RAM copy: the smaller one where the two machines hold every expert or all but what that
+// headroom's page cache holds, the usual one past that.
+void headroom_cases() {
+    constexpr uint64_t gib = 1ull << 30, usual = 8 * gib;
+    std::string why;
+    auto rule = [&](uint64_t worker, uint64_t outside, uint64_t avail, uint64_t budget) {
+        return strata::core::NetExperts::headroom_rule(worker * gib, "the worker", outside * gib, avail * gib, budget * gib,
+                                                       usual, why);
+    };
+    check(rule(18, 34, 20, 0) == 4 * gib, "every expert held: the smaller headroom");
+    check(rule(18, 36, 20, 0) == 4 * gib, "2 GiB over: the smaller headroom");
+    check(why.find("a little left") != std::string::npos, "the line says what is left");
+    check(rule(18, 37, 20, 0) == usual, "3 GiB over: the usual headroom");
+    check(rule(18, 60, 20, 0) == usual, "far over: the usual headroom");
+    check(rule(18, 34, 20, 10) == usual, "a budget that caps the copy counts");
+    check(rule(0, 1, 2, 0) == 4 * gib && rule(0, 3, 2, 0) == usual, "less RAM than the headroom: no copy");
+}
+
 int main() {
 #if defined(_WIN32)
     _putenv_s("XESTRATA_NET_TIMEOUT_MS", "400");
@@ -51,6 +69,7 @@ int main() {
     setenv("XESTRATA_NET_TIMEOUT_MS", "400", 1);
     setenv("XESTRATA_NET_INSECURE", "1", 1);   // the TLS cases below set it up themselves
 #endif
+    headroom_cases();
     std::string err;
     cpu::NativeFmt f;
     // Q4_0 gate/up and down: a type every ggml-cpu build has a dot product for

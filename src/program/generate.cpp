@@ -116,6 +116,7 @@
 #include "strata/platform/direct_file.hpp"
 #include "strata/platform/memory.hpp"
 #include "strata/platform/numa_balancing.hpp"
+#include "strata/platform/numa_nodes.hpp"
 #include "strata/platform/io_priority.hpp"
 #include <fcntl.h>
 #include <filesystem>
@@ -2394,6 +2395,10 @@ int main(int argc, char** argv) {
     // upstream 87c9821bb1 (#4866): keep the kernel's NUMA scanner off the memory the GPU reads, before any thread is made
     // or anything allocated (include/strata/platform/numa_balancing.hpp: it evicted the GPU queues for minutes per start
     // on a two-socket host).  Both engines: the plain one runs from this main too.
+    // several memory nodes: the pool and the memory over all of them (XESTRATA_NUMA=spread); interleaved memory is not
+    // scanned either, so it comes first
+    if (const std::string nodes = strata::platform::numa::apply(); !nodes.empty())
+        std::fprintf(stderr, "%s\n", nodes.c_str());
     if (const std::string numa = strata::platform::numa_balancing::keep_scanner_off(); !numa.empty())
         std::fprintf(stderr, "%s\n", numa.c_str());
 #endif
@@ -15827,25 +15832,8 @@ int main(int argc, char** argv) {
                         (double) (src.file_read_bytes() - file_bytes0) / 1e6 / (double) rounds);
         if (rounds > 0 && net_experts.configured())
             std::printf("%-24s %s\n", "network experts", net_experts.report(net0, (double) rounds).c_str());
-        if (rounds > 0 && src.io_stats()) {   // the Linux I/O path (upstream 149): the decode's file reads by page-cache residency
-            const strata::core::FileExpertSource::IoCounters io = src.io_counters();
-            std::printf("%-24s file reads: page cache held %.1f MB, not %.1f MB (mincore at the read); %lld computed from "
-                        "the mapping (zero-copy); read ahead %llu, used %llu, unused %llu, skipped (cached) %llu, "
-                        "dropped %llu; pread %.1f MB in %llu calls; decode waited %.1f ms/round in the fetches",
-                        "io path", (double) (io.cached_bytes - io0.cached_bytes) / 1e6,
-                        (double) (io.uncached_bytes - io0.uncached_bytes) / 1e6, (long long) (src.zero_copies() - zc0),
-                        (unsigned long long) (io.pf_read_blobs - io0.pf_read_blobs),
-                        (unsigned long long) (io.pf_used - io0.pf_used), (unsigned long long) (io.pf_unused - io0.pf_unused),
-                        (unsigned long long) (io.pf_resident_skips - io0.pf_resident_skips),
-                        (unsigned long long) (io.pf_dropped - io0.pf_dropped),
-                        (double) (io.pread_bytes - io0.pread_bytes) / 1e6, (unsigned long long) (io.pread_n - io0.pread_n),
-                        (double) (io.crit_us - io0.crit_us) / 1e3 / (double) rounds);
-            if (src.gate_on())
-                std::printf("; gate %s (room %.2f of the experts, read ahead used %.0f%%, closed %lld windows, %lld flips)",
-                            src.gate_open() ? "open" : "closed", src.gate_ratio(), 100.0 * src.gate_useful(),
-                            (long long) src.gate_closed_windows(), (long long) src.gate_flips());
-            std::printf("\n");
-        }
+        if (rounds > 0 && src.io_stats())   // the Linux I/O path (upstream 149): the decode's file reads by page-cache residency
+            std::printf("%-24s %s\n", "io path", src.io_report(io0, zc0, (double) rounds).c_str());
         if (rounds > 0) {
 #if defined(_WIN32)
             std::printf("%-24s %lld page faults (soft and hard) while decoding; %llu MiB committed by this process\n",

@@ -187,6 +187,21 @@ Setup finds the other graphics cards of this PC and puts them to work by itself,
 
 `--net-experts A:5555,B:5555` takes up to eight. The first in the list takes the most used experts, and what it has no room for goes to the next. A helper that cannot be used is left out with a warning, and one that goes away during a reply leaves the others working. `--net-helper` in setup takes one other PC.
 
+## The main PC's RAM
+
+The experts outside the main PC's VRAM go into its RAM and the helper's memory. How much RAM the main PC keeps free
+depends on whether the two hold them all:
+
+- They hold every expert, or all but 2 GiB: 4 GiB is kept free. The little that is left fits the file cache in there.
+- More is left: 8 GiB is kept free, so that the file cache holds more of what is read from the disk.
+
+Ornith's engine keeps a fifth of the RAM more where the GPU is not an Intel one. The engine's log has the numbers on the line "the
+RAM copy beside the network worker". `--resident-budget-gib N` caps the copy, which can leave experts on the disk that
+would have fitted: start without it. `--ram-reserve-mib N` keeps more free.
+
+Ornith-1.5-122B UD-IQ3_XXS at 131,072 tokens of context, on a 31 GB PC with an RX 9070 XT and a 15 GB laptop with an
+RTX 4060, came out 1.4 GiB over. With 4 GiB kept free instead of 8 it decoded 35.8 tokens/s against 27.4.
+
 ## Which experts stay in the first GPU
 
 Qwen3.8-Flash-Next's engine learns from your use, with a saved profile. It counts which experts your replies used, and

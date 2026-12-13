@@ -41,6 +41,7 @@
 #include "strata/core/runtime.hpp"
 #include "strata/kernels/window_limits.hpp"
 #include "strata/platform/env.hpp"
+#include "strata/platform/numa_nodes.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
 
 #if defined(_WIN32)
@@ -307,6 +308,9 @@ void usage() {
 
 int main(int argc, char** argv) {
     namespace cpu = strata::kernels::cpu;
+    // several memory nodes: the pool and the memory over all of them (XESTRATA_NUMA=spread), before anything is allocated
+    if (const std::string nodes = strata::platform::numa::apply(); !nodes.empty())
+        std::fprintf(stderr, "%s\n", nodes.c_str());
     std::string model, bind, allow, cache, gpu_device_arg;
     double cache_gib = 64;
     int port = 5555, from_layer = 0, workers = 0, gpu_experts = 0;

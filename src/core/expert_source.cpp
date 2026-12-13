@@ -684,6 +684,30 @@ FileExpertSource::IoCounters FileExpertSource::io_counters() const {
     return c;
 }
 
+std::string FileExpertSource::io_report(const IoCounters& io0, int64_t zc0, double rounds) const {
+    const IoCounters io = io_counters();
+    char b[768];
+    std::snprintf(b, sizeof b,
+                  "file reads: page cache held %.1f MB, not %.1f MB (mincore at the read); %lld computed from "
+                  "the mapping (zero-copy); read ahead %llu, used %llu, unused %llu, skipped (cached) %llu, "
+                  "dropped %llu; pread %.1f MB in %llu calls; decode waited %.1f ms/round in the fetches",
+                  (double) (io.cached_bytes - io0.cached_bytes) / 1e6, (double) (io.uncached_bytes - io0.uncached_bytes) / 1e6,
+                  (long long) (zero_copies() - zc0), (unsigned long long) (io.pf_read_blobs - io0.pf_read_blobs),
+                  (unsigned long long) (io.pf_used - io0.pf_used), (unsigned long long) (io.pf_unused - io0.pf_unused),
+                  (unsigned long long) (io.pf_resident_skips - io0.pf_resident_skips),
+                  (unsigned long long) (io.pf_dropped - io0.pf_dropped),
+                  (double) (io.pread_bytes - io0.pread_bytes) / 1e6, (unsigned long long) (io.pread_n - io0.pread_n),
+                  (double) (io.crit_us - io0.crit_us) / 1e3 / rounds);
+    std::string s = b;
+    if (gate_on()) {
+        std::snprintf(b, sizeof b, "; gate %s (room %.2f of the experts, read ahead used %.0f%%, closed %lld windows, %lld flips)",
+                      gate_open() ? "open" : "closed", gate_ratio(), 100.0 * gate_useful(),
+                      (long long) gate_closed_windows(), (long long) gate_flips());
+        s += b;
+    }
+    return s;
+}
+
 void FileExpertSource::set_io_prefetch(bool on, int threads) {
     io_stop();
 #if defined(__linux__)

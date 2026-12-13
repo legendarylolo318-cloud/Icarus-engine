@@ -3496,6 +3496,10 @@ int64_t PlainModel::ram_reads() const {
     return in_ram_ ? src_->reads() : static_cast<const FileExpertSource*>(src_)->ram_reads();
 }
 
+const FileExpertSource* PlainModel::file_source() const {
+    return in_ram_ || src_ == nullptr ? nullptr : static_cast<const FileExpertSource*>(src_);
+}
+
 int64_t PlainModel::file_reads() const {
     return in_ram_ || src_ == nullptr ? 0 : static_cast<const FileExpertSource*>(src_)->file_reads();
 }

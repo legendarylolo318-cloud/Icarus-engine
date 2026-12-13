@@ -4,6 +4,7 @@
 // src/kernels/cpu/pool.cpp - P2.S3: the CPU expert pool.  Read pool.hpp first; it explains the protocol.
 #include "strata/kernels/cpu/pool.hpp"
 #include "strata/platform/aux_cpus.hpp"
+#include "strata/platform/numa_nodes.hpp"
 #include "strata/platform/thread_name.hpp"
 #include "strata/core/progress.hpp"
 #include "strata/kernels/cpu/canon_expert.hpp"
@@ -457,6 +458,9 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, int first_core,
             explicit_cores_ = true;
         }
     }
+    // several memory nodes, XESTRATA_NUMA=spread: the nodes in turn, so that any number of workers is on all of them
+    if (!explicit_cores_ && strata::platform::numa::spread_on())
+        cores = strata::platform::numa::spread(cores, strata::platform::numa::read_nodes());
     const int auto_cap = (int) std::min<size_t>(cores.size(), (size_t) default_worker_cap());
     n_ = n_workers > 0 ? n_workers : explicit_cores_ ? (int) cores.size() : auto_cap;
     if (generic && n_workers > 0) n_ = n_workers - 1;

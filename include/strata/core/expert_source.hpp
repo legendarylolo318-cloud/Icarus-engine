@@ -886,6 +886,8 @@ public:
         uint64_t crit_n = 0;
     };
     IoCounters io_counters() const;
+    /// The file reads since `io0` and `zc0` (zero_copies) as the engines' end report's line, without a line end.
+    std::string io_report(const IoCounters& io0, int64_t zc0, double rounds) const;
     /// Experts computed from the mapping without a copy (zero-copy).
     int64_t zero_copies() const { return zc_count_.load(std::memory_order_relaxed); }
     /// Upstream 149 STRATA_IO_PF_GATE (on with io prefetch): the decode's read-ahead and its pread demand reads run

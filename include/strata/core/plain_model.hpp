@@ -615,6 +615,8 @@ public:
     int64_t offloaded() const;
     int64_t ram_reads() const;
     int64_t file_reads() const;
+    /// The source that reads the experts from the model's files; null where none does (all in RAM, or on the CPU).
+    const FileExpertSource* file_source() const;
     uint64_t file_read_bytes() const;
     /// #533, `VRAM <reserve_mib>` between requests (--vram-elastic): shrinks the VRAM tier until that much VRAM is
     /// free, or grows it back towards its full size when more is free (reserve_mib < 0: the reserve it started with).

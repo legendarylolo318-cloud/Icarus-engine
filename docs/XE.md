@@ -770,6 +770,14 @@ Before, it was a share from the link's speed alone (0.55 from 20 GB/s, below tha
 The RTX 4070 (PCIe 4.0 x4) now computes every miss on the CPU: IQ3_XXS 32K 49.9 -> 57-58.6 tok/s, UD-Q4_K_XL 32K 22.0 -> 25.7.
 The B70 keeps every miss on the CPU, as before; the RX 9060 XT reads 1.0 instead of 4.7 experts a layer over PCIe; neither changes speed.
 
+### What was measured and left out
+
+Measured on an RX 9070 XT with DDR5 (2026-12-12):
+
+- **EXACT keeps a K-quant layer's misses on one side** (the CPU and the GPU round K-quants differently, so a split that moves with the window would move the answer). It costs nothing there: Qwen4-35B-A3B UD-Q5_K_S with the RAM copy page-locked takes 0.013 ms an expert on the CPU and 0.042 over PCIe, so the measured split sends none over PCIe either. Forced, a share of 0.25 decoded 93 tokens/s and all of them 63, against 103.
+- **Needed file reads before the predicted ones** (the predictions waiting while a layer reads, those for a layer already reached dropped): no faster. The read-ahead's gate already closes when the page cache is short. With the gate off, Ornith-1.5-122B alone on the PC decoded 6.2 tokens/s with the predictions held back and 7.2 without.
+- **Placing a helper's experts by layer**: a request to a laptop over 1 GbE takes about 0.16 ms and 0.036 ms an expert. Fewer layers with more experts each would save about as much waiting as it adds in work, so the ranking by use stays.
+
 ## FP16 KV is not compressed in VRAM
 
 A lossless FP16 KV (GAAC, LoomKV: code the exponents, keep the mantissas) was measured before writing a decode attention for it, and rejected: it had to save 1.25x and cannot. Qwen4-35B-A3B UD-Q5_K_S's K/V as a session file holds it, the 10 attention layers, 2.4K to 120K tokens of prose and code (2026-12-12):

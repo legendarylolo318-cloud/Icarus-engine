@@ -367,7 +367,8 @@ public:
     /// the page cache of the experts read from the files).  When the experts outside the VRAM cache (`outside` bytes) fit
     /// this host's copy with a smaller headroom (4 GiB; `budget` caps the copy, 0: none) together with what the worker
     /// said it has free (its RAM less 2 GiB, nine tenths of its VRAM), nothing is left to read from the files and that
-    /// smaller headroom is returned; else `usual` (Unsloth's UD-IQ4_XS, which the two machines cannot hold: a 3 GiB
+    /// smaller headroom is returned, as it is when no more than 2 GiB is left (the page cache in that headroom holds
+    /// it); else `usual` (Unsloth's UD-IQ4_XS, which the two machines cannot hold: a 3 GiB
     /// headroom starved the page cache, 4.1 tok/s against 17, 2026-12-01).  `why` gets the numbers.
     uint64_t copy_headroom(uint64_t outside, uint64_t avail, uint64_t budget, uint64_t usual, std::string& why) const;
     /// copy_headroom()'s rule for workers that take `worker` bytes in all.
