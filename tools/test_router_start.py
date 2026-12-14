@@ -121,9 +121,16 @@ class StartRouterCase(ConfCase):
         self.assertEqual(cmd[2:4], ["--engine", "xestrata"])
         self.assertEqual(cmd[4:6], ["--config", str(self.conf / "router.json")])
         self.assertEqual(cmd[6:8], ["--port", "8095"])
+        self.assertEqual(cmd[8:10], ["--host", "0.0.0.0"])
         self.assertIn("--open", cmd)                  # browser default: open it
         cfg = json.loads((self.conf / "router.json").read_text())
         self.assertEqual((cfg["router"], cfg["host"], cfg["port"]), (True, "0.0.0.0", 8095))
+
+    def test_host_flag_is_passed_on_argv_for_router_swap(self):
+        self._start(host="0.0.0.0")
+        cmd = self.calls[0]
+        i = cmd.index("--host")
+        self.assertEqual(cmd[i + 1], "0.0.0.0")
 
     def test_port_and_no_browser_flags(self):
         self._start(port=9100, browser=False)

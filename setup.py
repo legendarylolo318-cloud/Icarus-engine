@@ -9257,6 +9257,8 @@ def start_router(have: list, port: int | None = None, host: str | None = None,
         return 0
     cmd = [sys.executable, str(ROOT / "serve" / "server.py"), "--engine", "xestrata", "--config", str(cfg_path),
            "--port", str(p)]
+    if cfg.get("host"):                                # carry over on router_swap re-exec (which replaces --config)
+        cmd += ["--host", str(cfg["host"])]
     if cfg.get("open_browser") is not False:
         cmd.append("--open")
     say()
