@@ -2307,10 +2307,10 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
     // the cells the drafter's window can still reach
     const int64_t r0 = std::max<int64_t>(0, mtp.first_needed() - cell0);
     if (r0 >= n) return true;
-    // per row: emb/e2 (N), en16 (N half), hn/h2/Rm/gated (HCN), hn16/xn16 (HCN half), lo (LR) + lo16, rs, mixed
-    // (N) + mixed_h, K and V (KV each), the token id; up to 256 bytes of alignment for each of the 17 buffers
-    const uint64_t per_row = 4 * (2 * Nn + 4 * HCN + LR + HC + Nn + 2 * KV + 1) + 2 * (Nn + 2 * HCN + LR + Nn);
-    constexpr uint64_t kAlignBytes = (uint64_t) 17 * 256;
+    // per row: emb/e2 (N), en16 (N half), hn/h2/Rm/gated (HCN), hn16/xn16 (HCN half), lo (LR) + lo16, rs, mixed_h
+    // (N half), K and V (KV each), the token id; up to 256 bytes of alignment for each of the 16 buffers
+    const uint64_t per_row = 4 * (2 * Nn + 4 * HCN + LR + HC + 2 * KV + 1) + 2 * (Nn + 2 * HCN + LR + Nn);
+    constexpr uint64_t kAlignBytes = (uint64_t) 16 * 256;
     if (m.region_bytes < kAlignBytes) return decline("too little scratch for a 64-row batch");
     int64_t B = std::min<int64_t>(n - r0, (int64_t) ((m.region_bytes - kAlignBytes) / per_row) & ~(int64_t) 63);
     if (st.kv_mode == 2)   // a ring: one batch's cells must not share a slot (a batch can straddle one page more)
@@ -2330,13 +2330,12 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
     auto* lo = (float*) carve((size_t) B * LR * 4);
     auto* lo16 = (uint16_t*) carve((size_t) B * LR * 2);
     auto* rs = (float*) carve((size_t) B * HC * 4);
-    auto* mixed = (float*) carve((size_t) B * Nn * 4);
     auto* mixed_h = (uint16_t*) carve((size_t) B * Nn * 2);
     auto* Kc = (float*) carve((size_t) B * KV * 4);
     auto* Vc = (float*) carve((size_t) B * KV * 4);
     auto* tok = (int32_t*) carve((size_t) B * 4);
     if ((uint64_t) (q - m.region) > m.region_bytes) return decline("the batch buffers do not fit the scratch region");
-    static const bool timing = strata::env_get("DRAFT_TIMING") != nullptr;   // debug: where this pass's time goes
+    static const bool timing = strata::env_flag_is_1(strata::env_get("DRAFT_TIMING"));   // debug: where this pass's time goes
     if (timing) strata::gpu::stream_sync(m.cs);
     const auto ti0 = Clock::now();
     if (!mtp.idle(err)) return false;   // the drafter's own stream (its graph uploads) before this writes its K/V
@@ -2375,7 +2374,7 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
         m.gemm.bf16(xn16, w_dn, lo, nb, LR, HCN);
         gr_silu(lo, lo16, nb, m.cs);
         m.gemm.bf16(lo16, w_up, gated, nb, HCN, LR);
-        gr_mix_r(Rm, rs, w_hn, gated, mixed, nullptr, nb, m.cs, mixed_h);
+        gr_mix_r(Rm, rs, w_hn, gated, nullptr, nullptr, nb, m.cs, mixed_h);
         // K and V into the drafter's cache, as the prompt path's QSA layers append theirs
         m.gemm.native(mixed_h, mtp.tensor_q8_type("self_attn.k_proj.weight"), w_k, Kc, nb, KV, Nn);
         m.gemm.native(mixed_h, mtp.tensor_q8_type("self_attn.v_proj.weight"), w_v, Vc, nb, KV, Nn);
@@ -3169,8 +3168,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 pt.mark(kPfHcInj, cs);
                 if (!bf16_proj(m.gemm, wi, m.xn16, m.inj, T, si, err, 0, m.xn16_lo)) return false;
                 pt.mark(kPfHcMix, cs);
-                gr_mix_r(m.R, m.xn, (const float*) wn->data, m.gated, m.mixed, m.mixed_bf, T, m.cs, m.mixed_h,
-                         m.mixed_bf_lo);
+                // On half == 0 (GDN / QSA) every consumer reads m.mixed_h or m.mixed_bf; skipping the dead FP32
+                // m.mixed write is bit-exact (upstream 53a9633).
+                gr_mix_r(m.R, m.xn, (const float*) wn->data, m.gated, half == 1 ? m.mixed : nullptr, m.mixed_bf, T,
+                         m.cs, m.mixed_h, m.mixed_bf_lo);
 
                 if (half == 0 && !core::is_qsa_layer(g, l)) {
                     // ======================= GDN =======================
@@ -5827,8 +5828,9 @@ bool Prefill::run_layer_major(const int64_t* tokens, int64_t n, int64_t pos0, st
                     pt.mark(kPfHcInj, cs);
                     if (!bf16_proj(m.gemm, wi, m.xn16, m.inj, T, si, err, 0, m.xn16_lo)) return false;
                     pt.mark(kPfHcMix, cs);
-                    gr_mix_r(m.R, m.xn, (const float*) wn->data, m.gated, m.mixed, m.mixed_bf, T, cs, m.mixed_h,
-                             m.mixed_bf_lo);
+                    // On half == 0 (GDN / QSA) every consumer reads m.mixed_h or m.mixed_bf (upstream 53a9633).
+                    gr_mix_r(m.R, m.xn, (const float*) wn->data, m.gated, half == 1 ? m.mixed : nullptr, m.mixed_bf, T,
+                             cs, m.mixed_h, m.mixed_bf_lo);
                     if (half == 0 && !core::is_qsa_layer(g, l)) {
                         // ======================= GDN (the default path's) =======================
                         const core::WeightRef *wqkv = need(v, "attn_qkv.weight", err), *wg = need(v, "attn_gate.weight", err),

@@ -29,4 +29,10 @@ inline int env_auto(const char* name) noexcept {
     return std::strtol(v, nullptr, 10) != 0 ? 1 : 0;
 }
 
+/// True when an env value explicitly turns a 0/1 flag on (`v != nullptr && v[0] == '1'`), so `=0` parses as off
+/// rather than on (upstream 7b92161).
+inline bool env_flag_is_1(const char* v) noexcept {
+    return v != nullptr && v[0] == '1';
+}
+
 }  // namespace strata

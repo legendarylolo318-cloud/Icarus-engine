@@ -24,7 +24,7 @@ namespace strata::prefill {
 void gr_norm_rs(const float* R, const float* w_norm, float eps, float* rs, uint16_t* xn16, int64_t T, void* stream,
                 uint16_t* xn16_lo = nullptr);
 /// mixed[t, d] = mean_c xn[t,c,d] * sigmoid(gated[t,c,d]), xn = R * rs * w_norm as gr_norm_rs computes it (the same
-/// bits); FP32, BF16 and FP16 (either image may be null).
+/// bits); FP32, BF16 and FP16 (any output image may be null).
 void gr_mix_r(const float* R, const float* rs, const float* w_norm, const float* gated, float* mixed, uint16_t* mixed16,
               int64_t T, void* stream, uint16_t* mixed_h = nullptr, uint16_t* mixed16_lo = nullptr);
 /// F-2 (upstream b046845): gr_write, then gr_norm_rs of the next half (its norm weights) over the rows just written -

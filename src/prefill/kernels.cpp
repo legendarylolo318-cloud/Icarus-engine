@@ -209,7 +209,7 @@ void gr_mix_r(const float* R, const float* rs, const float* w, const float* g, f
             s = sycl::fma(x, sigm(g[j]), s);
         }
         s /= (float) HC;
-        mixed[i] = s;
+        if (mixed) mixed[i] = s;
         if (mixed16) {
             const uint16_t h = bf(s);
             mixed16[i] = h;
