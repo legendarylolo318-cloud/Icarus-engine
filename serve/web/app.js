@@ -2296,6 +2296,23 @@ $("chat").addEventListener("toggle", (e) => {
   if (d.open && body.dataset.pending) { body.textContent = messages[+d.closest(".st-msg").dataset.i].reasoning; delete body.dataset.pending; }
 }, true);
 
+// Qwen4 puts completed reasoning inside the assistant turn. When segments are off (no m.keep), omitting it makes
+// the next prompt diverge from the resident KV cache (upstream a066572). Replay only completed, unchanged, tool-free
+// replies from this in-memory session to the same model and thinking effort.
+const qwen4CacheReplies = new WeakMap();
+function isQwen4Health(h) {
+  return !!h && (h.family === "qwen4" || /^qwen4/i.test(h.model || ""));
+}
+function qwen4CacheKey(h, effort) {
+  return isQwen4Health(h) && h.model && ["low", "medium", "high", "xhigh", "max", "on"].includes(effort)
+    ? JSON.stringify([h.model, effort]) : "";
+}
+function canReplayQwen4Reply(m) {
+  const prev = qwen4CacheReplies.get(m);
+  const key = qwen4CacheKey(health, thinkingChosen(settings));
+  return !!prev && !!key && prev.key === key && prev.text === m.text && prev.reasoning === m.reasoning &&
+         !m.stopped && !m.interrupted && !m.error && !m.fromThinking && !(m.tools || []).length;
+}
 // The messages of the current segment as the API takes them (segments.js): its system note and the exchanges it carries,
 // then its messages, each as it was sent before, so the prompt only grows. `partial`: the answer being written goes too,
 // as far as it got (a round that called the page's own tools goes on).
@@ -2330,7 +2347,7 @@ function assistantMessages(m, partial) {
   // The server leaves such a turn out of the prompt itself (serve/frontend.py, #843); reasoning_content rides along.
   if (!ran.length) {
     const msg = {role: "assistant", content: m.text || ""};
-    if (reasoning && (keep || !m.text)) msg.reasoning_content = reasoning;
+    if (reasoning && (keep || !m.text || canReplayQwen4Reply(m))) msg.reasoning_content = reasoning;
     return [msg];
   }
   const out = [];
@@ -2694,6 +2711,8 @@ async function generateReply(opts = {}) {
     body.xestrata_images = {...(body.xestrata_images === true ? {} : body.xestrata_images), gpu: settings.imageGpu};
   if (health.web_search && $("chat-search").value !== "off") body.web_search_options = {};   // the server's search tools
 
+  const cacheKey = qwen4CacheKey(health, thinkingChosen(settings));
+  let finishReason = null, streamDone = false;
   let firstAt = null, thinkStart = null, usage = null, tokens = 0, frame = 0, overflow = false, handoff = false;
   // the time the server's tools ran (an image made, a search), which tok/s leaves out: the model wrote nothing meanwhile
   let toolMs = 0;
@@ -2752,7 +2771,7 @@ async function generateReply(opts = {}) {
         throw new Error(msg);
       }
       await readReply(r, me.rid, controller.signal, (data) => {
-          if (data === "[DONE]") return;
+          if (data === "[DONE]") { streamDone = true; return; }
           let j;
           try { j = JSON.parse(data); } catch (e) { return; }
           if (j.error) throw replyError(j.error.message || tr("toast.engineError", "the engine reported an error"));
@@ -2767,7 +2786,9 @@ async function generateReply(opts = {}) {
             // an interjection waited for a running tool: it has its result now, so the answer can stop
             if (me.cutAfterTool && !me.cut && !(m.tools || []).some((t) => t.state === "running")) { me.cut = true; stopReply(me); }
           }
-          const d = (j.choices && j.choices[0] && j.choices[0].delta) || {};
+          const choice = j.choices && j.choices[0];
+          if (choice && choice.finish_reason) finishReason = choice.finish_reason;
+          const d = (choice && choice.delta) || {};
           const lastTool = m.tools && m.tools.length ? m.tools[m.tools.length - 1] : null;   // a new round after a tool
           if (d.reasoning_content) {
             if (!firstAt) firstAt = performance.now();
@@ -2811,6 +2832,10 @@ async function generateReply(opts = {}) {
   }
   const cut = me.cut;                                        // an interjection ended it: kept as written, marked interrupted
   if (cut) m.interrupted = true;
+  if (cacheKey && streamDone && finishReason === "stop" && !m.stopped && !m.interrupted &&
+      !m.error && m.text && m.reasoning && !(m.tools || []).length) {
+    qwen4CacheReplies.set(m, {key: cacheKey, text: m.text, reasoning: m.reasoning});
+  }
   if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
   const n = tokens || (usage ? usage.completion_tokens : null);
   if (usage) settleTurn(m, usage, msgs);
