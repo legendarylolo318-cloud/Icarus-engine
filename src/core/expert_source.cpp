@@ -1897,17 +1897,18 @@ uint64_t FileExpertSource::drop_cached_pages(const std::function<bool(int64_t, i
 #if defined(__linux__)
     if (!direct_.empty()) return 0;   // unbuffered reads: no page cache to give back
     const uint64_t page = (uint64_t) sysconf(_SC_PAGESIZE);
-    uint64_t released = 0;
-    // the whole pages of [p, p + n): a page that also holds a neighbouring blob stays (that neighbour may be kept)
-    auto drop = [&](const uint8_t* p, uint64_t n, int fd, uint64_t off) {
-        if (p == nullptr) return;
-        const uint64_t a = ((uint64_t) (uintptr_t) p + page - 1) & ~(page - 1);
-        const uint64_t b = ((uint64_t) (uintptr_t) p + n) & ~(page - 1);
-        if (b <= a) return;
-        if (madvise((void*) (uintptr_t) a, (size_t) (b - a), MADV_DONTNEED) != 0) return;
-        if (fd >= 0) (void) posix_fadvise(fd, (off_t) (off + (a - (uint64_t) (uintptr_t) p)), (off_t) (b - a), POSIX_FADV_DONTNEED);
-        released += b - a;
+    if (page == 0) return 0;
+    // Collect dropped (fd, base, file_off, len) spans, then sort and coalesce contiguous spans per mapping before
+    // inward page-alignment (upstream 8aadbbc): reclaims boundary pages shared only between adjacent dropped experts
+    // and cuts madvise/posix_fadvise syscalls without disturbing any page shared with a kept neighbour.
+    struct Range {
+        int fd;
+        const uint8_t* base;
+        uint64_t off;
+        uint64_t len;
     };
+    std::vector<Range> spans;
+    spans.reserve((size_t) (n_layers_ * n_expert_ * (role_ptr_.empty() ? 1 : 3)));
     const auto& layout = strata::kernels::cpu::expert_layout();
     for (int64_t l = 0; l < n_layers_; ++l)
         for (int64_t e = 0; e < n_expert_; ++e) {
@@ -1920,13 +1921,43 @@ uint64_t FileExpertSource::drop_cached_pages(const std::function<bool(int64_t, i
                     const uint8_t* p = role_ptr_[i] + (size_t) ((uint64_t) e * per);
                     const size_t f = (size_t) role_file_[i];
                     if (f >= maps_.size() || maps_[f].base == nullptr) continue;
-                    drop(p, per, maps_[f].fd, (uint64_t) (p - maps_[f].base));
+                    spans.push_back({maps_[f].fd, maps_[f].base, (uint64_t) (p - maps_[f].base), per});
                 }
             } else if (const uint8_t* b = mapped_blob(l, e)) {   // experts.bin
                 const uint64_t n = layout.mixed() ? layout.blob_bytes(l, e) : layer_blob_bytes_[(size_t) l];
-                drop(b, n, fd_, (uint64_t) (b - base_));
+                spans.push_back({fd_, base_, (uint64_t) (b - base_), n});
             }
         }
+    if (spans.empty()) return 0;
+    std::sort(spans.begin(), spans.end(), [](const Range& a, const Range& b) {
+        if (a.fd != b.fd) return a.fd < b.fd;
+        if (a.base != b.base) return a.base < b.base;
+        return a.off < b.off;
+    });
+    std::vector<Range> merged;
+    merged.reserve(spans.size() / 64 + 16);
+    for (const Range& r : spans) {
+        if (!merged.empty() && merged.back().fd == r.fd && merged.back().base == r.base &&
+            r.off <= merged.back().off + merged.back().len) {
+            const uint64_t end = std::max(merged.back().off + merged.back().len, r.off + r.len);
+            merged.back().len = end - merged.back().off;
+        } else {
+            merged.push_back(r);
+        }
+    }
+    uint64_t released = 0;
+    for (const Range& r : merged) {
+        const uint8_t* p = r.base + (size_t) r.off;
+        const uint64_t a = ((uint64_t) (uintptr_t) p + page - 1) & ~(page - 1);
+        const uint64_t b = ((uint64_t) (uintptr_t) (p + (size_t) r.len)) & ~(page - 1);
+        if (b <= a) continue;
+        const uint64_t len = b - a;
+        if (madvise((void*) (uintptr_t) a, (size_t) len, MADV_DONTNEED) != 0) continue;
+        if (r.fd >= 0)
+            (void) posix_fadvise(r.fd, (off_t) (r.off + (a - (uint64_t) (uintptr_t) p)), (off_t) len,
+                                 POSIX_FADV_DONTNEED);
+        released += len;
+    }
     return released;
 #else
     (void) keep;
