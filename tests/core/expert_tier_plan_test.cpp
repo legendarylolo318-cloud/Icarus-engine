@@ -118,6 +118,19 @@ int main() {
         const size_t got = tier_slots_within(slots, limit);
         check(got == left.size(), "slots within", (long long) got, (long long) left.size());
     }
+    // ---- cap_auto_cache_slots (upstream 0214a13): never allocate phantom slots past n_layers * n_expert
+    check(cap_auto_cache_slots(14357, 0, 10240) == 10240, "cap profile-less full-VRAM", cap_auto_cache_slots(14357, 0, 10240), 10240);
+    check(cap_auto_cache_slots(6000, 0, 10240) == 6000, "cap profile-less partial-VRAM", cap_auto_cache_slots(6000, 0, 10240), 6000);
+    check(cap_auto_cache_slots(14357, 4096, 10240) == 4096, "cap smaller profile wins", cap_auto_cache_slots(14357, 4096, 10240), 4096);
+    check(cap_auto_cache_slots(14357, 10240, 10240) == 10240, "cap full profile", cap_auto_cache_slots(14357, 10240, 10240), 10240);
+    check(cap_auto_cache_slots(14357, 0, 0) == 14357, "cap unknown model count", cap_auto_cache_slots(14357, 0, 0), 14357);
+    check(cap_auto_cache_slots(0, 0, 10240) == 0 && cap_auto_cache_slots(-5, 0, 10240) == 0, "cap non-positive", 0, 0);
+    // ---- env_flag_is_1 (upstream 7b92161): explicit "=0" parses as off
+    check(!strata::env_flag_is_1(nullptr), "env_flag_is_1(nullptr)", 0, 0);
+    check(!strata::env_flag_is_1(""), "env_flag_is_1(empty)", 0, 0);
+    check(!strata::env_flag_is_1("0"), "env_flag_is_1(0)", 0, 0);
+    check(!strata::env_flag_is_1("2"), "env_flag_is_1(2)", 0, 0);
+    check(strata::env_flag_is_1("1"), "env_flag_is_1(1)", 1, 1);
     std::printf("expert_tier_plan: %s\n", failed ? "FAIL" : "PASS");
     return failed ? 1 : 0;
 }

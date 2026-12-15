@@ -5734,6 +5734,8 @@ int main(int argc, char** argv) {
                              : 160 + (o.prefill_chunk * 680) / 1024)
                 : 0;
         const int64_t blob = (int64_t) strata::kernels::cpu::expert_layout().max_blob;
+        const int64_t model_experts =
+            (g.n_layers > 0 && g.n_expert > 0) ? (int64_t) g.n_layers * (int64_t) g.n_expert : 0;
         int64_t mtp_bind = 0, reserve = 0, slots = 0, lat_rings = 0;
         // past XESTRATA_VRAM_LIMIT_MIB: how far, where the free memory reads 0 (an 8 GB limit on the B70: the D/U's
         // and the drafter's steps changed nothing the sizing saw, and the shortfall was understated)
@@ -5777,7 +5779,8 @@ int main(int argc, char** argv) {
             if (native_pack && (o.expert_cache_per_layer || !profile.empty()))
                 slots = std::min<int64_t>(slots, ((int64_t) free_b - blas_bytes - over_b -
                                                   (((int64_t) o.vram_reserve_mib << 20) + pipe_first)) / blob);
-            if (!profile.empty()) slots = std::min<int64_t>(slots, (int64_t) profile.size());
+            if (slots > 0)
+                slots = strata::core::cap_auto_cache_slots(slots, (int64_t) profile.size(), model_experts);
         };
         // a slot count for the log: below zero, the MiB the cache is short of its first slot
         auto slots_text = [&](int64_t s) {
@@ -5882,7 +5885,7 @@ int main(int argc, char** argv) {
                     int64_t s2 = ((int64_t) free_b - over_b - taken) / blob;
                     // not below the slots a working cache needs (s2 >= min_slots: r leaves them)
                     s2 = std::max<int64_t>(min_slots, s2);
-                    if (!profile.empty()) s2 = std::min<int64_t>(s2, (int64_t) profile.size());
+                    s2 = strata::core::cap_auto_cache_slots(s2, (int64_t) profile.size(), model_experts);
                     std::fprintf(stderr, "icarus generate: expert cache auto: the %d MiB reserve leaves too few "
                                          "slots on this card (a working cache needs %lld): a %d MiB reserve instead -> "
                                          "%lld slots\n", o.vram_reserve_mib, (long long) min_slots, r, (long long) s2);

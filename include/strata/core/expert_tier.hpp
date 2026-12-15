@@ -174,6 +174,17 @@ inline TierRoom plan_tier_room(uint64_t free_b, uint64_t total_b, uint64_t windo
     return t;
 }
 
+/// Upper bound on automatic expert-cache slots (`--expert-cache auto`): capped by the loaded profile when present,
+/// and never above the model's total `(layer, expert)` count (`n_layers * n_expert`).  Without the model cap, a
+/// profile-less pack on a card where all experts fit allocates phantom slots that can never be filled, wasting VRAM
+/// (upstream 0214a13).
+inline int64_t cap_auto_cache_slots(int64_t slots, int64_t profile_slots, int64_t model_experts) {
+    if (slots <= 0) return 0;
+    if (profile_slots > 0 && slots > profile_slots) slots = profile_slots;
+    if (model_experts > 0 && slots > model_experts) slots = model_experts;
+    return slots;
+}
+
 /// How many slots of a tier of `budget` bytes each layer takes, from its profile (`prior`, (layer, expert) pairs in
 /// rank order): Qwen3.8-Flash-Next's fill (generate.cpp), the pairs in their order over all the layers while the bytes
 /// last (`bytes(l)` a layer's expert, `local(l)` the layers this tier holds), then the rest of the bytes the layers in
