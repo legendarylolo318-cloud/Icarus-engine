@@ -2613,6 +2613,50 @@ def helper_engine(a) -> None:
     prepare_engine(a, gpu)
 
 
+def engine_shape(a) -> None:
+    """--engine-shape <geometry> from the Models tab's Build button on a model of another shape (a Qwen4-35B-A3B,
+    whose run config points at engine-<geometry>/icarus-engine): compile that shape's text engine - build_engine's
+    shaped branch - with the compiler the installed engine was built with, one this PC picks when there is no engine
+    to record it from, after the same checks a model's setup makes.  No model is chosen, downloaded or started, no
+    run config is written, and no service is touched."""
+    global GPU_PICK
+    geo = str(a.engine_shape or "").strip()
+    if not (GEOMETRY_DIR / f"{geo}.hpp").exists():
+        fail(f"the engine has no build for the shape {geo}",
+             f"a shape is a header in {GEOMETRY_DIR.relative_to(ROOT)}, added with the engine's source")
+    if PACKAGED:
+        fail(f"the package's engine is compiled for Qwen3.8-Flash-Next's shape, not {geo}",
+             "install Icarus from its source, which compiles an engine for the shape")
+    step(1, "checking your PC")
+    found = gpus()
+    if found:
+        a.gpu = choose_gpus(a, found)[0]
+        GPU_PICK = a.gpu
+        gpu = gpu_info(a.gpu)
+        ok(f"GPU: {gpu['name']}, {gpu['vram_gb']:.0f} GB VRAM, PCI {gpu['pci']}")
+        if gpu.get("vendor") == "amd" and not os.access("/dev/kfd", os.R_OK | os.W_OK):
+            fail("no access to the GPU's compute device (/dev/kfd)",
+                 "add yourself to the render group (sudo usermod -aG render $USER), log out and in, and run it again")
+        check_build_packages({gpu["vendor"]}, license_mode(a))
+        if gpu["render"] is None or not os.access(gpu["render"], os.R_OK | os.W_OK):
+            fail(f"no access to the GPU ({gpu['render'] or 'no render node'})",
+                 "add yourself to the render group (sudo usermod -aG render $USER), log out and in, and run it again")
+    else:                                              # no GPU: the engine compiles for the CPU alone
+        gpu = {"name": "none", "cpu": True, "vram_gb": 0.0, "pci": None, "vendor": None, "count": 0}
+        ok("GPU: none found: the engine compiles for the CPU")
+    comp = None
+    stamp = ROOT / "engine" / "BUILD.json"               # the compiler the installed engine was built with
+    if stamp.exists():
+        try:
+            comp = recorded_compiler(json.loads(stamp.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            comp = None
+    if comp is None:
+        comp = choose_compiler(a, gpu)
+    build_engine(get_llama_cpp(), comp, data_folder_path(a.data_dir, load_settings()), geo)
+    ok(f"engine for the shape {geo}: {ROOT / f'engine-{geo}' / EXE}")
+
+
 def helper_action(a) -> int:
     """--helper: this PC as another PC's helper."""
     if not WIN and not net_helper.has_systemd():
@@ -11573,6 +11617,9 @@ def main() -> int:
     ap.add_argument("--engine-only", action="store_true",
                     help="compile the engine for this PC's GPUs and stop - no model is chosen, downloaded or "
                          "started, and no service is touched (what the Models tab's Build engine button runs)")
+    ap.add_argument("--engine-shape", metavar="GEOMETRY",
+                    help="compile the text engine for one model shape (engine-<geometry>/) and stop - what the "
+                         "Models tab's Build engine button runs for a model of another shape (a Qwen4-35B-A3B)")
     ap.add_argument("--update", action="store_true",
                     help="update the engine, Python packages and model settings as a start would, without starting "
                          "the model (update.sh runs it after a git pull)")
@@ -11696,6 +11743,9 @@ def main() -> int:
         return print_packages(a.packages, a.license or "contrib")
     if a.engine_only:                            # the Models tab's Build button: compile only, no model, no service
         helper_engine(a)
+        return 0
+    if a.engine_shape:                           # the Models tab's Build button on a model of another shape
+        engine_shape(a)
         return 0
     if a.helper == "start":                            # `helper`: on, then the pairing code
         a.helper = "on"

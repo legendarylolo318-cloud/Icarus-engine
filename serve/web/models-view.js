@@ -36,8 +36,9 @@
     engine: null,        // GET engine/status: {built, version, building, job} - the "engine is not built" notice
     engineJob: null,     // the engine build job's id while one runs (null = none); polled at wizard/build/<id>
     engineJobData: null, // that job's last job_view: {state, progress, error, lines}
+    shapeJob: null,      // {id, job} - a model of another shape's engine build (id + its wizard/build job)
   };
-  let pollTimer = null, jobTimer = null, jobsFetching = false, swapTimer = null, engineTimer = null;
+  let pollTimer = null, jobTimer = null, jobsFetching = false, swapTimer = null, engineTimer = null, shapeTimer = null;
 
   const has = (o) => o != null && typeof o === "object" && !Array.isArray(o);
   const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
@@ -67,11 +68,11 @@
     return data;
   }
 
-  async function refresh() {
+  async function refresh(rescan) {
     if (!ensure() || state.fetching || document.hidden) return;
     state.fetching = true;
     try {
-      const r = await api("models/registry", {headers: headers()});
+      const r = await api("models/registry" + (rescan ? "?rescan" : ""), {headers: headers()});
       state.models = Array.isArray(r.models) ? r.models.filter(has) : [];
       state.active = r.active == null ? null : r.active;
       state.loaded = true; state.error = ""; state.fails = 0;
@@ -403,6 +404,57 @@
     try { await post("engine/build/cancel", {}); } catch (e) { /* the poll reports the job's end */ }
   }
 
+  // ------------------------------------------------------------------ a model of another shape's engine build
+  // A Qwen4-35B-A3B (or any model whose run config names a shape of its own) needs engine-<geometry>/, which
+  // --engine-only does not compile.  POST models/build-engine -> serve/engine_build.py -> setup.py
+  // --engine-shape <geometry>; its job is polled at wizard/build/<id> like the engine notice's, and the row's
+  // Build button drives it.  Only one build runs at a time (wizard_build's guard), so one job is tracked.
+  function shapeModelName(id) {
+    const m = state.models.find((x) => String(x.id) === String(id));
+    return (m && m.title) || id || tr("models.engine-shape.thisModel", "this model");
+  }
+
+  function startShapePoll() {
+    stopShapePoll();
+    shapeTimer = setInterval(async () => {
+      if (!state.shapeJob) { stopShapePoll(); return; }
+      try {
+        const j = await api("wizard/build/" + encodeURIComponent(state.shapeJob.job), {headers: headers()});
+        if (!state.shapeJob) return;
+        if (j.state === "done" || j.state === "failed") {
+          const name = shapeModelName(state.shapeJob.id);
+          const okDone = j.state === "done";
+          state.shapeJob = null;
+          stopShapePoll();
+          await refresh(true);                       // rescan: the row's engine_built flips at once
+          if (okDone) toast("success", tr("models.engine-shape.done", "Built the engine for {name}", {name}));
+          else toast("error", tr("models.engine-shape.failed", "The engine for {name} could not be built", {name}), errText(j && j.error));
+        }
+      } catch (e) { /* a flaky poll keeps the last state; the next tick tries again */ }
+    }, 1600);
+  }
+
+  function stopShapePoll() {
+    if (shapeTimer) { clearInterval(shapeTimer); shapeTimer = null; }
+  }
+
+  async function buildShapeEngine(id) {
+    if (state.shapeJob || state.engineJob) {
+      toast("warn", tr("models.engine-shape.busy", "A build is already running; wait for it to finish"));
+      return;
+    }
+    try {
+      const r = await post("models/build-engine", {id});
+      state.shapeJob = {id: String(id), job: r.job || null};
+      renderTable();
+      if (state.shapeJob.job) startShapePoll();
+      else state.shapeJob = null;
+    } catch (e) {
+      state.shapeJob = null;
+      toast("error", tr("models.engine-shape.failed.start", "The engine build could not start"), errText(e));
+    }
+  }
+
   function renderEngineJob() {
     const eng = state.engine || {};
     const j = state.engineJobData;
@@ -481,17 +533,31 @@
       `<div>${esc(m.quant || "–")}</div>` +
       (sizeParts.length ? `<div class="muted mv-sub" title="${esc(sizeParts.join(" · "))}">${esc(sizeMain)}</div>` : "");
 
-    const act = (kind, text, tip) =>
+    const act = (kind, text, tip, off) =>
       `<button type="button" class="st-btn st-btn--secondary mv-btn" data-act="${kind}" data-id="${esc(id)}"` +
-      `${busy ? " disabled" : ""} title="${esc(tip)}">${esc(text)}</button>`;
+      `${busy || off ? " disabled" : ""} title="${esc(tip)}">${esc(text)}</button>`;
     const btns = [];
     const unconfigured = m.configured === false && status !== "loaded" && status !== "loading";
+    // a model of another shape (a Qwen4-35B-A3B) whose text engine is not on this PC yet: the row offers its
+    // build, and Load stays disabled until it is - loading would only answer the swap's "engine does not exist"
+    const needsEngine = m.configured === true && m.engine_built === false && !!m.geometry && m.geometry !== "flash_next";
+    const buildingEngine = !!(state.shapeJob && String(state.shapeJob.id) === id);
     if (unconfigured) {
       // no run config exists yet: Load and Switch would both answer the 501 naming setup.py, so the row
       // offers the one action that can succeed - building the config (the server re-checks before running)
       btns.push(act("setup", tr("models.setup", "Set up"), tr("models.setup.tip", "Create this model's run config so it can be loaded - runs setup.py with --yes --no-start")));
     } else {
-      if (status !== "loaded" && status !== "loading") btns.push(act("load", tr("models.load", "Load"), tr("models.load.tip", "Load this model into memory")));
+      if (status !== "loaded" && status !== "loading") {
+        if (needsEngine) {
+          btns.push(act("engine-shape",
+            buildingEngine ? tr("models.engine-shape.building", "Building…") : tr("models.engine-shape.build", "Build engine"),
+            tr("models.engine-shape.tip", "Compile the engine for this model's shape - no model is downloaded or started"),
+            buildingEngine));
+          btns.push(act("load", tr("models.load", "Load"), tr("models.load.needEngine", "Load is unavailable until this model's engine is built"), true));
+        } else {
+          btns.push(act("load", tr("models.load", "Load"), tr("models.load.tip", "Load this model into memory")));
+        }
+      }
       if (status === "loaded" || status === "loading") btns.push(act("unload", tr("models.unload", "Unload"), tr("models.unload.tip", "Unload the running model")));
       if (!isActive) btns.push(act("switch", tr("models.switch", "Switch"), tr("models.switch.tip", "Make this the active model")));
     }
@@ -555,7 +621,9 @@
       state.active, state.loaded, state.error, state.query, [...state.collapsed].sort(),
       rows.map((m) => [String(m.id), m.status, has(m.fit) ? m.fit.fits : null,
                        m.fit ? m.fit.predicted_tps : null, m.fit ? m.fit.predicted_tps_helper : null,
-                       state.pending.has(String(m.id)), m.configured === false]),
+                       state.pending.has(String(m.id)), m.configured === false,
+                       m.configured === true && m.engine_built === false && !!m.geometry && m.geometry !== "flash_next",
+                       !!(state.shapeJob && String(state.shapeJob.id) === String(m.id))]),
     ]);
     if (sig === state.sig) return;
     state.sig = sig;
@@ -763,6 +831,7 @@
       return;
     }
     if (kind === "setup") { openSetup(m); return; }   // the card's confirm POSTs; nothing runs before that
+    if (kind === "engine-shape") { buildShapeEngine(id); return; }   // a polled background job, not a pending action
     if (state.swapping) {   // the server is re-execing into another model: these POSTs would answer 409
       toast("info", tr("models.swapping.wait", "The server is already restarting; wait for it to come back."));
       return;

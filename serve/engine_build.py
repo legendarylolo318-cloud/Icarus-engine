@@ -9,6 +9,10 @@ makes), and POST /engine/build runs `setup.py --engine-only --yes` as a wizard b
 (serve/wizard_build.py: one job at a time, its log streamed by GET /wizard/build/log, cancelable through
 POST /engine/build/cancel) - the engine compile alone: no model is chosen, downloaded or started, and no
 service is touched.  The page polls GET /wizard/build/<job> like the wizard's Build step does.
+
+A model of another shape (a Qwen4-35B-A3B) needs its own text engine, engine-<geometry>/, which --engine-only
+does not compile.  POST /models/build-engine {"geometry": …} runs `setup.py --engine-shape <geometry> --yes`
+the same way, for the one shape a model's run config names (net_pool.model_shape resolves it from the id).
 """
 from __future__ import annotations
 
@@ -51,3 +55,22 @@ def start(body) -> tuple:
     """POST /engine/build: the engine compile as a build job.  200 {"ok": True, "job": ...}, 409 while another
     build runs (the wizard's or an earlier one here)."""
     return wizard_build.start_build(body if isinstance(body, dict) else {}, {"command": build_argv()})
+
+
+def shape_argv(geometry: str) -> list:
+    """The compile-only command POST /models/build-engine runs for a model of another shape: setup.py's
+    --engine-shape <geometry> - that shape's text engine, engine-<geometry>/, with the installed engine's
+    compiler.  No model is chosen, downloaded or started, no run config is written, no service is touched."""
+    return [sys.executable, str(ROOT / "setup.py"), "--engine-shape", geometry, "--yes"]
+
+
+def start_shape(body) -> tuple:
+    """POST /models/build-engine {"geometry": …} (the shape the route resolved from a model's id through
+    net_pool.model_shape): the shape's engine compile as a build job.  200 {"ok": True, "job": …}, 400 without
+    a geometry, 409 while another build runs (the wizard's, the global one, or an earlier shape's)."""
+    req = body if isinstance(body, dict) else {}
+    geo = str(req.get("geometry") or "").strip()
+    if not geo:
+        return 400, {"ok": False, "error": {"message":
+            "send {\"geometry\": …} - the shape of a model whose engine is missing"}}
+    return wizard_build.start_build(req, {"command": shape_argv(geo)})

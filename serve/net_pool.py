@@ -574,13 +574,26 @@ def _scan(svc, cfg, st, roots):
 
 def _mark_configured(svc, rows) -> None:
     """Each row gains `configured`: whether a run config for it already exists (router_swap.find_config_for -
-    the same match POST /models/load uses).  The Models tab offers Set up only for the rows that lack one,
-    and hides the action when the check itself failed (flag left off the row)."""
+    the same match POST /models/load uses).  A configured row also gains `geometry` (the model's shape, custom.
+    geometry - null for the plain and flash_next shapes that share the engine) and `engine_built`: whether the
+    engine its config names (cfg["exe"]) is on this PC.  A model of another shape whose engine is missing is what
+    POST /models/build-engine compiles.  The Models tab offers Set up only for the rows that lack a config and
+    Build engine only for a configured row whose shaped engine is gone; both hide when the check itself failed
+    (flags left off the row)."""
     try:
         from serve import router_swap                    # function level: net_pool <-> router_swap, one way
         folder = router_swap.config_dir(svc)
         for row in rows:
-            row["configured"] = router_swap.find_config_for(row, folder) is not None
+            cfg_path = router_swap.find_config_for(row, folder)
+            row["configured"] = cfg_path is not None
+            row["geometry"] = None
+            row["engine_built"] = None          # not applicable until there is a config to name an engine
+            if cfg_path is not None:
+                cfg = router_swap.read_config(cfg_path)
+                custom = cfg.get("custom") if isinstance(cfg.get("custom"), dict) else {}
+                row["geometry"] = custom.get("geometry")
+                exe = str(cfg.get("exe") or "")
+                row["engine_built"] = bool(exe) and Path(exe).exists()
     except Exception:                                              # noqa: BLE001 - a registry scan never raises
         pass
 
@@ -1029,6 +1042,26 @@ def _run_setup(jid: str, argv: list, hooks: dict) -> None:
         why = (f"setup.py did not finish: it said nothing for {int(timeout) // 60} minutes "
                "and was stopped") if killed["flag"] else (fail_text or last or f"setup.py exited with {code}")
         _set_job(jid, state="error", error=why[:300], log=tail)
+
+
+def model_shape(svc, cfg, mid):
+    """The shape POST /models/build-engine compiles for a model id: its run config's custom.geometry.
+    -> (geometry, None) when the model has a config naming a shape of its own, else (None, reason): the model is
+    unknown, has no run config (Set up builds one, engine included), or names no shape (the shared engine the
+    Models tab's Build button already covers)."""
+    from serve import router_swap                    # function level: net_pool <-> router_swap, one way
+    reg = registry(svc, cfg)
+    row = next((m for m in reg["models"] if m.get("id") == mid), None)
+    if row is None:
+        return None, f"no model {mid} in the registry (moved or deleted?)"
+    cfg_path = router_swap.find_config_for(row, router_swap.config_dir(svc))
+    if cfg_path is None:
+        return None, f"{row.get('title') or mid} has no run config yet - Set up builds one, engine included"
+    custom = router_swap.read_config(cfg_path).get("custom")
+    geo = custom.get("geometry") if isinstance(custom, dict) else None
+    if not geo or geo == "flash_next":
+        return None, f"{row.get('title') or mid} uses the shared engine, which the Models tab builds on its own"
+    return geo, None
 
 
 def model_setup(svc, cfg, body, hooks=None):
