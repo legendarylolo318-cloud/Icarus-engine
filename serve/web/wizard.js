@@ -696,6 +696,9 @@
 
   async function autoOpen() {
     if (autoOpened) return;
+    // the first-choice window decides first: while it is up (or its state not yet known) the wizard waits,
+    // and a "start fresh" answer opens it directly (serve/web/first-choice.js)
+    if (window.IcarusFirstChoice && window.IcarusFirstChoice.blocksAutoOpen && window.IcarusFirstChoice.blocksAutoOpen()) return;
     autoOpened = true;
     if (remember("skipped") === "1" || remember("done")) return;      // already run or dismissed once
     try {

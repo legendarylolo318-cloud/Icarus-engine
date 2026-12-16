@@ -1090,6 +1090,8 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 <!-- Part D / E overlay roots (UI_CONTRACT §3): wizard.js renders into #wizard-root, modals.js into #modal-root -->
 <div id="wizard-root" hidden></div>
 <div id="modal-root" hidden></div>
+<!-- the first-run "existing configuration?" window (serve/web/first-choice.js) -->
+<div id="first-choice-root" hidden></div>
 <script src="web/i18n.js"></script>
 <script src="web/preview.js"></script>
 <script src="web/math.js"></script>
@@ -1103,6 +1105,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 <!-- Part F (shell): the remake's view modules, in the contract's order (UI_CONTRACT §3) -->
 <script src="web/models-view.js"></script>
 <script src="web/monitor-extras.js"></script>
+<script src="web/first-choice.js"></script>
 <script src="web/wizard.js"></script>
 <script src="web/modals.js"></script>
 </body>

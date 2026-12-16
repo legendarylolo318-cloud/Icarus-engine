@@ -8172,6 +8172,49 @@ def installed_size(family: str, names: list, have: list) -> str | None:
     return None
 
 
+def first_choice_file() -> Path:
+    """The first-run choice's state file - the web UI's window reads and writes it through the server
+    (serve/first_choice.py); setup.py reads the decision and writes the pending marker."""
+    return CONF / "first-choice.json"
+
+
+def first_choice_read() -> dict:
+    """The choice state, or {} - a missing or broken file reads as "nothing decided yet"."""
+    try:
+        d = json.loads(first_choice_file().read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_first_choice_pending(prev: Path, ch: dict) -> bool:
+    """Mark this copy as waiting for the web UI's first-choice decision about the earlier install at `prev`:
+    the marker carries what the server's adoption job needs to set this copy up the same way.  True when the
+    marker is in place (written now or already there); False when the config folder cannot be written - the
+    caller then falls back to adopting as before, since a gate nobody can answer would only wedge the start."""
+    try:
+        d = first_choice_read()
+        if d.get("pending") or d.get("decision"):
+            return True                      # already marked (or decided): nothing to write
+        files = None
+        try:
+            cfg = json.loads(prev.read_text(encoding="utf-8-sig"))
+            custom = cfg.get("custom") if isinstance(cfg, dict) else None
+            if isinstance(custom, dict) and isinstance(custom.get("files"), list):
+                files = [str(f) for f in custom["files"] if f][:1]
+        except (OSError, ValueError):
+            files = None
+        CONF.mkdir(parents=True, exist_ok=True)
+        write_private(first_choice_file(), json.dumps(
+            {"pending": {"path": str(prev), "model": ch.get("model"), "family": ch.get("family"),
+                         "context": ch.get("context"), "kv": ch.get("kv"), "vision": ch.get("vision"),
+                         "files": files or None},
+             "at": time.time()}, ensure_ascii=False))
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def choices_from_config(cfg_path: Path) -> dict:
     """The setup answers a config was written with (family, size, context, KV, images, projection, network)."""
     cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
@@ -11455,6 +11498,9 @@ def main() -> int:
                     help="first launch: answer the setup questions in the terminal instead of coming up as the "
                          "router shell for the web UI's first-run wizard (the --setup flow)")
     ap.add_argument("--no-start", action="store_true", help="install only, do not start the model")
+    ap.add_argument("--engine-only", action="store_true",
+                    help="compile the engine for this PC's GPUs and stop - no model is chosen, downloaded or "
+                         "started, and no service is touched (what the Models tab's Build engine button runs)")
     ap.add_argument("--update", action="store_true",
                     help="update the engine, Python packages and model settings as a start would, without starting "
                          "the model (update.sh runs it after a git pull)")
@@ -11576,6 +11622,9 @@ def main() -> int:
             ap.error(f"--gpu takes a GPU number as --check lists them, e.g. --gpu 0, not {a.gpu!r}")
     if a.packages is not None:
         return print_packages(a.packages, a.license or "contrib")
+    if a.engine_only:                            # the Models tab's Build button: compile only, no model, no service
+        helper_engine(a)
+        return 0
     if a.helper == "start":                            # `helper`: on, then the pairing code
         a.helper = "on"
         if code := helper_action(a):
@@ -11653,29 +11702,46 @@ def main() -> int:
             ch = choices_from_config(prev)
             if ch["model"]:
                 model = re.sub(r"^(?:xe)?strata-", "", prev.stem)   # xestrata-<model>.json, or an older strata-
-                say(f"  Found your earlier install in {prev.parent} ({model}): setting up this "
-                    "copy the same way - the model files are reused, nothing big is downloaded.")
-                a.family, a.model, a.context = ch["family"], ch["model"], a.context or ch["context"]
-                adopted = prev
-                a.kv = a.kv or ch["kv"]
-                a.vision = a.vision or ch["vision"]
-                a.experimental_speed_projection = a.experimental_speed_projection or ch["esp"]
-                a.host, a.api_key = a.host or ch["host"], a.api_key or ch["api_key"]
-                a.port = a.port or ch["port"]
-                if a.vram_reserve_mib is None:          # #493: an explicit reserve set up before
-                    a.vram_reserve_mib = ch.get("vram_reserve_mib")
-                if a.ram_reserve_gib is None:
-                    a.ram_reserve_gib = ch.get("ram_reserve_gib")
-                if a.net_helper is None and ch.get("net_helper"):
-                    a.net_helper, a.net_helper_insecure = ch["net_helper"], ch["net_helper_insecure"]
-                by_pci = {x["pci"]: x["index"] for x in gpus()}
-                if ch.get("split_pci") and all(pci in by_pci for pci in ch["split_pci"]):
-                    # a layer split: set up across the same cards again
-                    a.gpus = a.gpus or ",".join(str(by_pci[pci]) for pci in ch["split_pci"])
-                    a.layer_split = a.layer_split or ch.get("layer_split")
+                dec = first_choice_read().get("decision")
+                dec = dec if isinstance(dec, dict) else None
+                gated = False
+                if dec is None and not a.yes and sys.stdin.isatty():
+                    # The web UI's first-choice window decides first (serve/first_choice.py): a copy with no
+                    # config of its own no longer adopts an earlier install silently - the engine compile and
+                    # model prep that came with it happened before the server ever answered.  The marker says
+                    # "waiting" and the router shell below comes up with it, waiting too.  --yes and a
+                    # non-interactive start keep adopting: nobody is there to answer.
+                    gated = write_first_choice_pending(prev, ch)
+                if gated:
+                    say(f"  Found your earlier install in {prev.parent} ({model}).")
+                    say("  Answer in the web UI - use it, or start fresh - and nothing is built or")
+                    say("  installed until you do.  This copy starts as a router shell meanwhile.")
+                elif dec is not None and dec.get("choice") == "fresh":
+                    say(f"  Starting fresh: the earlier install in {prev.parent} is left untouched.")
                 else:
-                    a.gpu = a.gpu if a.gpu is not None else ch.get("gpu")
-                a.yes = True
+                    say(f"  Found your earlier install in {prev.parent} ({model}): setting up this "
+                        "copy the same way - the model files are reused, nothing big is downloaded.")
+                    a.family, a.model, a.context = ch["family"], ch["model"], a.context or ch["context"]
+                    adopted = prev
+                    a.kv = a.kv or ch["kv"]
+                    a.vision = a.vision or ch["vision"]
+                    a.experimental_speed_projection = a.experimental_speed_projection or ch["esp"]
+                    a.host, a.api_key = a.host or ch["host"], a.api_key or ch["api_key"]
+                    a.port = a.port or ch["port"]
+                    if a.vram_reserve_mib is None:          # #493: an explicit reserve set up before
+                        a.vram_reserve_mib = ch.get("vram_reserve_mib")
+                    if a.ram_reserve_gib is None:
+                        a.ram_reserve_gib = ch.get("ram_reserve_gib")
+                    if a.net_helper is None and ch.get("net_helper"):
+                        a.net_helper, a.net_helper_insecure = ch["net_helper"], ch["net_helper_insecure"]
+                    by_pci = {x["pci"]: x["index"] for x in gpus()}
+                    if ch.get("split_pci") and all(pci in by_pci for pci in ch["split_pci"]):
+                        # a layer split: set up across the same cards again
+                        a.gpus = a.gpus or ",".join(str(by_pci[pci]) for pci in ch["split_pci"])
+                        a.layer_split = a.layer_split or ch.get("layer_split")
+                    else:
+                        a.gpu = a.gpu if a.gpu is not None else ch.get("gpu")
+                    a.yes = True
     global GPU_PICK
     # starting an installed model: --gpus 0,2 (or all) saves those cards for it and starts on them (it used to start
     # on the first one alone unless given with --setup), --gpu N runs this start on one card; neither: the saved

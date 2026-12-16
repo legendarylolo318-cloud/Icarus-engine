@@ -83,6 +83,8 @@ from serve import net_discover  # noqa: E402  (the LAN hello behind /helpers/dis
 from serve import lb_control  # noqa: E402  (the Monitor's Reverse-proxy card; see serve/lb_control.py)
 from serve import stats_history  # noqa: E402  (the Monitor's History card; see serve/stats_history.py)
 from serve import wizard_build  # noqa: E402  (the first-run wizard's Build step; see serve/wizard_build.py)
+from serve import first_choice  # noqa: E402  (the first-run "existing configuration?" window; see serve/first_choice.py)
+from serve import engine_build  # noqa: E402  (the Models tab's engine notice + Build button; see serve/engine_build.py)
 from serve import places  # noqa: E402
 from serve import downgrades  # noqa: E402
 from serve import model_terms  # noqa: E402
@@ -9068,6 +9070,19 @@ def make_handler(svc: Service):
                 else:
                     self._json(200, job)
                 return
+            if path == "/first-choice":
+                # the first-run choice window's state (serve/first_choice.py): is an earlier install waiting
+                # for the user's decision, and what was decided
+                if not self._authorized():
+                    return
+                self._json(200, first_choice.state())
+                return
+            if path == "/engine/status":
+                # the Models tab's "engine is not built" notice (serve/engine_build.py)
+                if not self._authorized():
+                    return
+                self._json(200, engine_build.status())
+                return
             if path == "/api/requests" and svc.api_monitor:
                 if self._authorized():
                     request_id = parse_qs(urlsplit(self.path).query).get("id", [None])[0]
@@ -9776,6 +9791,54 @@ def make_handler(svc: Service):
                     self._json(400, {"error": {"type": "invalid_request_error", "message": "send a JSON object"}})
                     return
                 code, obj = wizard_build.start_build(req)
+                self._json(code, obj)
+                return
+            if path == "/first-choice/choice":
+                # the first-choice window's two buttons (serve/first_choice.py): record the decision.  An
+                # "existing" with a pending earlier install also starts that install's setup as a build job
+                # (the same one-command job the Models tab's Build button runs; the page polls its log).
+                if not self._own_page("the first-run choice can be made from this page"):
+                    return
+                body = self._body()
+                try:
+                    req = json.loads(body or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "send a JSON object"}})
+                    return
+                code, obj = first_choice.decide(req.get("choice"))
+                if code == 200 and obj.get("choice") == "existing":
+                    argv = first_choice.adoption_argv()
+                    if argv is not None:
+                        jcode, job = wizard_build.start_build({}, {"command": argv})
+                        if jcode == 200:
+                            obj["job"] = job.get("job")
+                        else:
+                            err = job.get("error")
+                            obj["job_error"] = err if isinstance(err, str) else str(err or jcode)
+                self._json(code, obj)
+                return
+            if path == "/engine/build":
+                # the Models tab's Build button (serve/engine_build.py): the engine compile as a build job
+                if not self._own_page("the engine can be built from this page"):
+                    return
+                body = self._body()
+                try:
+                    req = json.loads(body or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": "send a JSON object"}})
+                    return
+                code, obj = engine_build.start(req)
+                self._json(code, obj)
+                return
+            if path == "/engine/build/cancel":
+                # stop the running build, whatever started it (serve/wizard_build.py's cancel seam)
+                if not self._own_page("the engine build can be stopped from this page"):
+                    return
+                code, obj = wizard_build.cancel_build()
                 self._json(code, obj)
                 return
             if path in ("/helpers/pair", "/helpers/unpair", "/helpers/check", "/helpers/local-role", "/helpers/service"):

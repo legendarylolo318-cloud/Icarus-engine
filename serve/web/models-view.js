@@ -33,8 +33,11 @@
     fetching: false,     // a registry GET is in flight
     sig: "",             // the table's last-rendered signature (a poll must not rebuild it needlessly)
     jobSig: "",
+    engine: null,        // GET engine/status: {built, version, building, job} - the "engine is not built" notice
+    engineJob: null,     // the engine build job's id while one runs (null = none); polled at wizard/build/<id>
+    engineJobData: null, // that job's last job_view: {state, progress, error, lines}
   };
-  let pollTimer = null, jobTimer = null, jobsFetching = false, swapTimer = null;
+  let pollTimer = null, jobTimer = null, jobsFetching = false, swapTimer = null, engineTimer = null;
 
   const has = (o) => o != null && typeof o === "object" && !Array.isArray(o);
   const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
@@ -77,6 +80,7 @@
       state.error = errText(e);
       if (!state.loaded) state.models = [];
     } finally { state.fetching = false; }
+    fetchEngine();
     render();
   }
 
@@ -139,6 +143,12 @@
 #view-models .mv-setup{display:flex;flex-direction:column;gap:var(--st-s-2,8px)}
 #view-models .mv-setup__cmd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:var(--st-fs-xs);background:var(--st-surface-2);border:1px solid var(--st-line-soft);border-radius:var(--st-r-sm);padding:8px 10px;overflow-x:auto;white-space:pre-wrap;word-break:break-all;color:var(--st-ink-soft)}
 #view-models .mv-setup__row{display:flex;align-items:center;gap:6px}
+#view-models .mv-engine{display:flex;flex-direction:column;gap:var(--st-s-3,12px);border-color:var(--st-loading,#F5C81A)}
+#view-models .mv-engine__row{display:flex;align-items:center;gap:var(--st-s-3,12px);flex-wrap:wrap}
+#view-models .mv-engine__text{flex:1 1 240px;min-width:0;font-size:var(--st-fs-sm)}
+#view-models .mv-engine__prog{height:6px;border-radius:var(--st-r-pill);background:var(--st-surface-2);overflow:hidden}
+#view-models .mv-engine__fill{height:100%;width:0%;background:var(--st-accent);transition:width .3s var(--st-ease,ease)}
+#view-models .mv-engine__log{max-height:180px;overflow-y:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:var(--st-fs-xs);background:var(--st-surface-2);border:1px solid var(--st-line-soft);border-radius:var(--st-r-sm);padding:8px 10px;white-space:pre-wrap;word-break:break-all;color:var(--st-ink-soft);margin:0}
 `;
   function injectCss() {
     if (document.getElementById("models-view-css")) return;
@@ -161,6 +171,15 @@
       ` placeholder="${esc(tr("models.search", "Search models"))}" aria-label="${esc(tr("models.search", "Search models"))}" data-i18n-placeholder="models.search">` +
       `<button type="button" class="st-btn st-btn--secondary mv-install-btn" id="models-install-btn" aria-expanded="false" aria-controls="models-install">` +
       `${icon("download", "st-icon")}<span data-i18n="models.install">${esc(tr("models.install", "Install"))}</span></button>` +
+      `</div>` +
+      `<div class="st-card mv-engine" id="models-engine" hidden>` +
+      `<div class="mv-engine__row">` +
+      `${icon("warning", "st-icon")}<span class="mv-engine__text" id="models-engine-text"></span>` +
+      `<button type="button" class="st-btn st-btn--primary mv-btn" id="models-engine-build">${esc(tr("models.engine.build", "Build engine"))}</button>` +
+      `<button type="button" class="st-btn st-btn--secondary mv-btn" id="models-engine-cancel" hidden>${esc(tr("models.engine.cancel", "Cancel"))}</button>` +
+      `</div>` +
+      `<div class="mv-engine__prog" id="models-engine-prog" hidden><div class="mv-engine__fill" id="models-engine-fill"></div></div>` +
+      `<pre class="mv-engine__log" id="models-engine-log" hidden></pre>` +
       `</div>` +
       `<div class="st-card mv-install" id="models-install" hidden>` +
       `<div class="mv-install__row">` +
@@ -220,6 +239,8 @@
     $("models-empty-install").onclick = () => toggleInstall(true);
     $("models-setup-go").onclick = () => submitSetup();
     $("models-setup-cancel").onclick = () => closeSetup();
+    $("models-engine-build").onclick = () => buildEngine();
+    $("models-engine-cancel").onclick = () => cancelEngineBuild();
     $("models-tbody").onclick = (e) => {
       const hd = e.target.closest("tr.mv-dir");
       if (hd) { toggleDir(hd.dataset.dir || ""); return; }
@@ -305,10 +326,111 @@
         "The server is restarting with {name} — this page reconnects in a few seconds.",
         {name: state.swapping.name});
     }
+    // the engine notice: at the top of the tab while this PC's engine is not built (GET engine/status)
+    const engBanner = $("models-engine");
+    if (engBanner) {
+      const showEng = !!state.engine && state.engine.built === false;
+      engBanner.hidden = !showEng;
+      if (showEng) renderEngineJob();
+    }
     const n = state.models.length;
     $("models-count").textContent = state.query
       ? tr("models.count.shown", "{shown} of {n} shown", {shown: filtered().length, n})
       : tr("models.count", "{n} installed", {n});
+  }
+
+  // ------------------------------------------------------------------ the engine notice's build job
+  // The compile runs as a wizard build job (POST engine/build -> serve/engine_build.py -> setup.py
+  // --engine-only); its log is polled at wizard/build/<id> exactly like the wizard's Build step's.
+  function startEnginePoll() {
+    stopEnginePoll();
+    engineTimer = setInterval(async () => {
+      if (!state.engineJob) { stopEnginePoll(); return; }
+      try {
+        const j = await api("wizard/build/" + state.engineJob, {headers: headers()});
+        state.engineJobData = j;
+        if (j.state === "done" || j.state === "failed") {
+          stopEnginePoll();
+          await fetchEngine();               // re-read the disk: is the engine built now?
+          return;
+        }
+        renderNotes();
+      } catch (e) { /* the job view is cheap; keep polling until the server says otherwise */ }
+    }, 1600);
+  }
+
+  function stopEnginePoll() {
+    if (engineTimer) { clearInterval(engineTimer); engineTimer = null; }
+  }
+
+  // a PC whose engine is not built cannot run any model.  Its own fetch, so a server that does not answer it
+  // never fails the registry poll (and vice versa); a build already running - the wizard's or an earlier one
+  // here - is adopted and polled like one started from this tab.
+  async function fetchEngine() {
+    try {
+      const s = await api("engine/status", {headers: headers()});
+      state.engine = has(s) ? s : null;
+      if (s && s.building && s.job && !state.engineJob) { state.engineJob = s.job; startEnginePoll(); }
+    } catch (e) { /* the notice is a notice: keep the last known state */ }
+    renderNotes();
+  }
+
+  async function buildEngine() {
+    if (state.engineJob) return;
+    state.engineJobData = null;
+    try {
+      const r = await post("engine/build", {});
+      state.engineJob = r.job || null;
+      renderNotes();
+      if (state.engineJob) startEnginePoll();
+    } catch (e) {
+      if (e.status === 409) {
+        // a build already runs (the wizard's, or an earlier one here): adopt it and poll it
+        try {
+          const s = await api("engine/status", {headers: headers()});
+          if (s && s.job) { state.engineJob = s.job; startEnginePoll(); renderNotes(); return; }
+        } catch (e2) { /* fall through to the error text */ }
+      }
+      $("models-engine-text").textContent = errText(e);
+      $("models-engine-prog").hidden = true;
+      $("models-engine-cancel").hidden = true;
+      $("models-engine-build").hidden = false;
+    }
+  }
+
+  async function cancelEngineBuild() {
+    try { await post("engine/build/cancel", {}); } catch (e) { /* the poll reports the job's end */ }
+  }
+
+  function renderEngineJob() {
+    const eng = state.engine || {};
+    const j = state.engineJobData;
+    const building = !!(state.engineJob && j && j.state === "building") || (!state.engineJob && !!eng.building);
+    const failed = !!(j && j.state === "failed" && !building);
+    $("models-engine-build").hidden = building || !!(j && j.state === "done");
+    $("models-engine-cancel").hidden = !building;
+    const prog = $("models-engine-prog"), fill = $("models-engine-fill"), logEl = $("models-engine-log");
+    prog.hidden = !building;
+    if (building) {
+      const p = j && typeof j.progress === "number" ? j.progress : null;
+      fill.style.width = p == null ? "0%" : Math.max(0, Math.min(100, p)) + "%";
+      $("models-engine-text").textContent = p == null
+        ? tr("models.engine.building", "Building the engine for this PC…")
+        : tr("models.engine.building.pct", "Building the engine for this PC… {p}%", {p: String(Math.round(p))});
+      if (j && Array.isArray(j.lines) && j.lines.length) {
+        logEl.hidden = false;
+        logEl.textContent = j.lines.slice(-40).join("\n");
+      }
+    } else {
+      logEl.hidden = true;
+      if (failed) {
+        $("models-engine-text").textContent = tr("models.engine.failed", "The engine build failed: {why}",
+          {why: String((j && j.error) || "unknown")});
+      } else {
+        $("models-engine-text").textContent = tr("models.engine.text",
+          "The engine is not built on this PC yet - models cannot run until it is.");
+      }
+    }
   }
 
   const statusLabel = (s) => {
