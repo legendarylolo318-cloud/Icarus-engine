@@ -102,7 +102,7 @@
   // ---- the three views: the question, the adoption job's progress, and a failure
   function renderQuestion() {
     const prev = (choice && choice.previous) || {};
-    const where = prev.path ? String(prev.path).replace(/\/xestrata-[^/]*\.json$/, "") : "";
+    const where = prev.path ? String(prev.path).replace(/[/\\]xestrata-[^/\\]*\.json$/, "") : "";
     const model = prev.model ? String(prev.model) : "";
     const why = prev.path
       ? tr("first-choice.previous",
@@ -171,6 +171,8 @@
       if (r && r.job) {
         renderProgress();
         startPoll(r.job);
+      } else if (r && r.job_error) {
+        renderError(r.job_error);
       } else {
         hide();                                  // the shell path: the configs stay, the main UI is what was wanted
       }

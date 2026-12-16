@@ -351,6 +351,7 @@
         state.engineJobData = j;
         if (j.state === "done" || j.state === "failed") {
           stopEnginePoll();
+          state.engineJob = null;
           await fetchEngine();               // re-read the disk: is the engine built now?
           return;
         }

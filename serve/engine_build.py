@@ -26,7 +26,8 @@ def status(engine: Path | None = None) -> dict:
     whether a build job is running right now - one may be, from the wizard's Build step
     (wizard_build.active() names it)."""
     d = Path(engine) if engine is not None else ROOT / "engine"
-    built = (d / "BUILD.json").is_file() and (d / "icarus-engine").is_file()
+    exe = "icarus-engine.exe" if sys.platform == "win32" else "icarus-engine"
+    built = (d / "BUILD.json").is_file() and (d / exe).is_file()
     version = lic = None
     try:
         rec = json.loads((d / "BUILD.json").read_text(encoding="utf-8"))

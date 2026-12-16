@@ -8,10 +8,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from serve import engine_build, first_choice
+from serve import engine_build, first_choice  # noqa: E402
 
 
 class FirstChoiceTests(unittest.TestCase):
@@ -127,21 +128,31 @@ class EngineBuildTests(unittest.TestCase):
         self.assertIsNone(s["license"])
 
     def test_built_with_stamp_and_binary(self):
+        exe = "icarus-engine.exe" if sys.platform == "win32" else "icarus-engine"
         (self.eng / "BUILD.json").write_text(json.dumps({"version": "0.2.25-1", "license": "contrib"}),
                                              encoding="utf-8")
-        (self.eng / "icarus-engine").write_text("", encoding="utf-8")
+        (self.eng / exe).write_text("", encoding="utf-8")
         s = engine_build.status(self.eng)
         self.assertTrue(s["built"])
         self.assertEqual(s["version"], "0.2.25-1")
         self.assertEqual(s["license"], "contrib")
+
+    def test_windows_checks_exe_binary(self):
+        (self.eng / "BUILD.json").write_text("{}", encoding="utf-8")
+        (self.eng / "icarus-engine").write_text("", encoding="utf-8")
+        with mock.patch.object(engine_build.sys, "platform", "win32"):
+            self.assertFalse(engine_build.status(self.eng)["built"])
+            (self.eng / "icarus-engine.exe").write_text("", encoding="utf-8")
+            self.assertTrue(engine_build.status(self.eng)["built"])
 
     def test_stamp_alone_is_not_built(self):
         (self.eng / "BUILD.json").write_text("{}", encoding="utf-8")
         self.assertFalse(engine_build.status(self.eng)["built"])
 
     def test_broken_stamp_reads_as_unbuilt_details(self):
+        exe = "icarus-engine.exe" if sys.platform == "win32" else "icarus-engine"
         (self.eng / "BUILD.json").write_text("{not json", encoding="utf-8")
-        (self.eng / "icarus-engine").write_text("", encoding="utf-8")
+        (self.eng / exe).write_text("", encoding="utf-8")
         s = engine_build.status(self.eng)
         self.assertTrue(s["built"])               # the files are there: the engine counts as built
         self.assertIsNone(s["version"])           # the details just read as unknown
