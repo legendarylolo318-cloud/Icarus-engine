@@ -62,6 +62,7 @@ struct SharedOptionFields {
     bool* spec_window_given = nullptr;
     bool spec_window_all = false;   ///< --spec-window all is taken (PlainModel's every-draft window)
     double* spec_min_p = nullptr;
+    int64_t* spec_long_ctx = nullptr;   ///< --spec-long-ctx N: prompts >= N tokens cap MTP to 1 draft (0 = off)
     std::string* spec_adapt = nullptr;   ///< --spec-adapt off|evict[:C0,C1,..] (DraftPolicy::set_adapt)
     std::string* window_hashes = nullptr;   ///< --window-hashes PATH: a fingerprint line per verify window
     /// --serve, --draft-costs FILE / --draft-costs-key TEXT: the window costs' table (strata/spec/draft_policy.hpp,
@@ -341,6 +342,10 @@ int parse_shared_option(const std::string& a, Next&& next, const SharedOptionFie
     }
     if (a == "--spec-min-p" && f.spec_min_p) {
         *f.spec_min_p = std::clamp(std::strtod(next(a.c_str()), nullptr), 0.0, 1.0);
+        return 1;
+    }
+    if (a == "--spec-long-ctx" && f.spec_long_ctx) {
+        *f.spec_long_ctx = std::max<int64_t>(0, std::strtoll(next(a.c_str()), nullptr, 10));
         return 1;
     }
     if (a == "--window-hashes" && f.window_hashes) { *f.window_hashes = next(a.c_str()); return 1; }

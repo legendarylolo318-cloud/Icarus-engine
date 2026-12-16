@@ -252,6 +252,9 @@ struct PlainOptions {
     /// and the uniform of the window row that checks each (coupled_draft.hpp) instead of taking the most likely token
     bool coupled_draft = false;
     double spec_min_p = 0.0;
+    /// --spec-long-ctx N (--serve): a request whose prompt has N tokens or more drafts one token (a window of 2)
+    /// whatever --spec says; 0 = off (upstream 37fa448c, c6d70338).
+    int64_t spec_long_ctx = 0;
     /// --draft mtp|dflash2|auto|off: which drafter proposes (the shared option, generate's too): the model file's MTP
     /// layer, a DFlash2 pack of the model's (--draft-model: GLM-5.3-Flash's and Qwen3.6-35B-A3B's, tools/
     /// dflash2_fetch.py), or none; auto (--serve) measures them at the start and keeps the fastest

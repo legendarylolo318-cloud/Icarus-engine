@@ -462,6 +462,9 @@ struct Options {
     /// --spec-window min-p (plan v0.3 P6): a draft enters the verify window only while every draft before it (and
     /// itself) has at least this probability under the draft layer; 0 = always --spec-1 drafts.
     double spec_min_p = 0.0;
+    /// --spec-long-ctx N (--serve): a request whose prompt has N tokens or more drafts one token (a window of 2)
+    /// whatever --spec says; 0 = off (upstream 37fa448c, c6d70338).
+    int64_t spec_long_ctx = 0;
     /// How the MTP's window is sized each round: "auto" keeps each draft while the tokens it is expected to add, at
     /// its calibrated probability, raise the window's expected tokens per ms at the measured window costs
     /// (DraftPolicy::mtp_window); "min-p" is the floor on the drafts' probabilities, --spec-min-p.  A request's own
@@ -756,6 +759,8 @@ void usage() {
                  "  --spec-min-p P       --spec-window min-p: how sure the draft layer must be to extend a verify window\n"
                  "                       by another guess (setup writes 0.5; --calibrate measures it on this PC, see\n"
                  "                       docs/DETAILS.md)\n"
+                 "  --spec-long-ctx N    a request whose prompt has N tokens or more drafts one token per check whatever\n"
+                 "                       --spec says (a deeper window pays at a short context, costs at a long one); 0 = off\n"
                  "  --lookup-chain K     opt-in: after the MTP's drafts, add up to K prompt-lookup drafts that continue\n"
                  "                       them (the window grows to at most 8; default 0 = off)\n"
                  "  --lookup-chain-min M  the shortest context match --lookup-chain extends on (default 3)\n"
@@ -2498,6 +2503,7 @@ int main(int argc, char** argv) {
     shared.spec_window = &o.spec_window;
     shared.spec_window_given = &o.spec_window_given;
     shared.spec_min_p = &o.spec_min_p;
+    shared.spec_long_ctx = &o.spec_long_ctx;
     shared.spec_adapt = &o.spec_adapt;
     shared.window_hashes = &o.window_hashes;
     shared.draft_costs = &o.draft_costs;
@@ -11824,8 +11830,11 @@ int main(int argc, char** argv) {
             strata::spec::DrafterPolicy block_policy(1.01, 1);
             Clock::time_point df2_started;
             const bool req_mtp = use_mtp && mtp.loaded() && !req_df2 && !req_off;   // the MTP drafts this request
-            // the windows this request checks: the measurement's arm, else the window the measurement kept
-            const int req_cap = req_spec_cap > 0 ? req_spec_cap : req_df2 ? 0 : spec_cap;
+            // the windows this request checks: the measurement's arm, else the window the measurement kept;
+            // --spec-long-ctx N caps MTP to one draft (window 2) on prompts of N+ tokens (upstream 37fa448c, c6d70338)
+            const int base_cap = req_spec_cap > 0 ? req_spec_cap : req_df2 ? 0 : spec_cap;
+            const bool long_ctx_cap = o.spec_long_ctx > 0 && use_mtp && req_mtp && !req_df2 && n >= o.spec_long_ctx;
+            const int req_cap = long_ctx_cap ? (base_cap > 0 ? std::min(base_cap, 2) : 2) : base_cap;
             const int S_r = req_cap > 0 ? std::min(S, req_cap) : S, S_mtp_r = std::min(S_mtp, S_r);
             if (use_mtp && req_mtp)
                 mtp.set_max_drafts(req_cap > 0 ? S_mtp_r - 1 : mtp_drafts0);

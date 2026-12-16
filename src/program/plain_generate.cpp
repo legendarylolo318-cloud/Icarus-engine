@@ -1030,6 +1030,7 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
     bool static_selected = static_mode == 1;
     int block_selected = strata::core::wide_window() == strata::core::WideWindow::On ? 1 : 0;
     bool probe_running = false, drafting_off = false;
+    int base_mtp_drafts = model.drafts();   // the loaded / measured MTP draft count, restored after per-request caps
     int probe_stdout = -1;
     size_t probe_free0 = 0;
     Clock::time_point probe_t0;
@@ -1145,6 +1146,7 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
         }
         drafting_off = keep == strata::spec::Drafter::None;
         if (keep == strata::spec::Drafter::Mtp && v.spec > 0) model.set_mtp_drafts(v.spec - 1);
+        base_mtp_drafts = model.drafts();
         drafter_policy = strata::spec::DrafterPolicy();
         std::fprintf(stderr, "icarus (%s): drafting: %s; VRAM free %lld MiB before the measurement, %lld with every "
                              "drafter loaded, %lld now\n", arch.c_str(),
@@ -1572,7 +1574,11 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
         // The same speed learner that chooses a drafter also compares the two DFlash2 block shapes per round.
         strata::spec::DrafterPolicy block_policy(1.01, 1);
         Clock::time_point d2_started;
-        if (req_spec_cap > 0 && !req_df2 && model.drafts() > 0) model.set_mtp_drafts(req_spec_cap - 1);
+        if (!req_df2 && base_mtp_drafts > 0) {
+            int want = req_spec_cap > 0 ? req_spec_cap - 1 : base_mtp_drafts;
+            if (opt.spec_long_ctx > 0 && (int64_t) ids.size() >= opt.spec_long_ctx && want > 1) want = 1;
+            model.set_mtp_drafts(want);
+        }
         if (req_prefill && (geni || ids.size() < 2 || admit_slot >= 0)) {
             std::printf("ERR prefill=1 needs a text prompt of at least 2 tokens and no batch slot\n");
             std::fflush(stdout);
@@ -2664,6 +2670,8 @@ static void plain_usage(const std::string& arch) {
                  "  --spec-window all|auto|min-p  how many drafts a window checks: all (default); auto while each is\n"
                  "                       expected to raise the tokens per ms at the measured window costs; or while\n"
                  "                       each is at least --spec-min-p P likely under the MTP layer\n"
+                 "  --spec-long-ctx N    a request whose prompt has N tokens or more drafts one token per check whatever\n"
+                 "                       --spec says (a deeper window pays at a short context, costs at a long one); 0 = off\n"
                  "  --spec-adapt off|evict[:C0,C1,..]  evict: of every window from no draft up, the one with the most\n"
                  "                       expected tokens per ms, its check and its drafts timed apart.  C0,C1,..:\n"
                  "                       fixed round times in ms with 0, 1, .. drafts (the same windows on every run);\n"
@@ -2834,6 +2842,7 @@ int plain_main(int argc, char** argv) {
     shared.spec_window_all = true;
     shared.spec_window_given = &opt.spec_window_given;
     shared.spec_min_p = &opt.spec_min_p;
+    shared.spec_long_ctx = &opt.spec_long_ctx;
     shared.spec_adapt = &opt.spec_adapt;
     shared.window_hashes = &opt.window_hashes;
     shared.draft_costs = &opt.draft_costs;
