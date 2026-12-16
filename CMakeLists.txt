@@ -968,6 +968,9 @@ if(STRATA_ENABLE_XE)
 
   # `strata generate` (P2.S6): the program that composes the components into tokens
   add_executable(strata src/program/generate.cpp src/program/plain_generate.cpp src/program/option_scope.cpp)
+  if(MSVC)
+    target_compile_options(strata PRIVATE /bigobj)
+  endif()
   strata_utf8_manifest(strata)
   target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec)
 
