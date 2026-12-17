@@ -10,6 +10,7 @@
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/cpu/iq_avx512.hpp"
 #include "strata/kernels/cpu/iq_avx2.hpp"
+#include "strata/kernels/cpu/kq_avx.hpp"
 #include "strata/kernels/cpu/nvfp4_avx2.hpp"
 #include "strata/kernels/cpu/nvfp4_avx512.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
@@ -78,6 +79,8 @@ bool iq256_supported(int type) noexcept {
 }
 
 bool kq256_supported(int type) noexcept { return type == 10 || type == 11 || type == 12 || type == 13 || type == 14; }
+
+bool kq128_supported(int type) noexcept { return type == 12 || type == 13 || type == 14; }
 
 size_t native_row_bytes(int type, int64_t n) {
     if (type < 0 || type >= GGML_TYPE_COUNT || n <= 0 || n % ggml_blck_size((ggml_type) type)) return 0;
@@ -278,6 +281,11 @@ bool q8k_avx2(int type) {
     static const bool on = cpu_avx2_ok() && strata::env_get("NO_Q8K_AVX2") == nullptr;
     return on && type == (int) GGML_TYPE_Q8_K;
 }
+// AVX-only CPUs (Sandy Bridge, Ivy Bridge): byte-identical AVX1 + SSE4.1 copy instead of ggml's scalar loop.
+bool q8k_avx(int type) {
+    static const bool on = !cpu_avx2_ok() && cpu_avx_ok() && strata::env_get("NO_Q8K_AVX") == nullptr;
+    return on && type == (int) GGML_TYPE_Q8_K;
+}
 }  // namespace
 
 static_assert(sizeof(ActQ) <= sizeof(NativeAct) && alignof(ActQ) <= alignof(NativeAct),
@@ -297,6 +305,7 @@ void native_quant_act(const NativeFmt& f, const float* x, void* dst) {
     // native_gu_rows reads a Q2_0 layer's ActQ, not ggml's vec_dot_type
     if (f.gu_type == 42) { act_quant_any(x, (int) f.n_embd, *new (dst) ActQ); return; }
     if (q8k_avx2(f.gu_act)) { q8k_quant_avx2(x, dst, f.n_embd); return; }
+    if (q8k_avx(f.gu_act)) { q8k_quant_avx(x, dst, f.n_embd); return; }
     traits(f.gu_act)->from_float(x, dst, f.n_embd);
 }
 
@@ -312,6 +321,7 @@ void native_quant_h(const NativeFmt& f, const float* h, void* dst) {
         return;
     }
     if (q8k_avx2(f.d_act)) { q8k_quant_avx2(h, dst, f.n_ff); return; }
+    if (q8k_avx(f.d_act)) { q8k_quant_avx(h, dst, f.n_ff); return; }
     traits(f.d_act)->from_float(h, dst, f.n_ff);
 }
 
@@ -348,6 +358,14 @@ bool kq_on(int type) {
     static const bool q80 = on && cpu_avxvnni_ok();
     return type == (int) GGML_TYPE_Q8_0 ? q80 : on && kq256_supported(type);
 }
+// AVX-only CPUs (Sandy Bridge, Ivy Bridge): multi-token Q4_K, Q5_K and Q6_K rows in AVX1 + SSE4.1, bit-identical to
+// ggml-cpu's AVX dot at every token count (so taking ggml-cpu at nt == 1 and kq128 from nt >= 2 still gives identical
+// bits across all widths, #152, while keeping ggml-cpu's faster 6-thread nt == 1 path and gaining 1.30-1.49x at nt >= 2).
+// XESTRATA_NO_KQ128=1 falls back to ggml-cpu's single-token dot at all widths.
+bool kq128_on(int type) {
+    static const bool on = !cpu_avx2_ok() && cpu_avx_ok() && strata::env_get("NO_KQ128") == nullptr;
+    return on && kq128_supported(type);
+}
 // From how many tokens a K-quant or Q8_0 part takes the multi-token kernel, the same at every token count (#152, as
 // native_gu_mt_min): Q4_K, Q5_K and Q6_K from one token (one thread, Ornith's shape, an expert's gate/up + down,
 // i7-14700: Q4_K/Q6_K 0.100 / 0.137 ms against ggml-cpu at one token, Q5_K/Q6_K 0.112 / 0.128, Q6_K/Q6_K 0.130 /
@@ -370,6 +388,10 @@ void part_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* 
     if (nt >= kq_mt_min(type, mt_min) && kq_on(type)) {
         if (type == (int) GGML_TYPE_Q8_0) q80_256_rows(w, row_bytes, n, act, nt, out, r0, r1);
         else kq256_rows(type, w, row_bytes, n, act, nt, out, r0, r1);
+        return;
+    }
+    if (nt >= 2 && kq128_on(type)) {
+        kq128_rows(type, w, row_bytes, n, act, nt, out, r0, r1);
         return;
     }
     const ggml_vec_dot_t dot = traits(type)->vec_dot;
@@ -463,6 +485,10 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
         else kq256_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
         return;
     }
+    if (nt >= 2 && kq128_on(f.gu_type) && f.tail_off == 0) {
+        kq128_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
+        return;
+    }
     const ggml_vec_dot_t dot = traits(f.gu_type)->vec_dot;
     const int n = (int) f.n_embd;
     const float lim = expert_swiglu_limit();
@@ -490,7 +516,7 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
     // IQ4_NL down rows: the AVX-2 multi-token kernel decodes the nibbles and absolutises the weights once per
     // block instead of once per token; ggml-cpu's dot is single-token.  STRATA_NO_IQ4NL falls back to it.  From one
     // token on as the gate/up rows (#152): 0.062 / 0.065 ms a row set against ggml-cpu (i7-14700, one thread).
-    static const bool iq4nl_mt = strata::env_get("NO_IQ4NL") == nullptr;
+    static const bool iq4nl_mt = cpu_avx2_ok() && strata::env_get("NO_IQ4NL") == nullptr;
     const int mt_min = native_gu_mt_min(f.gu_type);
     if (tq_rows_own(f.d_type)) {   // the trellis types, as in native_gu_rows
         tq_rows(tq_isa(), f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
@@ -525,6 +551,10 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
     if (nt >= kq_mt_min(f.d_type, mt_min) && kq_on(f.d_type)) {   // the K-quant and Q8_0 down rows: the same rule
         if (f.d_type == (int) GGML_TYPE_Q8_0) q80_256_rows(blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
         else kq256_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
+        return;
+    }
+    if (nt >= 2 && kq128_on(f.d_type) && f.tail_off == 0) {
+        kq128_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
         return;
     }
     const ggml_vec_dot_t dot = traits(f.d_type)->vec_dot;

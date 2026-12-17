@@ -151,12 +151,23 @@ int run_server(const Options& o, Synth& s, std::atomic<bool>& stop, uint16_t* po
 int run_client(const Options& o, const std::string& host, uint16_t port) {
     std::string err;
     net::Client client;
-    if (!client.connect(host, port, (uint32_t) cpu::H, (uint32_t) o.layers, (uint32_t) o.experts, err)) {
+    const int64_t H = o.n_embd > 0 ? o.n_embd : cpu::H;
+    if (!client.connect(host, port, (uint32_t) H, (uint32_t) o.layers, (uint32_t) o.experts, err)) {
         std::fprintf(stderr, "connect: %s\n", err.c_str());
         return 1;
     }
     std::vector<uint16_t> held;
     for (int e = 0; e < o.experts; ++e) if (client.holds(o.layers - 1, e)) held.push_back((uint16_t) e);
+    if (held.empty() && o.tail >= 1 && o.tail <= o.layers) {
+        std::vector<std::pair<int32_t, int32_t>> want;
+        for (int l = o.layers - o.tail; l < o.layers; ++l)
+            for (int e = 0; e < o.experts; ++e) want.emplace_back(l, e);
+        if (!client.hold(want, err)) {
+            std::fprintf(stderr, "hold: %s\n", err.c_str());
+            return 1;
+        }
+        for (int e = 0; e < o.experts; ++e) if (client.holds(o.layers - 1, e)) held.push_back((uint16_t) e);
+    }
     if ((int) held.size() < o.k || o.tokens < 1 || o.tokens > (int) net::kMaxTokens || o.tail < 1 || o.tail > o.layers) {
         std::fprintf(stderr, "the worker holds %zu experts of a layer; need at least --k %d (tokens 1..%u, tail 1..%d)\n",
                      held.size(), o.k, (unsigned) net::kMaxTokens, o.layers);
@@ -168,7 +179,7 @@ int run_client(const Options& o, const std::string& host, uint16_t port) {
 
     std::mt19937 rng(11);
     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
-    std::vector<float> x((size_t) o.tokens * cpu::H), partial((size_t) o.tokens * cpu::H);
+    std::vector<float> x((size_t) o.tokens * H), partial((size_t) o.tokens * H);
     for (float& v : x) v = dist(rng);
     const net::Elem el = o.fp16 ? net::Elem::F16 : net::Elem::F32;
     std::vector<double> window_ms, layer_ms;
@@ -286,6 +297,10 @@ int run_compare(const Options& o) {
         std::printf("relative difference of the rows that differ: p50 %.2e  p99 %.2e  max %.2e "
                     "(layer %d, expert %d, %d tokens)\n",
                     pct(rel, 0.5), pct(rel, 0.99), worst, worst_l, worst_e, worst_t);
+    if (a.requests() > 0 && b.requests() > 0)
+        std::printf("worker compute mean: A %.3f ms, B %.3f ms (%llu requests)\n",
+                    a.worker_ms() / (double) a.requests(), b.worker_ms() / (double) b.requests(),
+                    (unsigned long long) a.requests());
     return 0;
 }
 

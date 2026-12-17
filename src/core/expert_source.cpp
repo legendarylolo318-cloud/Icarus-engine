@@ -3457,10 +3457,19 @@ static void latent_cpu_run(ExpertDispatch& d, const int32_t* ids, int64_t n_tok,
         for (size_t j = 0; j < ent_t.size(); ++j)
             tr->from_float(lh.data() + j * (size_t) ELL, hq8.data() + j * q8_row, ELL);
         const uint8_t* const hq8_rows = hq8.data();
+        const bool avx2 = cpu_avx2_ok();
         d.pool->run((int) ent_t.size(), [&](int j) {
-            const void* act[1] = {hq8_rows + (size_t) j * q8_row};
-            float* o[1] = {out + (size_t) i_of[j] * H};
-            q80_256_rows(U + (size_t) g_of[j] * H * u_row, u_row, (int) H, act, 1, o, 0, (int) H);
+            const uint8_t* u_mat = U + (size_t) g_of[j] * H * u_row;
+            const void* a = hq8_rows + (size_t) j * q8_row;
+            float* o_row = out + (size_t) i_of[j] * H;
+            if (avx2) {
+                const void* act[1] = {a};
+                float* o[1] = {o_row};
+                q80_256_rows(u_mat, u_row, (int) H, act, 1, o, 0, (int) H);
+            } else {
+                for (int64_t r = 0; r < H; ++r)
+                    tr->vec_dot((int) ELL, o_row + r, 0, u_mat + (size_t) r * u_row, 0, a, 0, 1);
+            }
         });
     } else {
         // Q4_0 U: the existing CPU row family has no Q4_0 product, so the latent kernel (AVX2/VNNI/AVX-512 VNNI)

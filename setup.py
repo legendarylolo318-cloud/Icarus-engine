@@ -2699,7 +2699,7 @@ def cpu_info():
         avx512 = {"avx512f", "avx512bw", "avx512vl", "avx512_vnni", "avx512vbmi"} <= flags
         m = re.search(r"^model name\s*:\s*(.*)$", txt, re.M)
         name = m.group(1) if m else name
-    except OSError:
+    except (OSError, AttributeError):
         pass
     return name, avx2, avx512
 

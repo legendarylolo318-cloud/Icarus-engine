@@ -2023,7 +2023,8 @@ if(STRATA_NATIVE_EXPERTS)
   # part of strata_kernels_cpu (the pool calls these and they call its CPU probe: one library, so GNU ld's
   # one-pass static linking has no cycle to resolve)
   target_sources(strata_kernels_cpu PRIVATE src/kernels/cpu/native_expert.cpp src/kernels/cpu/iq_avx512.cpp
-                                           src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/canon_expert.cpp
+                                           src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/kq_avx.cpp
+                                           src/kernels/cpu/canon_expert.cpp
                                            src/kernels/cpu/tq_cpu.cpp src/kernels/cpu/tq_avx2.cpp
                                            src/kernels/cpu/tq_avx512.cpp src/kernels/cpu/nvfp4_avx2.cpp
                                            src/kernels/cpu/nvfp4_avx512.cpp)
@@ -2037,6 +2038,8 @@ if(STRATA_NATIVE_EXPERTS)
   set_source_files_properties(src/kernels/cpu/iq_avx512.cpp PROPERTIES COMPILE_OPTIONS "${STRATA_AVX512_FLAGS}")
   set_source_files_properties(src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/canon_expert.cpp
                               PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+  # AVX1 + SSE4.1 Q8_K quantizer and multi-token K-quant rows for CPUs without AVX2 (Sandy Bridge, Ivy Bridge)
+  set_source_files_properties(src/kernels/cpu/kq_avx.cpp PROPERTIES COMPILE_OPTIONS "-msse4.2;-mavx")
   set_property(SOURCE src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/tq_avx2.cpp
                APPEND PROPERTY COMPILE_DEFINITIONS ${_strata_avxvnni})
 if(NOT WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -2155,6 +2158,14 @@ endif()
     add_executable(q8k_quant_parity src/kernels/cpu/q8k_quant_parity.cpp)
     target_link_libraries(q8k_quant_parity PRIVATE strata_kernels_cpu)
     add_test(NAME q8k_quant_parity COMMAND q8k_quant_parity)
+    # the AVX1 + SSE4.1 multi-token K-quant rows (kq_avx.cpp) against ggml-cpu and across nt = 1..8
+    add_executable(kq_avx_parity src/kernels/cpu/kq_avx_parity.cpp)
+    target_link_libraries(kq_avx_parity PRIVATE strata_kernels_cpu)
+    if(STRATA_PORTABLE AND STRATA_CPU_BASELINE STREQUAL "avx")
+      target_compile_definitions(kq_avx_parity PRIVATE STRATA_GGML_NEEDS_AVX=1)
+    endif()
+    add_test(NAME kq_avx_parity COMMAND kq_avx_parity)
+    set_tests_properties(kq_avx_parity PROPERTIES SKIP_RETURN_CODE 77)
     # the AVX-2 Q2_0 bit-plane kernel (the default; upstream 2467bb68: opt-in) against the plain one
     add_executable(q2_bitplane_parity src/kernels/cpu/q2_bitplane_parity.cpp)
     target_link_libraries(q2_bitplane_parity PRIVATE strata_kernels_cpu)
