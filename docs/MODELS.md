@@ -46,7 +46,9 @@ settings, and `run-<model>.sh` starts one model directly.
 Qwen's 35B model with 3B active a token, the same layer design as Qwen3.8-Flash-Next at a smaller width. It runs on
 the Qwen3.8 engine built for its shape (setup builds it once). Install Unsloth's GGUF files
 ([unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)) with
-`icarus add <folder with both shards>`. It is text only for now.
+`icarus add <folder with both shards>`. It reads pictures too: setup uses an `mmproj*.gguf` beside the model files
+when its width is the model's (2048), else downloads llama.cpp's Qwen4-35B-A3B reader (0.6 GB). Fine-tunes that keep
+the vision tower, such as OBLITERATUS's Qwen4-35B-A3B-OBLITERATED, read pictures with the same file.
 
 Every file comes as two shards. The first holds the model. The second holds its n-gram ("engram") table, which is read
 from the file a few rows a token and never put on the GPU.

@@ -122,6 +122,9 @@ SETUP_CMD = ("icarus-cli" if WIN else "icarus") if PACKAGED else "icarus" if _ow
 # on any day.  Every file has a fixed size and SHA-256 too (REPO_PINS); a revision the repository no longer has stops
 # the download (download()), unless a tester sets XESTRATA_ALLOW_UNPINNED=1.
 HF_REVISIONS = {
+    # 2026-12-16: llama.cpp's Qwen4-35B-A3B picture reader (mmproj, Q8_0; the vision tower every Qwen4-35B-A3B
+    # fine-tune keeps, the same Qwen3-VL ViT as Flash-Next's at projection width 2048)
+    "ggml-org/Qwen4-35B-A3B-GGUF": "3491e7cd686ae33d406931faf76db98fc6cb9c06",
     "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF": "ed59f92082b1e93c0e96d60a8b11aab089b52f09",        # 2026-09-29
     # 2026-10-07: the commit that adds Swift's IQ3_S (upstream e193161de)
     "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF": "99bb8f7f95c7aa7b24a36a7786a4f657b30f5d3d",
@@ -1960,6 +1963,49 @@ for _t in translate_mod.MODELS.values():
     REPO_PINS.setdefault(_t.repo, {})[_t.file] = TRANSLATE_FILES[_t.file]
 
 MMPROJ = "mmproj-Qwen3.8-Flash-Next-BF16.gguf"
+# Qwen4-35B-A3B's picture reader (geometry qwen4_35b_a3b): Flash-Next's reader projects to Flash-Next's width, not
+# to the 2048 of Qwen4-35B-A3B, so a model of that shape (Unsloth's files, OBLITERATUS's and other fine-tunes, which
+# leave the vision tower as it is) reads pictures with this one.  Any mmproj*.gguf beside the model whose
+# projection width is the model's is taken instead (reader_beside).
+QWEN4_MMPROJ = "mmproj-Qwen4-35B-A3B-Q8_0.gguf"
+QWEN4_MMPROJ_REPO = "ggml-org/Qwen4-35B-A3B-GGUF"
+REPO_PINS.setdefault(QWEN4_MMPROJ_REPO, {})[QWEN4_MMPROJ] = (
+    614194208, "a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491")
+GEOMETRY_MMPROJ = {"qwen4_35b_a3b": (QWEN4_MMPROJ, QWEN4_MMPROJ_REPO)}
+
+
+def reader_width(path) -> int | None:
+    """The width a picture reader (mmproj GGUF) projects to (clip.vision.projection_dim), None when unreadable."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from gguf_reader import GGUFFile
+    try:
+        v = GGUFFile(Path(path)).metadata.get("clip.vision.projection_dim")
+    except (OSError, ValueError, struct.error):
+        return None
+    return v if isinstance(v, int) else None
+
+
+def model_width(path) -> int | None:
+    """A qwen4exp model file's width (qwen4exp.embedding_length), None when unreadable."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from gguf_reader import GGUFFile
+    try:
+        meta = GGUFFile(Path(path)).metadata
+    except (OSError, ValueError, struct.error):
+        return None
+    v = meta.get(f"{meta.get('general.architecture') or 'qwen4exp'}.embedding_length")
+    return v if isinstance(v, int) else None
+
+
+def reader_beside(folder, width: int | None):
+    """A picture reader the person put beside their own model files: an mmproj*.gguf in `folder` that projects to
+    the model's width (the first by name), None when there is none."""
+    if not folder or not width:
+        return None
+    for f in sorted(Path(folder).glob("mmproj*.gguf")):
+        if f.is_file() and reader_width(f) == width:
+            return f
+    return None
 # A picture reader the person may already have instead of the pinned one: Unsloth's mmproj-F16.gguf for Flash-Next
 # (the same vision tower in F16; the engine runs its F16 mode - nothing changes on the engine side).  Accepted only
 # when it is already there, with this size and this SHA-256 (Unsloth rev 38bb39ee97821de2c9009abb7e93950eec396e66),
@@ -5523,6 +5569,9 @@ def register_custom(info: dict) -> str:
         FAMILIES[CUSTOM] = {**FAMILIES["qwen"], "title": info["title"], "by": "your own files", "about": about,
                             "tag": "", "name": "qwen3.8-flash-next", "pack_args": ["--compat-bf16"],
                             "profile": info.get("profile") or "expert-profile.bin", "custom": True}
+        reader = GEOMETRY_MMPROJ.get(info.get("geometry") or "")
+        if reader is not None:                         # Flash-Next's reader does not fit this width
+            FAMILIES[CUSTOM].update(mmproj=reader[0], mmproj_hf=hf(reader[1]))
         return FAMILIES[CUSTOM]["title"]
     first = Path(info["files"][0]["path"])
     FAMILIES[CUSTOM] = {"title": info["title"], "by": "your own files", "about": about, "tag": "",
@@ -12371,7 +12420,14 @@ def main() -> int:
     mmproj = Path(a.models_dir) / fam["mmproj"]
     if not mmproj.exists():
         mmproj = find_in(roots, f"models/{fam['mmproj']}") or mmproj
-    if vision != "none":
+    mine = None
+    if vision != "none" and getattr(a, "custom", None):
+        # the person's own picture reader beside their files (any name), when it projects to the model's width
+        mine = reader_beside(Path(a.custom["files"][0]["path"]).parent, model_width(shards[0]))
+        if mine is not None:
+            mmproj = mine
+            ok(f"vision encoder: {mmproj} (beside the model, projection width {reader_width(mmproj)})")
+    if vision != "none" and mine is None:
         pin = file_pin(fam["mmproj_hf"] + fam["mmproj"])
         near = None if mmproj.exists() else mmproj_beside(
             a.gguf_dir or (models_dir if own else None), fam["mmproj"], pin[0] if pin else None)
@@ -12391,6 +12447,13 @@ def main() -> int:
             else:
                 download(fam["mmproj_hf"] + fam["mmproj"], mmproj, "vision encoder")
             ok(f"vision encoder: {mmproj}")
+    if vision != "none":
+        # a reader of another width would hand the engine rows it cannot place (Flash-Next's reader on Qwen4-35B-A3B)
+        rw, mw = reader_width(mmproj), model_width(shards[0])
+        if rw and mw and rw != mw:
+            warn(f"{mmproj.name} projects to width {rw}, the model is {mw} wide: images are off (put an mmproj*.gguf "
+                 f"of width {mw} beside the model files to read pictures)")
+            vision = "none"
         if vision == "cpu" and "BF16" in mmproj.name:       # a tip only (recommend, never force; upstream #625)
             say("       tip: on the CPU a Q8_0 copy of this encoder is a third smaller and about as exact (embedding "
                 "cosine 0.999 vs BF16); see 'A Q8_0 encoder' in docs/DETAILS.md")
