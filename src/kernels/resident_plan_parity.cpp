@@ -132,6 +132,20 @@ int main() {
             std::printf("    *** a non-resident expert: skip=%u untouched=%d (want 0 / 1) ***\n", skip, (int) untouched);
             ++bad;
         }
+        // partial_ok = true: builds the VRAM hit plan for the resident entries and leaves *skip = 0 for the CPU miss
+        P::copy_bytes_in(d_plan, fill.data(), plan_words * 4);
+        P::copy_bytes_in(d_skip, &seven, 4);
+        k::resident_plan(d_ids, 10, K, d_res, NE, cache_base, nullptr, blob, d_plan, capx, d_skip, 7u, st, true);
+        P::sync();
+        P::copy_bytes_out(plan.data(), d_plan, plan_words * 4);
+        P::copy_bytes_out(&skip, d_skip, 4);
+        const bool ok_p = skip == 0 && plan[0] == 9 && plan[1] == 9 && plan[2] == 0 && plan[4 + 9] == 9 &&
+                          plan[(size_t) (ptr_off + 4 * capx)] == 9;
+        ++cases;
+        if (!ok_p) {
+            std::printf("    *** partial_ok: skip=%u counts=(%d,%d,%d) ***\n", skip, plan[0], plan[1], plan[2]);
+            ++bad;
+        }
     }
 
     std::printf("resident_plan: %d cases, %d failures\n", cases, bad);

@@ -784,9 +784,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             std::fprintf(stderr, "icarus verify: the GPU's running kernels do not see the host's writes: each window "
                                  "runs as segments the host launches (slower)\n");
     }
-    // E-6: a layer whose routed experts are all resident is planned on the device (XESTRATA_VERIFY_DEVICE_PLAN=1: on;
-    // exact, but neutral on RIBPC 1-2 GPUs, and the window graph keeps the choice, so auto (the default) is off and the
-    // switch is the A/B's other side)
+    // E-6: plan VRAM hit groups on the device (including partial-hit layers when there is no PCIe share, skipping
+    // waitA and letting VRAM hits overlap the CPU pool immediately).  XESTRATA_VERIFY_DEVICE_PLAN=1 turns it on.
     {
         // (not with set_always_publish: the device table may lag the host's while windows are in flight)
         device_plan_ = !always_publish_ && strata::core::pick_from_env("VERIFY_DEVICE_PLAN") == strata::core::Pick::On;
@@ -1461,11 +1460,11 @@ bool Verifier::record_window(int T, strata::gpu::Stream cs, std::string& err) {
                                  (const int32_t*) (m_rpl_w_ + ((size_t) l * (size_t) MT + (size_t) tb) * (size_t) K),
                                  (int64_t) n * K, cs);
         }
-        if ((device_plan_ || recording_res_) && hits_.d_res != nullptr)   // E-6: every routed expert resident: this group's plan without the host
+        if (!recording_res_ && !published)   // the resident graph asks the host nothing; ring before resident_plan so CPU wakes sooner
+            win_.doorbell(tb, n, xm, ids_ + tb * K, w_ + tb * K, cs);
+        if ((device_plan_ || recording_res_) && hits_.d_res != nullptr)   // E-6: plan VRAM hit groups on the device
             win_.resident_plan(hits_.d_res + l * g.n_expert, grp, n, ids_ + tb * K, (uint32_t) ((l - lb_) * G + grp + 1),
                                cs);
-        if (!recording_res_ && !published)   // the resident graph asks the host nothing
-            win_.doorbell(tb, n, xm, ids_ + tb * K, w_ + tb * K, cs);
         if ((route_rec_ || rt_dump_) && !batch_rec_ && !count_before)   // add_routing's ids: every layer's, also where the host is not asked
             copy_i32_from_mapped(m_route_ + ((size_t) l * (size_t) MT + (size_t) tb) * (size_t) K, ids_ + tb * K,
                                  (int64_t) n * K, cs);

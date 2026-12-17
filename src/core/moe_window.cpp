@@ -649,7 +649,7 @@ void MoeWindow::resident_plan(const int32_t* res_layer, int grp, int n, const in
                               strata::gpu::Stream cs) {
     strata::kernels::resident_plan(ids, n * (int) sh_.k, (int) sh_.k, res_layer, (int) sh_.n_expert, tier_.cache_base,
                                    slot_off_d_, (long long) tier_.blob, plan_dev(grp), (long long) sh_.max_t * sh_.k,
-                                   skip_ + grp, ring, cs);
+                                   skip_ + grp, ring, cs, !sink_.pcie_enabled);
 }
 
 bool MoeWindow::experts(int64_t layer, uint32_t ring, int grp, int groups, int tb, int n, strata::gpu::Stream cs,
@@ -666,6 +666,8 @@ bool MoeWindow::experts(int64_t layer, uint32_t ring, int grp, int groups, int t
     const bool dp = mode.device_plan && skip != nullptr;
     if (mode.resident) {
         // the plan resident_plan built
+    } else if (dp && !sink_.pcie_enabled) {
+        // resident_plan built the complete VRAM hit plan on-device (including partial-hit layers): no waitA or plan copy
     } else if (segmented_) {   // the host launched this segment after the plan was published
         if (dp) copy_i32_from_mapped_unless(pl, m_plan_ + (size_t) grp * (size_t) plan_i32_, plan_i32_, skip, ring, cs);
         else copy_i32_from_mapped(pl, m_plan_ + (size_t) grp * (size_t) plan_i32_, plan_i32_, cs);
@@ -873,9 +875,13 @@ bool MoeWindow::experts(int64_t layer, uint32_t ring, int grp, int groups, int t
             grouped(p_ptr2, p_start2, p_counts + 2, kPcieGroupRows);
         }
         stamp(22);
-        if (dp) {   // no CPU share when the device planned the group: its rows are zeros
+        if (dp) {   // no CPU share when the device planned the group and all experts hit (*skip == ring)
             if (!segmented_) wait_flag_ge_or(m_flag_, ring, skip, cs);
-            copy_or_zero_from_mapped(parts, ymiss, (long long) n * K * N, skip, ring, cs);
+            stamp(23);
+            if (mode.fuse_mapped_combine && native_moe_fuse_hits() && !mode.stamp)
+                mapped_combine_grp_ = grp;
+            else
+                copy_or_zero_from_mapped(parts, ymiss, (long long) n * K * N, skip, ring, cs);
         } else {
             if (!segmented_) wait_flag_ge(m_flag_, ring, cs);   // the CPU's share is in the mapped rows
             stamp(23);

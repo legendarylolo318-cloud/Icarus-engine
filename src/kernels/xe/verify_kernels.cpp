@@ -927,36 +927,44 @@ namespace {
 template <int WG>
 sycl::event resident_plan_launch(sycl::queue& q, const int32_t* ids, int n, int k, const int32_t* res, int n_expert,
                                  const uint8_t* cache_base, const unsigned long long* slot_off, long long blob,
-                                 int32_t* pl, long long capx, uint32_t* skip, uint32_t ring) {
+                                 int32_t* pl, long long capx, uint32_t* skip, uint32_t ring, bool partial_ok) {
     return q.submit([&](sycl::handler& h) {
         sycl::local_accessor<int32_t, 1> s_ids(sycl::range<1>(WG), h);
+        sycl::local_accessor<uint8_t, 1> s_hit(sycl::range<1>(WG), h);
         sycl::local_accessor<int32_t, 1> s_excl(sycl::range<1>(WG), h);
         h.parallel_for(sycl::nd_range<1>(WG, WG), [=](sycl::nd_item<1> it) {
             const auto grp = it.get_group();
             const int t = (int) it.get_local_id(0);
+            bool hit = false;
             bool bad = false;
             if (t < n) {
                 const int32_t ex = ids[t];
                 s_ids[t] = ex;
-                bad = ex < 0 || ex >= n_expert || res[ex] < 0;
+                hit = ex >= 0 && ex < n_expert && res[ex] >= 0;
+                s_hit[t] = hit ? 1 : 0;
+                bad = !hit;
+            } else {
+                s_hit[t] = 0;
             }
-            if (sycl::any_of_group(grp, bad)) {
+            const bool any_miss = sycl::any_of_group(grp, bad);
+            if (any_miss && !partial_ok) {
                 if (t == 0) *skip = 0;
                 return;
             }
+            sycl::group_barrier(grp);
             // an entry's leader L (its expert's first index) and, for a leader, its entry count; then one scan of
             // (entries << 16 | 1) over the leaders numbers the groups and gives their starts (upstream fe4de5de)
             int L = t, cnt = 0, pos = 0;
-            if (t < n) {
+            if (hit) {
                 for (int j = 0; j < t; ++j)
-                    if (s_ids[j] == s_ids[t]) { L = j; break; }
+                    if (s_hit[j] && s_ids[j] == s_ids[t]) { L = j; break; }
                 for (int j = 0; j < n; ++j) {
-                    if (s_ids[j] != s_ids[t]) continue;
+                    if (!s_hit[j] || s_ids[j] != s_ids[t]) continue;
                     if (L == t) ++cnt;
                     if (j < t) ++pos;
                 }
             }
-            const int pack = L == t && t < n ? (cnt << 16) | 1 : 0;
+            const int pack = (hit && L == t) ? (cnt << 16) | 1 : 0;
             const int excl = sycl::exclusive_scan_over_group(grp, pack, sycl::plus<int>());
             s_excl[t] = excl;
             const int total = sycl::reduce_over_group(grp, pack, sycl::plus<int>());
@@ -968,7 +976,7 @@ sycl::event resident_plan_launch(sycl::queue& q, const int32_t* ids, int n, int 
             const long long ptr_off = ((4 + (capx + 1) + 2 * capx) + 1) & ~1ll;
             unsigned long long* ptr = reinterpret_cast<unsigned long long*>(pl + ptr_off);
             int32_t* start2 = pl + ptr_off + 4 * capx;
-            if (t < n) {
+            if (hit) {
                 const int le = s_excl[L];
                 const int g = le & 0xffff, gstart = le >> 16;
                 dst[gstart + pos] = t;
@@ -982,13 +990,14 @@ sycl::event resident_plan_launch(sycl::queue& q, const int32_t* ids, int n, int 
             sycl::group_barrier(grp);
             if (t != 0) return;
             const int groups = total & 0xffff;
-            start[groups] = n;
-            start2[0] = n;
+            const int n_hits = total >> 16;
+            start[groups] = n_hits;
+            start2[0] = n_hits;
             counts[0] = groups;
-            counts[1] = n;
+            counts[1] = n_hits;
             counts[2] = 0;
             sycl::atomic_fence(sycl::memory_order::release, sycl::memory_scope::device);
-            *skip = ring;
+            *skip = any_miss ? 0u : ring;
         });
     });
 }
@@ -996,14 +1005,14 @@ sycl::event resident_plan_launch(sycl::queue& q, const int32_t* ids, int n, int 
 
 void resident_plan(const int32_t* ids, int n, int k, const int32_t* res, int n_expert, const uint8_t* cache_base,
                    const unsigned long long* slot_off, long long blob, int32_t* pl, long long capx, uint32_t* skip,
-                   uint32_t ring, void* stream) {
+                   uint32_t ring, void* stream, bool partial_ok) {
     constexpr int kNarrow = 128;   // a narrow window's 8 rows of 10 experts
     if (n > 2 * kNarrow) throw std::invalid_argument("resident_plan: more entries than a work-group");
     auto& q = Q(stream);
     const auto e = n <= kNarrow ? resident_plan_launch<kNarrow>(q, ids, n, k, res, n_expert, cache_base, slot_off, blob,
-                                                                pl, capx, skip, ring)
+                                                                pl, capx, skip, ring, partial_ok)
                                 : resident_plan_launch<2 * kNarrow>(q, ids, n, k, res, n_expert, cache_base, slot_off,
-                                                                    blob, pl, capx, skip, ring);
+                                                                    blob, pl, capx, skip, ring, partial_ok);
     done(stream, e, "resident_plan");
 }
 
@@ -1462,6 +1471,13 @@ struct StampKernel {
         unsigned long long t;
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
         buf[i] = t;
+#elif defined(__SYCL_DEVICE_ONLY__) && defined(__AMDGCN__)
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
+    defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__)
+        buf[i] = (unsigned long long) __builtin_amdgcn_s_sendmsg_rtnl(0x83);   // MSG_RTN_GET_REALTIME
+#else
+        buf[i] = (unsigned long long) __builtin_amdgcn_s_memrealtime();
+#endif
 #elif defined(__SYCL_DEVICE_ONLY__) && !defined(__AMDGCN__)
         // the clock's SPIR-V itself, not sycl_ext_oneapi_clock's clock<>(): that one marks the kernel as needing the
         // clock aspect, which the runtime checks before the build, and Level Zero does not list it on a GPU whose
@@ -1487,7 +1503,7 @@ bool gpu_stamp_available() {
     static core::PerDevice<bool> per_device;
     const sycl::device d = core::Runtime::get().compute().get_device();
     if (d.get_backend() == sycl::backend::ext_oneapi_cuda) return true;   // %globaltimer
-    if (d.get_backend() == sycl::backend::ext_oneapi_hip) return false;
+    if (d.get_backend() == sycl::backend::ext_oneapi_hip) return true;   // s_memrealtime
 #ifdef SYCL_EXT_ONEAPI_CLOCK
     return per_device.get(d, [&d] {
         if (d.has(sycl::aspect::ext_oneapi_clock_device)) return true;

@@ -1624,17 +1624,27 @@ size_t local_mem_bytes(sycl::queue& q) {
     return per_device.get(d, [&d] { return (size_t) d.get_info<sycl::info::device::local_mem_size>(); });
 }
 
-// XESTRATA_GU_NT512=1 (upstream c0120dde4, opt-in): 16-warp (512-thread) work-groups for K-quant / Q8_0 mode-8
-// gate/up and down kernels (bit-identical to the 8-warp launch). Guarded by device max_work_group_size >= 512.
+// XESTRATA_GU_NT512 (upstream c0120dde4): 16-warp (512-thread) work-groups for K-quant / Q8_0 mode-8 gate/up and down
+// kernels (bit-identical to the 8-warp launch).  Auto-enabled on AMD RDNA4 (gfx1200/gfx1201); =0/1 overrides.
 bool gu_nt512_on(sycl::queue& q) {
-    static const bool env = [] {
+    static const int env = [] {
         const char* v = strata::env_get("GU_NT512");
-        return v != nullptr && v[0] == '1';
+        if (v == nullptr || v[0] == '\0') return -1;
+        return v[0] == '0' ? 0 : 1;
     }();
-    if (!env) return false;
-    static core::PerDevice<bool> wg512_ok;
+    if (env == 0) return false;
+    static core::PerDevice<bool> per_device;
     const sycl::device d = q.get_device();
-    return wg512_ok.get(d, [&d] { return d.get_info<sycl::info::device::max_work_group_size>() >= 512; });
+    if (env == 1) {
+        return per_device.get(d, [&d] { return d.get_info<sycl::info::device::max_work_group_size>() >= 512; });
+    }
+    return per_device.get(d, [&d] {
+        if (d.get_backend() != sycl::backend::ext_oneapi_hip) return false;
+        if (d.get_info<sycl::info::device::max_work_group_size>() < 512) return false;
+        namespace syclex = sycl::ext::oneapi::experimental;
+        const auto arch = d.get_info<syclex::info::device::architecture>();
+        return arch == syclex::architecture::amd_gpu_gfx1200 || arch == syclex::architecture::amd_gpu_gfx1201;
+    });
 }
 
 // STRATA_DOWN_WS=1 (upstream 6a6d58ad0, opt-in): the mode-8 down rows of IQ4_NL and Q2_0 staged in local memory
