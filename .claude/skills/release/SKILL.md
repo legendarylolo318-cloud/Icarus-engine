@@ -1,6 +1,6 @@
 ---
 name: release
-description: Make a GitHub release of XeStrata in stages - the version, main fast-forwarded to dev, the tag (xe and the version, e.g. xe0.1.39); first the four contrib-llvm packages, the window's icarus-gui deb and rpms and the Windows 7z published with the notes (English then Japanese) and the older releases marked as old, then a speed table against upstream on Intel, NVIDIA and AMD GPUs. Only when the user asks for a release (/release).
+description: Make a GitHub release of XeStrata in stages - the version, main fast-forwarded to dev, the tag (xe and the version, e.g. xe0.1.39); first the four contrib-llvm packages, the window's icarus-gui deb and rpms and the Windows 7z published with the notes and the older releases marked as old, then a speed table against upstream on Intel, NVIDIA and AMD GPUs. Only when the user asks for a release (/release).
 disable-model-invocation: true
 argument-hint: "[VERSION, e.g. 0.1.39 or 0.1.39.1]"
 ---
@@ -9,8 +9,8 @@ argument-hint: "[VERSION, e.g. 0.1.39 or 0.1.39.1]"
 
 A release is the annotated tag `xe<VERSION>` on `main`, pushed to origin, and a published GitHub release on it, made in two stages:
 
-- the preliminary release (先行報): the four contrib-llvm packages, the window's `icarus-gui` deb and rpms, the Windows 7z, `SHA256SUMS` and the notes;
-- the final release (確定報): the speed table against upstream on an Intel, an NVIDIA and an AMD GPU added to the notes.
+- the preliminary release: the four contrib-llvm packages, the window's `icarus-gui` deb and rpms, the Windows 7z, `SHA256SUMS` and the notes;
+- the final release: the speed table against upstream on an Intel, an NVIDIA and an AMD GPU added to the notes.
 
 Rules for the whole run:
 
@@ -21,7 +21,7 @@ Rules for the whole run:
   Never print or read gh's token (`gh auth status` shows the account; leave its token lines out).
 - A release ships the contrib-llvm packages (the user's decision, 2026-10-09), the Windows 7z, a contrib-llvm build for Windows (the user's decision, 2026-10-14), and the Linux window's `icarus-gui` for Ubuntu 26.04 and Fedora 44 and 45 (the user's decision, 2026-11-09; one package for every variant, free included; no Ubuntu 24.04 package). The free packages are built only when the user asks (`build-packages.sh xe<VERSION> free`), and not attached otherwise.
 - The check of the packages and the 7z is their build alone (the user's decision, 2026-10-07): no CTest, no incus run, no Windows run, unless the user asks for them.
-- Work and commits are on `dev` (Japanese commit messages, one logical change per commit, `git add` and `git commit` joined with `&&`). `dev` itself is never pushed; `main` is.
+- Work and commits are on `dev` (English commit messages, one logical change per commit, `git add` and `git commit` joined with `&&`). `dev` itself is never pushed; `main` is.
 - A tag that has been pushed is never moved or deleted. A mistake after the push is fixed by a new version (the fourth number).
 
 ## 1. Check the starting point
@@ -47,7 +47,7 @@ It must not exist yet, locally or on origin.
 - A release after integrating a new upstream version takes that version: the integration changes `STRATA_UPSTREAM_VERSION` and sets `XESTRATA_REVISION` back to 1 (`xe0.1.43.1-1`, the packages `0.1.43.1-1`).
 - Another release on the same upstream version raises `XESTRATA_REVISION` by one: `xe0.1.43.1-1`, then `xe0.1.43.1-2` (packages `0.1.43.1-2`). Tags before 2026-10-13 have the earlier form (`xe0.1.40.2.1` was 0.1.40.2's second release; AGENTS.md, "Packages and versions").
 
-When the version changes, change `XESTRATA_REVISION` and every place that shows the version name (`git grep -n 'xe<OLD>'`: docs/XE), Japanese and English files in the same commit, and commit on `dev` (`版を xe<VERSION> にする`).
+When the version changes, change `XESTRATA_REVISION` and every place that shows the version name (`git grep -n 'xe<OLD>'`: docs/XE) in the same commit, and commit on `dev` (`version: xe<VERSION>`).
 A new version makes conversations saved by `--conversation-save` under the old one unreadable (the engine version is part of their identity): the notes say so.
 
 ## 3. main and the tag
@@ -73,7 +73,7 @@ Steps 5 and 6 are done while it builds.
 
 ## 5. The release notes
 
-Write `build/release/xe<VERSION>/NOTES.md`: the English section first, then the same content in Japanese (the user's decision, 2026-10-12), under a first line linking the two: `[English](#english) | [日本語](#日本語)`.
+Write `build/release/xe<VERSION>/NOTES.md`, in English.
 
 - What changed for users since the previous release tag (`git log --no-merges <previous>..xe<VERSION>`; for the first release, since `origin/main`), grouped by what a user notices, not a list of commits.
 - How to install: README's install section, as it is there (the user's decision, 2026-10-11). On Linux two ways, in this order (the user's decision, 2026-10-19): `#### 1. Podman` (README's Podman part: the commands, `export PODMAN_COMPOSE_PROVIDER=podman-compose` among them, then its podman-compose, GPU and host lines), then `#### 2. apt / dnf`: the four numbered steps (download from the table with `SHA256SUMS`, `sha256sum -c SHA256SUMS --ignore-missing`, `sudo apt install ./…deb` or `sudo dnf install ./…rpm` with the release's file names, `icarus --setup`, which shows the GPU makers' packages that are missing and the command that installs them: AGENTS.md, "Packages and versions", the notes do not list them), then the `> [!NOTE]` that without an NVIDIA GPU either CUDA version works the same, then the package table (Intel, AMD (RDNA2 or later), NVIDIA (Turing or later): `icarus-contrib-cuda13.1`, `cuda13.4` on Fedora 44 and `cuda13.5` on Fedora 45; Intel, AMD (RDNA2 or later), NVIDIA Pascal and Volta: `icarus-contrib-cuda12.4`), then the window's part (`icarus-gui`: an extra, installed with `sudo apt install ./icarus-gui_…deb` or `sudo dnf install ./icarus-gui-…rpm` beside the main package, the distribution's .NET 10 runtime coming with it; `icarus gui` opens it), then its Windows part (download `XeStrata-<VERSION>-windows-x64.7z`, start `icarus.exe`; what it needs, the GPUs, where things go). A change to one goes into the other.
@@ -87,7 +87,7 @@ In short, for when it is not there:
 - What changed, as what now works or is faster, in concrete terms (numbers where measured), ranked, at most five items a group.
 - No preamble, recap or closing, no tangents; facts only, no plans or alternatives (the stage line excepted).
 
-Each section starts with the warnings below (the user's decision, 2026-10-21; AGENTS.md, "Intel Graphics Compiler"), then a line of the stage: 先行報: upstream との速さの比較は後で足す / Preliminary: the speed comparison with upstream follows.
+Each section starts with the warnings below (the user's decision, 2026-10-21; AGENTS.md, "Intel Graphics Compiler"), then a line of the stage: Preliminary: the speed comparison with upstream follows.
 The first paragraph is the IGC bug, the second the Level Zero driver's, the third Ubuntu's 7.0.0 kernel from ABI 40 on: they stay while Ubuntu 26.04 or Debian 13 ships an IGC from 2.27 to 2.30, while Ubuntu 26.04 ships a compute-runtime older than 26.22, and while Ubuntu 26.04's resolute kernel carries the one-sided drm/pagemap backport; the user decides when they go.
 They name Podman, Fedora 44 or 45 and - on Ubuntu 24.04/26.04 with the HWE kernel - Intel's graphics PPA (icarus --setup prints its commands) as the way out; the third paragraph's way out is Fedora 44 or 45 or an older kernel instead, since a container runs on the host's kernel and is no escape there.
 
@@ -98,15 +98,6 @@ They name Podman, Fedora 44 or 45 and - on Ubuntu 24.04/26.04 with the HWE kerne
 > **Every Intel GPU, a separate bug:** a compute-runtime older than 26.22 (Ubuntu 26.04 ships 26.05) can refuse device memory while the card's VRAM is free: the engine then fails to start, and only a reboot brings the card back. This release makes the engine retry the cache in pieces when the driver refuses the one big allocation, and start with what the card gives. The way out is the same: update the driver (26.22 or later), or use Fedora 44 or 45 / Podman. On Ubuntu 24.04/26.04 with the HWE kernel, `icarus --setup` stops before starting and prints the PPA commands; `--old-driver` starts anyway.
 >
 > **Ubuntu 26.04's kernel 7.0.0 from ABI 40 on, on Intel Arc GPUs:** the kernel's drm/pagemap bug can crash the kernel (Oops) or leak memory silently when the xe driver's SVM moves a page. XeStrata works around nothing; use **Fedora 44 or 45**, or a kernel without the error (Ubuntu's 7.0.0-38 or earlier, or the build with the fix). A container (Podman, incus) runs on the host's kernel, so it is no escape.
-```
-
-```markdown
-> [!WARNING]
-> **Linux の Intel Arc B シリーズ・Lunar Lake・Panther Lake:** Ubuntu 26.04 と Debian 13 が入れる Intel のグラフィックスのコンパイラー（IGC）2.27〜2.30 は、GPU のコードの一部を誤ってコンパイルします。XeStrata は該当する最適化を自動で切るので動きますが、短い prompt の decode が最大 10% 遅くなります。本来の速さで使うには、**Podman** で入れる（下の手順。中の IGC は直った版です）、**Fedora 44 か 45**（45 は 2.41 です）を使う、または Ubuntu 24.04/26.04 で HWE カーネルなら Intel の graphics PPA でドライバーを更新してください（`icarus --setup` がコマンドを出します）。
->
-> **すべての Intel GPU に、別の不具合:** 26.22 より古い compute-runtime（Ubuntu 26.04 は 26.05 を入れます）は、カードの VRAM に空きがあっても GPU メモリの確保を断ることがあります。エンジンは起動に失敗し、カードは再起動しないと戻りません。この版から、エンジンは一括の確保を断られたときに expert cache を小分けで取り直し、確保できた分だけで起動します。抜け道は同じで、ドライバーを 26.22 以降に更新するか、Fedora 44 か 45 / Podman を使ってください。Ubuntu 24.04/26.04 で HWE カーネルなら、`icarus --setup` は起動の前に止まって PPA のコマンドを出します（`--old-driver` でそのまま起動できます）。
->
-> **Ubuntu 26.04 のカーネル 7.0.0 の ABI 40 以降、Intel Arc GPU で:** カーネルの drm/pagemap の誤りにより、xe ドライバーの SVM がページを移すとカーネルが落ちたり（Oops）、メモリーが黙って漏れたりします。XeStrata は何も回避しません。**Fedora 44 か 45** を使うか、誤りのないカーネル（Ubuntu の 7.0.0-38 以前、または修正入りの版）にしてください。コンテナ（Podman、incus）はホストのカーネルで動くので抜け道になりません。
 ```
 
 Show the notes to the user.
@@ -128,7 +119,7 @@ It runs gitleaks over each commit's changes and looks in every added line for th
 Judge each finding: third-party license texts, upstream's code and version numbers are public; a real secret or anything of this PC is not.
 For anything not clearly public, stop and report it with the commit and file; do not push.
 
-## 8. The preliminary release (先行報)
+## 8. The preliminary release
 
 When `summary-contrib.txt` ends with `ALLDONE`: `build/release/xe<VERSION>/` holds the four contrib-llvm packages (two `.deb`, two `.rpm`, the Fedoras' Release naming its Fedora: fc44, fc45), the three `icarus-gui` packages (a `.deb`, two `.rpm`), the Windows `.7z` and `SHA256SUMS`, and `(cd build/release/xe<VERSION> && sha256sum -c SHA256SUMS)` passes.
 
@@ -155,7 +146,7 @@ gh release list --repo legendarylolo318-cloud/Icarus-engine --limit 1000 --json 
   while read -r t; do .claude/skills/release/scripts/mark-old.sh "$t"; done
 ```
 
-`mark-old.sh` puts a warning at the top of a release's notes, in English and Japanese, that sends the reader to the latest release (`releases/latest`, so a note put in before stays right); a release that has it already is left as it is, so in practice only the previous release changes.
+`mark-old.sh` puts a warning at the top of a release's notes that sends the reader to the latest release (`releases/latest`, so a note put in before stays right); a release that has it already is left as it is, so in practice only the previous release changes.
 
 ## 9. The speed table
 
@@ -169,7 +160,7 @@ The table's method stays fixed from release to release so the releases compare: 
 ### The container
 
 Every table of this step runs in a disposable Fedora 45 container of rootless Podman (the user's decision of 2026-11-05; Fedora 44 until the release that first moved it, 2026-11-18), one on each machine, made for the release by `scripts/podman-bench.sh` and removed with its images and its work folder once all three GPUs' tables are done (step 10), or as soon as something fails (made again from the start after the fix).
-The container moved from Fedora 44 to 45 with this skill's change (2026-11-18): the first release measured in it says so in its notes (Fedora 45 の入れ物 / the Fedora 45 container), and its tables do not compare one to one with the 44 container's releases - when such a comparison is wanted, measure the previous release once in both containers (the user's decision, 2026-11-18). It holds:
+The container moved from Fedora 44 to 45 with this skill's change (2026-11-18): the first release measured in it says so in its notes (the Fedora 45 container), and its tables do not compare one to one with the 44 container's releases - when such a comparison is wanted, measure the previous release once in both containers (the user's decision, 2026-11-18). It holds:
 
 - XeStrata: the release's Fedora 45 rpm (`build/release/xe<VERSION>/icarus-contrib-cuda13.5-*.rpm`) installed by `container/` as a user's Podman install gets it, with the GPU makers' libraries its `BUILD.json` records: the engine `/usr/lib64/xestrata/engine/icarus-engine`, its tree (`serve/`, `setup.py`) `/usr/share/xestrata`, its profile `/usr/share/xestrata/data/expert-profile.bin`.
   One GPU at a time with `ONEAPI_DEVICE_SELECTOR` (`level_zero:*` for the B70, `cuda:*` for the RTX 4070).
@@ -207,7 +198,7 @@ python $s/bench-collect.py $o xe<VERSION> <upstream tag>
 
 `bench.sh` runs a warm-up per engine, then each tier twice per engine with the engines alternating; `bench-collect.py` writes `matrix.json` and the tables (the medians), one pair per GPU. It also lists, per GPU, the downgrades XeStrata's runs said (`icarus: downgrade KEY:`: a library the build and the GPU promise that the engine could not take, so it ran a slower path): a release does not go out with one nobody expected - find why first.
 A cell that does not fit the GPU's or the machine's memory stays `-` with the reason in the record; an engine that does not start at all stops the run (report it).
-`bench.sh` stops upstream once it is plainly at 10 tok/s or less; such a cell is `too slow`: not measurable, written 計測不能（低速）/ not measurable (too slow) in the notes, with a line saying upstream was stopped at 10 tok/s or less.
+`bench.sh` stops upstream once it is plainly at 10 tok/s or less; such a cell is `too slow`: not measurable, written not measurable (too slow) in the notes, with a line saying upstream was stopped at 10 tok/s or less.
 
 ### serve and everyday use
 
@@ -262,80 +253,72 @@ python $u/sync_collect.py $o/image-mage xe<VERSION> <upstream tag>
 The record goes into `$o/`, in the data folder and never into git (XeStrata's own measurements are not shared, the user's decision of 2026-10-11): a README (the machines, the container (its Fedora 45 and the versions of the GPU libraries in it: the IGC, the compute-runtime, ROCm, the CUDA toolkit), the two engines' commits and builds, the method, the tables and what the numbers say), `matrix.json`, `serve/` (its `matrix-serve.json`, `matrix-usage.json` and runs), `gyro-m/` (its `matrix.json` and runs), `image/` and `image-mage/` (their `matrix-image.json`, runs and images, ComfyUI's commit), and the logs in `runs/` with this PC's paths written as `<repo>` and `<data>` (as the speed-matrix record does).
 It is not committed; the release notes carry the tables.
 
-## 10. The final release (確定報)
+## 10. The final release
 
-The final release is reached a GPU at a time (the user's decision, 2026-10-11): as soon as one GPU's tables are complete (its generate table, its serve and everyday table, its Gyro-M table and its image table), add them to the notes (English and Japanese sections) and update the release (`gh release edit`, below), without waiting for the other GPUs.
+The final release is reached a GPU at a time (the user's decision, 2026-10-11): as soon as one GPU's tables are complete (its generate table, its serve and everyday table, its Gyro-M table and its image table), add them to the notes and update the release (`gh release edit`, below), without waiting for the other GPUs.
 
 - The comparison section comes after the notes' other sections: its opening lines (the engines' versions, the model, the method), then the note on temperatures and what counts as equal (below) right after them, once, then the GPUs in a fixed order, the B70, the RTX 4070, the RX 9060 XT, each as its tables are done.
-- While some are missing, one line under the done ones names them: B70・RTX 4070: 計測中（後で足す） / B70, RTX 4070: being measured (added later).
+- While some are missing, one line under the done ones names them: B70, RTX 4070: being measured (added later).
 - The first update replaces the preliminary stage line with that section; when the last GPU is in, the line of the missing GPUs goes too.
 - When all three GPUs' tables are in, remove the containers on both machines (`podman-bench.sh clean`, which ends with `clean: ... removed` and lists anything left), then the tag's tree each used (the worktree with `git worktree remove`, the archive on the AMD machine).
 - Report the release's URL and the GPU's tables at each update.
 
 The tables:
 
-The notes' table is one per GPU, from `bench-collect.py`'s medians (the record's README keeps `bench-collect.py`'s own tables): a row per tier, named by the model's weight type and the length (`IQ3_XXS 1K`), and for prefill and then decode three columns (the LLM terms, in both languages; the user's decision, 2026-10-11): XeStrata's value, upstream's, and the difference (the value columns named with the engine and its version, `XeStrata xe0.1.43.1-1`, `upstream v0.1.41`), marked ✅ where XeStrata is faster and ❌ where it is slower: prefill as a ratio (`✅ 2.1 倍`, `✅ ×2.1`), decode as a percentage (`✅ +14%`; slower: `❌ −3%`).
+The notes' table is one per GPU, from `bench-collect.py`'s medians (the record's README keeps `bench-collect.py`'s own tables): a row per tier, named by the model's weight type and the length (`IQ3_XXS 1K`), and for prefill and then decode three columns (the LLM terms; the user's decision, 2026-10-11): XeStrata's value, upstream's, and the difference (the value columns named with the engine and its version, `XeStrata xe0.1.43.1-1`, `upstream v0.1.41`), marked ✅ where XeStrata is faster and ❌ where it is slower: prefill as a ratio (`✅ ×2.1`), decode as a percentage (`✅ +14%`; slower: `❌ −3%`).
 Gyro-M's rows, from `gyro-m/`'s medians, come after IQ3_XXS's in the same generate table (`Gyro-M 32K`, `Gyro-M 1K`).
-Within ±1% (either way) the two count as equal: `≒ 同等（−0.1%）` / `≈ equal (−0.1%)`, for prefill as well.
-A value upstream was stopped in is 計測不能（低速） / not measurable (too slow), its difference `✅`, with the line saying upstream was stopped at 10 tok/s or less; a value that does not fit stays `-`.
+Within ±1% (either way) the two count as equal: `≈ equal (−0.1%)`, for prefill as well.
+A value upstream was stopped in is not measurable (too slow), its difference `✅`, with the line saying upstream was stopped at 10 tok/s or less; a value that does not fit stays `-`.
 Above each GPU's tables: the GPU (and its memory) and which build of upstream it ran (`sycl/`, CUDA, HIP).
-Each table has a heading line with its temperature: **generate**（温度 0、トークン/秒） / **generate** (temperature 0, tokens/s), and **serve と通常使用**（温度 0.7） / **serve and everyday use** (temperature 0.7).
+Each table has a heading line with its temperature: **generate** (temperature 0, tokens/s), and **serve and everyday use** (temperature 0.7).
 
 ```markdown
-**AMD Radeon RX 9060 XT (16 GB)**: upstream v0.1.41 は HIP 版
+**AMD Radeon RX 9060 XT (16 GB)**: upstream v0.1.41, the HIP build
 
-**generate**（温度 0、トークン/秒）
+**generate** (temperature 0, tokens/s)
 
-| 形式・長さ | prefill XeStrata xe0.1.43.1-1 | prefill upstream v0.1.41 | 差 | decode XeStrata xe0.1.43.1-1 | decode upstream v0.1.41 | 差 |
+| Type, length | prefill XeStrata xe0.1.43.1-1 | prefill upstream v0.1.41 | difference | decode XeStrata xe0.1.43.1-1 | decode upstream v0.1.41 | difference |
 | --- | ---: | ---: | --- | ---: | ---: | --- |
-| IQ3_XXS 1K | 509 | 295 | ✅ 1.7 倍 | 48.8 | 46.8 | ✅ +4% |
+| IQ3_XXS 1K | 509 | 295 | ✅ ×1.7 | 48.8 | 46.8 | ✅ +4% |
 ```
 
 Below each GPU's table, its serve and everyday table from `serve/`'s medians, with the same columns (XeStrata, upstream, difference): a row per measure, prefill as a ratio, the rest as percentages, the wait and the first token better when shorter.
-Equal there is the upstream merge's check (`judge.py`): prefill within ±1%, the rest within ±5%, both engines writing their own texts. A wait or a first token is judged as a speed, upstream's time over XeStrata's (372 ms against 354 ms: −4.8%, equal), and its column shows the time's own difference: `≒ 同等（+5%）` / `≈ equal (+5%)`.
+Equal there is the upstream merge's check (`judge.py`): prefill within ±1%, the rest within ±5%, both engines writing their own texts. A wait or a first token is judged as a speed, upstream's time over XeStrata's (372 ms against 354 ms: −4.8%, equal), and its column shows the time's own difference: `≈ equal (+5%)`.
 
 ```markdown
-**serve と通常使用**（温度 0.7）
+**serve and everyday use** (temperature 0.7)
 
-| 計測 | XeStrata xe0.1.43.1-1 | upstream v0.1.41 | 差 |
+| Measure | XeStrata xe0.1.43.1-1 | upstream v0.1.41 | difference |
 | --- | ---: | ---: | --- |
-| serve 32K 最初の prefill (tok/s) | 839 | 380 | ✅ 2.2 倍 |
-| serve 32K 会話の続きの待ち (ms) | 372 | 354 | ≒ 同等（+5%） |
+| serve 32K first prefill (tok/s) | 839 | 380 | ✅ ×2.2 |
+| serve 32K wait to continue a conversation (ms) | 372 | 354 | ≈ equal (+5%) |
 | serve 32K decode (tok/s) | 45.3 | 40.3 | ✅ +12% |
-| chat-ja 最初のトークン (s) | 0.68 | 1.05 | ✅ −35% |
-| chat-ja decode (tok/s) | 42.8 | 41.0 | ≒ 同等（+4%） |
-| agent 最初のトークン (s) | 5.74 | 11.97 | ✅ −52% |
-| agent prefill (tok/s) | 691 | 334 | ✅ 2.1 倍 |
-| agent decode (tok/s) | 46.2 | 45.0 | ≒ 同等（+3%） |
+| chat-ja first token (s) | 0.68 | 1.05 | ✅ −35% |
+| chat-ja decode (tok/s) | 42.8 | 41.0 | ≈ equal (+4%) |
+| agent first token (s) | 5.74 | 11.97 | ✅ −52% |
+| agent prefill (tok/s) | 691 | 334 | ✅ ×2.1 |
+| agent decode (tok/s) | 46.2 | 45.0 | ≈ equal (+3%) |
 ```
 
-Below that, its image table from `image/`'s and `image-mage/`'s medians: a row per model and engine (XeStrata, upstream, ComfyUI's int8 and bf16), with the seconds of an image, of its sampling and of its VAE, which build each engine ran (its backend and the weights), and the difference of the image's seconds against XeStrata's as a ratio of the times, the other's over XeStrata's (`✅ 1.8 倍` / `✅ ×1.8` where XeStrata is faster; slower: `❌ 0.93 倍` / `❌ ×0.93`), within ±1% equal.
-A time that was not measured is `-` (ComfyUI's VAE); upstream's Mage-Flow-Turbo is upstream にない / not in upstream.
+Below that, its image table from `image/`'s and `image-mage/`'s medians: a row per model and engine (XeStrata, upstream, ComfyUI's int8 and bf16), with the seconds of an image, of its sampling and of its VAE, which build each engine ran (its backend and the weights), and the difference of the image's seconds against XeStrata's as a ratio of the times, the other's over XeStrata's (`✅ ×1.8` where XeStrata is faster; slower: `❌ ×0.93`), within ±1% equal.
+A time that was not measured is `-` (ComfyUI's VAE); upstream's Mage-Flow-Turbo is not in upstream.
 Only upstream decides whether the release goes out (a release slower than upstream is not published): ComfyUI's rows are shown as they are.
 
 ```markdown
-**画像の生成**（1024×1024、秒）
+**image generation** (1024×1024, seconds)
 
-| モデル | エンジン | 1 枚 | サンプリング | VAE | XeStrata との差（1 枚） |
+| Model | Engine | one image | sampling | VAE | difference from XeStrata (one image) |
 | --- | --- | ---: | ---: | ---: | --- |
-| Qwen-Image-2.1-Turbo（8 ステップ） | XeStrata xe0.2.2-1（Q8_0） | 7.7 | 6.9 | 0.4 | |
-| | upstream v0.2.2（Vulkan、Q8_0） | 51.6 | 46.2 | 3.0 | ✅ 6.7 倍 |
-| | ComfyUI 7a28332（int8） | 9.7 | 8.1 | - | ✅ 1.3 倍 |
-| Mage-Flow-Turbo（4 ステップ） | XeStrata xe0.2.2-1（FP16） | 1.9 | 1.7 | 0.1 | |
-| | upstream v0.2.2 | upstream にない | | | |
-| | ComfyUI 7a28332（int8） | 1.9 | 1.5 | - | ≒ 同等（+0.5%） |
-| | ComfyUI 7a28332（bf16） | 0.8 | 0.5 | - | ❌ 0.42 倍 |
+| Qwen-Image-2.1-Turbo (8 steps) | XeStrata xe0.2.2-1 (Q8_0) | 7.7 | 6.9 | 0.4 | |
+| | upstream v0.2.2 (Vulkan, Q8_0) | 51.6 | 46.2 | 3.0 | ✅ ×6.7 |
+| | ComfyUI 7a28332 (int8) | 9.7 | 8.1 | - | ✅ ×1.3 |
+| Mage-Flow-Turbo (4 steps) | XeStrata xe0.2.2-1 (FP16) | 1.9 | 1.7 | 0.1 | |
+| | upstream v0.2.2 | not in upstream | | | |
+| | ComfyUI 7a28332 (int8) | 1.9 | 1.5 | - | ≈ equal (+0.5%) |
+| | ComfyUI 7a28332 (bf16) | 0.8 | 0.5 | - | ❌ ×0.42 |
 ```
 
-Right after the section's opening lines, once (not repeated for each GPU), one note in each language section, with the temperatures and what counts as equal:
-
-```markdown
-> [!NOTE]
-> - **generate**：温度 0（greedy）。差が ±1% 以内なら ≒ 同等です。
-> - **serve と通常使用**：温度 0.7 で、それぞれのエンジンが自分の文を書くので、1 回ごとに中央値から 10% 前後ずれることがあります。差が prefill は ±1% 以内、待ち・decode・最初のトークンは ±5% 以内なら ≒ 同等です。
-> - **画像の生成**：決まったプロンプトと種で 1 枚ずつ作った時間です。XeStrata と upstream はそれぞれの setup がその GPU に選ぶ作り方で、ComfyUI は起動して 1 枚作った後の 2 枚目です。差が ±1% 以内なら ≒ 同等です。
-> - どれも、交互に 2 回ずつ測った中央値です。
-```
+Right after the section's opening lines, once (not repeated for each GPU), one note, with the temperatures and what counts as equal:
 
 ```markdown
 > [!NOTE]

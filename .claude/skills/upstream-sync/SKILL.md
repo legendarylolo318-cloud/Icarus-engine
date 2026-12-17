@@ -15,7 +15,7 @@ The tables against the tag and the previous XeStrata come last, as the check tha
 Rules for the whole run:
 
 - The tag is `$ARGUMENTS` when given, else upstream's newest: `git ls-remote --tags --refs upstream 'v*' | sed 's#.*refs/tags/##' | sort -V | tail -n 1`; not `git tag -l 'v*'`, which also lists other remotes' tags (Project Maya's `upstream-maya` has v1.0.x). Then `git fetch upstream --tags`.
-- Work and commits are on `dev` (Japanese commit messages, one logical change per commit, `git add` and `git commit` joined with `&&`). Nothing is pushed; a release is /release, not this.
+- Work and commits are on `dev` (English commit messages, one logical change per commit, `git add` and `git commit` joined with `&&`). Nothing is pushed; a release is /release, not this.
 - Only merged commits: upstream's open pull requests wait until upstream merges them.
 - The GPUs: the Intel Arc Pro B70 and the RTX 4070 in the development machine, the RX 9060 XT in the AMD container. Where they are and how to run there: `LOCAL.md` in the repository root (kept out of git; when it is missing, ask the user and write it there).
   A GPU that cannot be reached (the container's host down, the card missing) is skipped: go on with the others, and report it and its cells as `unverified`.
@@ -121,7 +121,7 @@ XeStrata's kernels are written from scratch (SYCL) and its prompt path and runti
   `tools/lint/upstream_name.py` (run by `tools/lint/run.sh`) reports what was missed; a use that is upstream's on
   purpose (a field shared with upstream, a mark inside a file) goes into its ALLOWED list.<!-- upstream-name: on -->
 - Once the ledger is done, set `STRATA_UPSTREAM_VERSION` in `CMakeLists.txt` to the tag and `XESTRATA_REVISION` back to 1 (AGENTS.md, "Packages and versions"), and replace any old upstream hash a document names with the rewritten one.
-- Then bring the license classes (AGENTS.md, Licenses) to the new tag, in one commit (`ライセンスの表示を upstream <version> に合わせる`): `python tools/license_class.py --fix` rewrites the headers, so a file brought back to upstream's content loses XeStrata's line and goes back to MIT, and one XeStrata has changed for the first time gets XeStrata's line and `LGPL-3.0-or-later AND MIT`.
+- Then bring the license classes (AGENTS.md, Licenses) to the new tag, in one commit (`licenses: match upstream <version>`): `python tools/license_class.py --fix` rewrites the headers, so a file brought back to upstream's content loses XeStrata's line and goes back to MIT, and one XeStrata has changed for the first time gets XeStrata's line and `LGPL-3.0-or-later AND MIT`.
   What it reports and does not fix is fixed by hand: a `REUSE.toml` annotation (upstream's unchanged data files go under one with upstream's holders and MIT) and a file without a header. A new file of upstream's taken as it is gets a header with upstream's holders and MIT (the header is not a change); one taken and changed, both holders and `LGPL-3.0-or-later AND MIT`.
   A later commit of the run that changes an unchanged file of upstream's also changes its header; step 6's lint finds the ones missed.
 
@@ -269,7 +269,7 @@ Lint, and commit the documents as the run's last commit, with the tag as its sec
 
 ```sh
 git add <the documents> && tree=$(git write-tree) && \
-  c=$(git commit-tree -p HEAD -p <tag> -m "upstream の Strata <version> の取り込みを記録する" <tree>) && \
+  c=$(git commit-tree -p HEAD -p <tag> -m "upstream: record the integration of Strata <version>" <tree>) && \
   git merge --ff-only "$c"
 ```
 

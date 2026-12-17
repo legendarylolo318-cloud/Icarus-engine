@@ -25,7 +25,6 @@ fi
 {
     echo '> [!WARNING]'
     echo "> This is an old release. Get the latest from [the latest release]($latest)."
-    echo "> 古いリリースです。最新版は[最新のリリース]($latest)から入れてください。"
     echo
     cat "$body"
 } >"$body.new"

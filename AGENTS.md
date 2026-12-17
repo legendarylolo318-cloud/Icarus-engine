@@ -14,7 +14,7 @@ The rules every change follows. The facts and procedures behind them are in the 
 - Read it before any work that runs something (a build, a test, a measurement, a container, another machine).
 - Facts of a machine go there only: host names, users, IP addresses, containers, paths (the data folder, models, toolchains, venvs), PCI addresses, what a machine lacks, its quirks (naming a GPU or CPU model is fine everywhere). AGENTS.md, skills, scripts, documents and commit messages name the fact and send the reader there (`<data>: LOCAL.md`); scripts take such values from the environment or their arguments.
 - Keep it current in the same turn: a fact learned or found changed goes in before the work moves on; a missing fact is looked up, asked of the user only when it cannot be found, then written down.
-- Japanese, facts only, as they are now.
+- English, facts only, as they are now.
 
 ## One computing engine for every model (the most important rule)
 
@@ -142,7 +142,7 @@ A model's name is written in full in code and text: `HunyuanImage 3.0` in prose,
 ## The README and the documents
 
 - The documents are in English only (2026-12-02, the owner's decision; XeStrata's Japanese originals were removed). They keep the headings that code, records and links point to.
-- Documents do not mark what was not checked (`unverified`, 未検証): that mark is for reports and commit messages.
+- Documents do not mark what was not checked (`unverified`): that mark is for reports and commit messages.
 - The two stages of generation are prefill and decode (not prompt and output speed).
 
 ## Measurement records
