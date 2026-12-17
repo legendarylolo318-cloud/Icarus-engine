@@ -17,7 +17,7 @@ has the rest: the full requirements, which AMD GPUs work, the packages, Podman a
 | | |
 | --- | --- |
 | GPU | Intel Arc (A or B series), AMD Radeon RDNA2 or later ([which ones](#amd-gpus)), or NVIDIA Pascal or later. 12 GB of VRAM or more is best; less works, more slowly. |
-| CPU | x86-64 with AVX2. With AVX-512 (F, BW, VL, VNNI, VBMI) the processor's part uses it. |
+| CPU | x86-64 with AVX2. With AVX-512 (F, BW, VL, VNNI, VBMI) the processor's part uses it. A CPU with AVX but no AVX2 ([below](#a-cpu-without-avx2)) works when built from the source. |
 | RAM | Usually 32 to 62 GB, by model ([MODELS](MODELS.md)). Sync-XS needs 24 GB; the largest sizes 100 GB or more. |
 | Disk | 60 to 110 GB for a model (up to 190 GB for the largest), about 5 GB more for the draft layer. Use an NVMe SSD. |
 | System | Linux: packages for Ubuntu 26.04 and Fedora 44 and 45; [Podman](#podman) or [the source](COMPILE.md) elsewhere. Windows 10 and 11 ([Windows](#windows)). WSL 2 may work. |
@@ -35,6 +35,20 @@ has the rest: the full requirements, which AMD GPUs work, the packages, Podman a
 - **The processor's own graphics** work up to starting and reading a prompt. They share the RAM and most have no XMX, so
   they are slow.
 - **The GPU's name** in `icarus --check` and the Monitor is the product name from the PCI database.
+
+## A CPU without AVX2
+
+Sandy Bridge and Ivy Bridge processors (the Xeon E5 v1 and v2, the 2nd and 3rd generation Core) have AVX but not AVX2.
+The packages are built for AVX2 and stop on such a CPU, saying so; build from the source instead.
+`./setup.sh` sees the CPU and builds Icarus for AVX by itself (`-DSTRATA_CPU_BASELINE=avx`, [BUILD](BUILD.md)).
+
+- **What runs:** the models with a GPU, and a helper PC ([NET_EXPERTS](NET_EXPERTS.md)) with or without one.
+  The CPU's share of the experts runs on ggml-cpu's AVX code, which reads the same weights; on a CPU with AVX2 the
+  same rows round a little differently (no fused multiply-add), as the rows of a GPU and a CPU already do.
+- **What does not:** Qwen3.8-Flash-Next's packs whose CPU kernels exist for AVX2 only (Q2_0, and the canonical layers
+  of its i-quants), and the models without a GPU (the CPU alone needs AVX2). Setup and the engine say so.
+- **Speed:** it depends on the memory more than on AVX2. A 6-core Xeon E5-2620 v2 with four channels of DDR3 computed
+  eight Q4_K experts as a helper in 1.4 ms, a 4-core Xeon E3-1240 v5 with AVX2 and two channels of DDR4 in 1.8 ms.
 
 ## AMD GPUs
 

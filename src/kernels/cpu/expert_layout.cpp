@@ -98,6 +98,54 @@ bool cpu_avx2_ok() {
     return ok;
 }
 
+bool cpu_avx_ok() {
+    static const bool ok = [] {
+        unsigned r[4] = {0, 0, 0, 0};
+#if defined(_MSC_VER)
+        int x[4];
+        __cpuid(x, 1);
+        for (int i = 0; i < 4; ++i) r[i] = (unsigned) x[i];
+#else
+        __cpuid_count(1, 0, r[0], r[1], r[2], r[3]);
+#endif
+        // OSXSAVE (27), AVX (28)
+        if (!((r[2] >> 27) & 1u) || !((r[2] >> 28) & 1u)) return false;
+#if defined(_MSC_VER)
+        const unsigned long long xcr0 = _xgetbv(0);
+#else
+        unsigned lo = 0, hi = 0;
+        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+        const unsigned long long xcr0 = ((unsigned long long) hi << 32) | lo;
+#endif
+        return (xcr0 & 0x6) == 0x6;                        // the OS saves the SSE and AVX state
+    }();
+    return ok;
+}
+
+#if defined(STRATA_GGML_NEEDS_AVX2) || defined(STRATA_GGML_NEEDS_AVX)
+namespace {
+// ggml-cpu in this build was compiled for the baseline's CPUs: on an older one the first of its instructions the CPU
+// lacks stops the program with no word of why.  Asked before main(), in this file (compiled for any x86-64).
+[[maybe_unused]] const bool ggml_baseline_checked = [] {
+#if defined(STRATA_GGML_NEEDS_AVX2)
+    const bool ok = cpu_avx2_ok();
+    const char* need = "AVX2";
+#else
+    const bool ok = cpu_avx_ok();
+    const char* need = "AVX";
+#endif
+    if (!ok) {
+        std::fprintf(stderr, "icarus: this build needs a CPU with %s, and this one has not.\n", need);
+        if (cpu_avx_ok())
+            std::fprintf(stderr, "        This CPU has AVX: build Icarus for it from the source (./setup.sh does it by itself, "
+                                 "or CMake with -DSTRATA_CPU_BASELINE=avx).\n");
+        std::exit(1);
+    }
+    return true;
+}();
+}  // namespace
+#endif
+
 bool cpu_avxvnni_ok() {
 #if defined(STRATA_HAVE_AVXVNNI)
     static const bool ok = [] {
@@ -338,15 +386,24 @@ void cpu_require_expert_support() {
     std::exit(1);
 }
 
+// Q2_0 has AVX-512 and AVX2 kernels only: native_fmt and cpu_require_expert_support refuse it on an older CPU, so
+// reaching here without AVX2 is a caller's bug (better a message than an illegal instruction).
+[[noreturn]] static void q2_no_avx2() {
+    std::fprintf(stderr, "icarus: Q2_0 experts need a CPU with AVX2 (a caller skipped the check)\n");
+    std::abort();
+}
+
 void q2_rows_any(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* const* a, int nt, float* const* out,
                  int r0, int r1) {
     if (cpu_avx512_ok()) q2_0_gguf_rows_multi(w, row_bytes, nblocks, a, nt, out, r0, r1);
-    else q2_0_gguf_rows_multi_avx2(w, row_bytes, nblocks, a, nt, out, r0, r1);
+    else if (cpu_avx2_ok()) q2_0_gguf_rows_multi_avx2(w, row_bytes, nblocks, a, nt, out, r0, r1);
+    else q2_no_avx2();
 }
 
 void act_quant_any(const float* x, int n, ActQ& a) {
     if (cpu_avx512_ok()) act_quant_q8_1(x, n, a);
-    else act_quant_q8_1_avx2(x, n, a);
+    else if (cpu_avx2_ok()) act_quant_q8_1_avx2(x, n, a);
+    else q2_no_avx2();
 }
 
 #if !defined(STRATA_NATIVE_EXPERTS)

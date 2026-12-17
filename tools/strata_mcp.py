@@ -823,7 +823,8 @@ class Strata:
                                                           "(the smallest model, the Coder, keeps ~23 GB of experts in "
                                                           "RAM)"}
         if hw.get("cpu", {}).get("avx2") is False:
-            return {"family": None, "model": None, "why": "this CPU has no AVX2; Icarus needs at least AVX2"}
+            return {"family": None, "model": None, "why": "this CPU has no AVX2, which Qwen3.8-Flash-Next's packs "
+                                                          "need; the other models run on it (an AVX build)"}
         ctx = 32768 if vram < 14 else 65536 if vram < 20 else 131072
         if best.get("integrated"):
             notes.append("the processor's own graphics: it runs, but slowly (its memory is the system RAM)")

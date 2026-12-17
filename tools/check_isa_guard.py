@@ -18,6 +18,11 @@ GFNI / SHA instruction, and fails unless the function is one of the kernels mean
 check: internal linkage (anonymous namespace) or a named public kernel entry point below, defined in a wide-ISA
 object file, and not a weak / COMDAT symbol.  MSVC's own auto-vectorizer guard (`cmp [__isa_available], 6`) is accepted.
 
+--baseline avx checks the same for a CPU with AVX but no AVX2 (Sandy Bridge, Ivy Bridge): every AVX2, FMA, F16C,
+BMI1/2, LZCNT or MOVBE instruction counts as wide too, and must sit in a kernel reached only behind cpu_avx2_ok().
+Run it on an avx build (STRATA_CPU_BASELINE=avx); given libggml-cpu.a, it requires that ggml-cpu holds none at all
+(none of its objects is a wide-ISA one).
+
   Linux : check_isa_guard.py libstrata_kernels_cpu.a  (needs objdump and nm from binutils)
   Windows: check_isa_guard.py EXE --map EXE.map      (link with /MAP; needs `pip install capstone pefile`)
 
@@ -67,9 +72,49 @@ WIDE_MNEMONIC = re.compile(r"^(vpdp|vgf2p8|vaes|vpclmul|sha(1|256)|vp2intersect|
                            r"|vsm[34]|tdp|ldtilecfg)")
 WIDE_OPERAND = re.compile(r"\bzmm|\bk[0-7]\b|[xy]mm(1[6-9]|2\d|3[01])\b|\{k[0-7]\}")
 
+# --baseline avx: what an AVX-only CPU (Sandy Bridge, Ivy Bridge) lacks.  FMA3, F16C, BMI1/BMI2, LZCNT (which
+# an older CPU runs silently as BSR, with other results) and MOVBE by name (not TZCNT: compilers emit its encoding,
+# rep bsf, on every CPU where BSF's result is the same); AVX2 by name for its new instructions, and
+# for the rest by being an integer ("vp...") VEX instruction on a ymm register, which AVX alone has only for these.
+AVX2_MNEMONIC = re.compile(r"^((vfn?m(add|sub)|vfmaddsub|vfmsubadd|vcvtph2ps|vcvtps2ph|vpbroadcast|vp?gather|vpmaskmov"
+                           r"|vpsllv|vpsrlv|vpsrav)\w*"
+                           r"|(andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx|lzcnt|movbe"
+                           r"|vbroadcasti128|vinserti128|vextracti128|vperm2i128|vpermd|vpermq|vpermps|vpermpd"
+                           r"|vpblendd)"
+                           r"[bwlq]?)$")
+AVX1_YMM_INTEGER = re.compile(r"^(vptest|vpermil|vperm2f128)")
+AVX2_ONLY_OBJECTS = ("iq_avx2.cpp", "q2_avx2.cpp", "kq_avx2.cpp", "tq_avx2.cpp", "nvfp4_avx2.cpp",
+                     "bf16_gemm_avx2.cpp", "vision_cpu_avx2.cpp", "resize_rows_avx2.cpp", "canon_expert.cpp",
+                     "i8_gemm_vnni.cpp", "i8_gemm_avx512.cpp", "latent_rows.cpp", "plain_cpu.cpp", "sk_codecs.cpp",
+                     "inkling2_loop.cpp")
+# The public AVX2 kernels: every caller tests cpu_avx2_ok() first (or a check built on it: tq_isa_ok, kq_on,
+# q8k_avx2, the iq256 switches, resize_rows_isa, bf16_gemm_isa, i8_gemm_isa_ok, PlainModel::load).
+AVX2_PUBLIC = {
+    "bf16_gemm_rows_avx2",      # bf16_gemm.cpp: bf16_gemm_isa() takes it only where bf16_gemm_isa_ok(avx2), cpu_avx2_ok
+    "i8_gemm_quantize_avx2",    # i8_gemm.cpp: the vnni / vnni_int8 / avx2 ISAs only, each behind cpu_avx2_ok
+    "nvfp4_256_gu_rows", "nvfp4_256_rows",   # native_expert.cpp: nv256, cpu_avx2_ok()
+    "resize_rows_avx2",         # resize_rows.cpp: resize_rows_isa() is scalar without cpu_avx2_ok()
+    "tq_rows_avx2",             # tq_cpu.cpp: tq_isa_ok(avx2), cpu_avx2_ok
+    # canon_expert.cpp: the canonical layers only, which native_fmt refuses on a CPU without AVX2 (canon_layer itself
+    # is in native_expert.cpp, a baseline file)
+    "canon_quant", "canon_gu_rows", "canon_down_rows",
+}
+BASELINE = "avx2"
+
+
+def is_avx2_level(mnemonic, ops):
+    m = re.sub(r"^(rep[nz]?|lock|notrack|bnd|\{\w+\}) ", "", mnemonic)
+    if AVX2_MNEMONIC.match(m):
+        return True
+    if m.startswith("vbroadcasts"):   # from memory AVX, from a register AVX2 (objdump's "(%rax)", Intel's "[rax]")
+        return "(" not in ops and "[" not in ops
+    return m.startswith("vp") and "ymm" in ops and AVX1_YMM_INTEGER.match(m) is None
+
 
 def is_wide(raw0, mnemonic, ops):
-    return raw0 == 0x62 or WIDE_MNEMONIC.match(mnemonic) is not None or WIDE_OPERAND.search(ops) is not None
+    if raw0 == 0x62 or WIDE_MNEMONIC.match(mnemonic) is not None or WIDE_OPERAND.search(ops) is not None:
+        return True
+    return BASELINE == "avx" and is_avx2_level(mnemonic, ops)
 
 
 def judge(name, obj, wide_text, guarded, weak, is_elf):
@@ -84,10 +129,10 @@ def judge(name, obj, wide_text, guarded, weak, is_elf):
     anon = ("(anonymous namespace)" in name) or ("?A0x" in name)
     if weak:
         return "weak / COMDAT symbol: the linker may pick this wide copy for every caller (ODR)"
-    if obj is not None and not any(obj.endswith(o + ".obj") or obj.endswith(o + ".o") or o in obj
-                                   for o in WIDE_OBJECTS):
+    objects = WIDE_OBJECTS + (AVX2_ONLY_OBJECTS if BASELINE == "avx" else ())
+    if obj is not None and not any(obj.endswith(o + ".obj") or obj.endswith(o + ".o") or o in obj for o in objects):
         return "wide-ISA code outside the wide-ISA translation units (object %s)" % obj
-    if anon or base in WIDE_PUBLIC:
+    if anon or base in WIDE_PUBLIC or (BASELINE == "avx" and base in AVX2_PUBLIC):
         return None
     return "wide-ISA code in an unlisted public function"
 
@@ -216,7 +261,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("binary")
     ap.add_argument("--map", help="MSVC linker map (PE)")
+    ap.add_argument("--baseline", choices=("avx2", "avx"), default="avx2",
+                    help="the oldest CPU the binary must run on (avx: AVX2/FMA/F16C/BMI count as wide too)")
     a = ap.parse_args()
+    global BASELINE
+    BASELINE = a.baseline
     with open(a.binary, "rb") as f:
         magic = f.read(4)
     if magic[:2] == b"MZ":

@@ -30,6 +30,15 @@ include(cmake/StrataGeometry.cmake)
 # measured the two decode equally fast, and a native build can stop running when the CPU is changed (Strata's own
 # AVX-512 kernels are per-file and chosen at run time either way).
 option(STRATA_PORTABLE "ggml-cpu for any AVX2 CPU; OFF: -march=native" ON)
+# The oldest CPU a portable build runs on: avx2 (the default, Haswell / Zen 1 and later, what every package is) or avx
+# (Sandy Bridge / Ivy Bridge and the first Bulldozers: AVX without AVX2, FMA or F16C).  It sets only ggml-cpu's flags;
+# Strata's own AVX2 and AVX-512 kernels are per-file and taken at run time behind cpu_avx2_ok() / cpu_avx512_ok() in
+# both, so an avx build on an AVX2 CPU still runs them.  setup.py picks avx on a CPU without AVX2.
+set(STRATA_CPU_BASELINE avx2 CACHE STRING "the oldest CPU a portable build runs on: avx2 or avx")
+set_property(CACHE STRATA_CPU_BASELINE PROPERTY STRINGS avx2 avx)
+if(NOT STRATA_CPU_BASELINE MATCHES "^(avx2|avx)$")
+  message(FATAL_ERROR "STRATA_CPU_BASELINE=${STRATA_CPU_BASELINE}: avx2 or avx")
+endif()
 # The build's mode (AGENTS.md, "Free and non-free builds"), after the Debian archive's areas:
 # - free: free software only, free enough for Debian main.  intel/llvm's DPC++ 7 or later (clang++ with
 #   -fsycl; tools/intel_llvm_build.py builds it, or a distribution's package as new), for Intel GPUs.
@@ -1969,7 +1978,16 @@ if(STRATA_NATIVE_EXPERTS)
   set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
   set(GGML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-  if(STRATA_PORTABLE)
+  if(STRATA_PORTABLE AND STRATA_CPU_BASELINE STREQUAL "avx")
+    # AVX alone: ggml-cpu's AVX forms (the same ones llama.cpp's own AVX build runs), nothing newer
+    set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+    foreach(ggml_isa GGML_SSE42 GGML_AVX)
+      set(${ggml_isa} ON CACHE BOOL "" FORCE)
+    endforeach()
+    foreach(ggml_isa GGML_AVX2 GGML_FMA GGML_F16C GGML_BMI2 GGML_AVX_VNNI GGML_AVX512)
+      set(${ggml_isa} OFF CACHE BOOL "" FORCE)
+    endforeach()
+  elseif(STRATA_PORTABLE)
     set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
     foreach(ggml_isa GGML_AVX GGML_AVX2 GGML_FMA GGML_F16C GGML_BMI2)
       set(${ggml_isa} ON CACHE BOOL "" FORCE)
@@ -2025,6 +2043,11 @@ if(NOT WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(strata_kernels_cpu PRIVATE -falign-functions=32 -falign-loops=32)
 endif()
   target_link_libraries(strata_kernels_cpu PUBLIC ggml-cpu ggml-base)
+  # a portable build's ggml-cpu runs on the baseline's CPUs only: expert_layout.cpp stops at start, with what to do,
+  # where the CPU lacks it (else an illegal instruction somewhere in ggml)
+  if(STRATA_PORTABLE)
+    target_compile_definitions(strata_kernels_cpu PRIVATE STRATA_GGML_NEEDS_$<UPPER_CASE:${STRATA_CPU_BASELINE}>=1)
+  endif()
   target_compile_definitions(strata_kernels_cpu PUBLIC STRATA_NATIVE_EXPERTS=1)
   # Routed experts on another machine over TCP (docs: NETWORK_MOE_RECON.md): the worker, the host's client, and a
   # two-machine bench with synthetic experts.  CPU only: the worker computes with the pool's native path.
@@ -2136,6 +2159,7 @@ endif()
     add_executable(q2_bitplane_parity src/kernels/cpu/q2_bitplane_parity.cpp)
     target_link_libraries(q2_bitplane_parity PRIVATE strata_kernels_cpu)
     add_test(NAME q2_bitplane_parity COMMAND q2_bitplane_parity)
+    set_tests_properties(q2_bitplane_parity PROPERTIES SKIP_RETURN_CODE 77)
     # --pool-tasks: the batched expert phases cut into any task count, bitwise the default cut (upstream 6b1e303f)
     add_executable(pool_tasks_test src/kernels/cpu/pool_tasks_test.cpp)
     target_link_libraries(pool_tasks_test PRIVATE strata_kernels_cpu)
@@ -2296,6 +2320,15 @@ if(STRATA_BUILD_TESTS)
       add_test(NAME isa_guard_check COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_isa_guard.py
                $<TARGET_FILE:strata_kernels_cpu>)
       set_tests_properties(isa_guard_check PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+      if(STRATA_PORTABLE AND STRATA_CPU_BASELINE STREQUAL "avx")
+        # an avx build: no AVX2, FMA, F16C or BMI instruction where an AVX-only CPU can reach it - the kernels' only
+        # behind cpu_avx2_ok(), ggml-cpu's none at all
+        add_test(NAME isa_guard_check_avx COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_isa_guard.py
+                 --baseline avx $<TARGET_FILE:strata_kernels_cpu>)
+        add_test(NAME isa_guard_check_avx_ggml COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_isa_guard.py
+                 --baseline avx $<TARGET_FILE:ggml-cpu>)
+        set_tests_properties(isa_guard_check_avx isa_guard_check_avx_ggml PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+      endif()
     endif()
   endif()
   set(STRATA_SDE "" CACHE FILEPATH

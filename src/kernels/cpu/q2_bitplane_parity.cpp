@@ -10,6 +10,7 @@
 //   3. the legacy path is untouched when the switch is off (this test only runs with the switch on, the default).
 // Synthetic data, CPU only; skipped (pass) on a CPU without AVX2.
 #include "strata/kernels/cpu/expert.hpp"
+#include "strata/kernels/cpu/expert_layout.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -22,6 +23,10 @@
 namespace c = strata::kernels::cpu;
 
 int main() {
+    if (!c::cpu_avx2_ok()) {   // the kernels under test are AVX2 code: nothing to check here (CTest's skip)
+        std::printf("q2_bitplane_parity: this CPU has no AVX2, skipped\n");
+        return 77;
+    }
     if (!c::q2_bitplane_enabled()) {
         std::printf("q2_bitplane_parity: the bit-plane kernel is off (XESTRATA_Q2_BITPLANE=0)\n");
         return 1;

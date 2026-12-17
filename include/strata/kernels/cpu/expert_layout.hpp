@@ -72,8 +72,13 @@ struct ExpertLayout {
 /// file compiled without AVX-512, so asking is safe everywhere; STRATA_FORCE_AVX2=1 answers no (for tests).
 bool cpu_avx512_ok();
 /// Whether this CPU (and its OS) runs the AVX2 kernels (AVX, AVX2, FMA, F16C): the floor of every expert kernel
-/// (q2_avx2.cpp, iq_avx2.cpp, and ggml-cpu in the portable build).  STRATA_FORCE_AVX2 does not change it.
+/// (q2_avx2.cpp, iq_avx2.cpp; ggml-cpu in the default portable build, STRATA_CPU_BASELINE=avx2).  A CPU without it
+/// takes ggml-cpu's dot products (an avx build) and refuses Q2_0 and the canonical layers.  STRATA_FORCE_AVX2 does not
+/// change it.
 bool cpu_avx2_ok();
+/// AVX with the OS saving its state (CPUID.1:ECX AVX and OSXSAVE, XCR0 bits 1-2): the least a STRATA_CPU_BASELINE=avx
+/// build needs (Sandy Bridge, Ivy Bridge).  cpu_avx2_ok() implies it.
+bool cpu_avx_ok();
 /// STRATA_IQ256_GATHER, the AVX-2 i-quant kernels' gathered grid decode (iq_avx2.cpp, upstream a7336175): -1 unset
 /// (auto, see cpu_gather_fast_here), 0 the scalar decode on every core, 1 the gathered one on every core.
 int iq256_gather_setting();

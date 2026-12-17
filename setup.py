@@ -2704,6 +2704,28 @@ def cpu_info():
     return name, avx2, avx512
 
 
+def cpu_avx():
+    """Whether the CPU has AVX (with the OS saving its state where the engine reports it): the least an Icarus built
+    with STRATA_CPU_BASELINE=avx runs on (Sandy Bridge, Ivy Bridge).  Every AVX2 CPU has it."""
+    if WIN:
+        try:
+            c = json.loads(engine_tool("--cpu"))
+            return bool(c.get("avx", c.get("avx2")))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+    try:
+        txt = hardware.proc_text("cpuinfo")
+        return "avx" in set(re.search(r"^flags\s*:\s*(.*)$", txt, re.M).group(1).split())
+    except (OSError, AttributeError):
+        return False
+
+
+def cpu_baseline():
+    """STRATA_CPU_BASELINE for this PC's build: avx2 (the default, what the packages are) or avx on a CPU without
+    AVX2, whose ggml-cpu then takes its AVX forms."""
+    return "avx2" if cpu_info()[1] or not cpu_avx() else "avx"
+
+
 GPU_PICK = None                                         # --gpu N (issue #51); None: the card with the most VRAM
 ARGS = None                                             # the command line (--license decides which cards can be used)
 
@@ -6481,6 +6503,7 @@ def build_engine(llama, comp: dict, data: Path, geometry: str = "flash_next") ->
                  f"-DSTRATA_ONEMKL={'ON' if comp['onemkl'] else 'OFF'}",
                  *([f"-DMKL_ROOT={mkl_root()}"] if comp["onemkl"] else []), "-DSTRATA_ENABLE_XE=ON",
                  "-DSTRATA_NATIVE_EXPERTS=ON", "-DSTRATA_BUILD_TESTS=OFF", "-DSTRATA_PORTABLE=ON",
+                 f"-DSTRATA_CPU_BASELINE={cpu_baseline()}",
                  f"-DSTRATA_GGML_DIR={llama}", *(f"-D{x}" for x in used.get("cmake_args", [])),
                  *([f"-DSTRATA_CUDNN_ROOT={used['cudnn_root']}"] if "cudnn_root" in used else []),
                  *([f"-DSTRATA_GEOMETRY={geometry}"] if shaped else [])], comp["env"])
@@ -11992,9 +12015,14 @@ def main() -> int:
             ok(f"RAM: {ram:.0f} GB (less than the {need} GB the smallest Qwen3.8-Flash-Next model needs)" +
                ("; the GPU's VRAM makes up for it (the low-RAM mode)" if low_ok else
                 "; the smaller models run on the GPU" if plain_ok else ""))
-    ok(f"CPU: {cpu} ({'AVX-512' if avx512 else 'AVX2' if avx2 else 'no AVX2'})")
+    ok(f"CPU: {cpu} ({'AVX-512' if avx512 else 'AVX2' if avx2 else 'AVX, no AVX2' if cpu_avx() else 'no AVX'})")
     if not avx2:
-        fail("this CPU has no AVX2; Icarus needs at least AVX2")
+        if not cpu_avx():
+            fail("this CPU has no AVX; Icarus needs at least AVX")
+        if on_cpu:
+            fail("this CPU has no AVX2: without a GPU the models run on the CPU alone, and that needs AVX2")
+        warn("this CPU has no AVX2: Icarus is built for AVX here (the CPU's share of the experts is slower), and "
+             "Qwen3.8-Flash-Next's packs (Q2_0, and its i-quants' canonical layers) do not run; the other models do")
     if a.check and on_cpu:                             # without a GPU: the CPU's models alone
         say()
         any_fits = False

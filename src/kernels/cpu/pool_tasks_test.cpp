@@ -37,9 +37,15 @@ int main(int argc, char** argv) {
                                        argv[3], checks))
             return rc;
     } else {
-        // Q2_0 down rows take their own kernel (q2_rows_any) in both the two-phase and the one-batch call
-        for (int down : {(int) GGML_TYPE_Q4_0, (int) GGML_TYPE_Q2_0})
+        // Q2_0 down rows take their own kernel (q2_rows_any) in both the two-phase and the one-batch call; it exists
+        // for AVX2 and AVX-512 only (native_fmt refuses Q2_0 on an older CPU)
+        for (int down : {(int) GGML_TYPE_Q4_0, (int) GGML_TYPE_Q2_0}) {
+            if (down == (int) GGML_TYPE_Q2_0 && !cpu::cpu_avx2_ok()) {
+                std::printf("pool tasks: Q2_0 down rows skipped (this CPU has no AVX2)\n");
+                continue;
+            }
             if (const int rc = check_types(GGML_TYPE_Q4_0, down, nullptr, checks)) return rc;
+        }
     }
     std::printf("pool tasks: %d bitwise comparisons passed\n", checks);
     return 0;

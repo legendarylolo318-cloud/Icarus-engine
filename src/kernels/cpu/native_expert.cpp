@@ -184,7 +184,33 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
         err = "native experts: activation larger than the pool's buffers";
         return false;
     }
+    // A CPU without AVX2 (Sandy Bridge, Ivy Bridge): every format runs on ggml-cpu's own dot products there, except Q2_0
+    // and the canonical layers (Qwen3.8-Flash-Next's packs), whose CPU kernels exist for AVX2 and AVX-512 only.
+    if (!cpu_avx2_ok() && (gu_type == 42 || up_type == 42 || d_type == 42 || canon_layer(f))) {
+        err = "native experts: this layer's CPU kernels (Q2_0 or a canonical layer) need a CPU with AVX2";
+        return false;
+    }
     return true;
+}
+
+namespace {
+// canon_expert.cpp's qs_offset: where a canonical activation's int8 values start (its scales and sums first)
+size_t canon_qs_offset(int64_t n, int group) { return (size_t) (((n / group) * 4 + (n / 32) * 4 + 63) / 64 * 64); }
+}  // namespace
+
+// Here and not in canon_expert.cpp (an AVX2 file): every CPU asks it, the ones without AVX2 included.
+// (QK_K = 256: two superblocks a gate/up row at least)
+bool canon_layer(const NativeFmt& f) {
+    static const bool on = [] {   // STRATA_CANON=0: the CPU's former kernels (comparisons; no longer the GPU's bits)
+        const char* v = strata::env_get("CANON");
+        return v == nullptr || v[0] != '0';
+    }();
+    const auto gu_ok = [](int t) { return t == 16 || t == 17 || t == 18 || t == 21 || t == 22 || t == 23 || t == 42; };
+    const auto fits = [](int64_t n, int group, size_t cap) { return (size_t) n + canon_qs_offset(n, group) <= cap; };
+    const int up = f.up_type < 0 ? f.gu_type : f.up_type;
+    return on && gu_ok(f.gu_type) && gu_ok(up) && (f.gu_type == 42) == (up == 42) && (f.d_type == 20 || f.d_type == 42) &&
+           f.n_embd % 512 == 0 && f.n_ff % 128 == 0 && fits(f.n_embd, 256, kNativeActBytes) &&
+           fits(f.n_ff, 32, kNativeHBytes);
 }
 
 
@@ -410,7 +436,7 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
     // AVX-2 kernel, STRATA_NO_IQ256 drops the AVX-2 kernel; ggml-cpu's single-token vec_dot is reached only with
     // both set (and on a CPU without AVX-512, STRATA_NO_IQ512 changes nothing).
     static const bool avx512 = cpu_avx512_ok() && strata::env_get("NO_IQ512") == nullptr;
-    static const bool avx2 = strata::env_get("NO_IQ256") == nullptr;
+    static const bool avx2 = cpu_avx2_ok() && strata::env_get("NO_IQ256") == nullptr;
     const int mt_min = native_gu_mt_min(f.gu_type);   // #152
     // The trellis types (TQ2_T / TQK6 / TQK7 / TQP5-7): Strata's own kernels (tq_cpu.hpp), for every group size - they
     // decode a block once for all the tokens and give each token the same bits whatever the group (no #152 rule needed).
@@ -490,7 +516,7 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
     // the i-quant down rows (GLM-5.3-Flash's IQ3_S, IQ3_XXS, IQ2_XXS) by the gate/up rows' AVX-2 kernel on its Q8_K
     // rows, on AVX-2 CPUs only, as the gate/up rows' formats with no AVX-512 kernel (an AVX-512 CPU keeps ggml-cpu for
     // them).  i7-14700, one thread, 4096 x 2048: IQ3_S 0.770 -> 0.423 ms an expert at one token, 3.05 -> 0.66 at four
-    static const bool avx2 = strata::env_get("NO_IQ256") == nullptr;
+    static const bool avx2 = cpu_avx2_ok() && strata::env_get("NO_IQ256") == nullptr;
     static const bool cpu512 = cpu_avx512_ok();
     if (nt >= mt_min && avx2 && !cpu512 && iq256_supported(f.d_type)) {
         iq256_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);

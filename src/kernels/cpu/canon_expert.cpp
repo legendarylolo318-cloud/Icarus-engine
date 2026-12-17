@@ -334,18 +334,8 @@ template <class F> void with_nt(int nt, F&& f) {
 
 }  // namespace
 
-bool canon_layer(const NativeFmt& f) {
-    static const bool on = [] {   // STRATA_CANON=0: the CPU's former kernels (comparisons; no longer the GPU's bits)
-        const char* v = strata::env_get("CANON");
-        return v == nullptr || v[0] != '0';
-    }();
-    const auto gu_ok = [](int t) { return t == 16 || t == 17 || t == 18 || t == 21 || t == 22 || t == 23 || t == 42; };
-    const auto fits = [](int64_t n, int group, size_t cap) { return (size_t) n + qs_offset(n, group) <= cap; };
-    const int up = f.up_type < 0 ? f.gu_type : f.up_type;
-    return on && gu_ok(f.gu_type) && gu_ok(up) && (f.gu_type == 42) == (up == 42) && (f.d_type == 20 || f.d_type == 42) &&
-           f.n_embd % (int64_t{2} * QK_K) == 0 && f.n_ff % 128 == 0 && fits(f.n_embd, QK_K, kNativeActBytes) &&
-           fits(f.n_ff, 32, kNativeHBytes);
-}
+// canon_layer is in native_expert.cpp: every CPU asks it (the helper's wire format, the pool, the window cut), and this
+// file is compiled for AVX2, so the compiler could use AVX2 in it.
 
 void canon_quant(const float* x, int64_t n, int group, void* dst, CanonOrder order) {
     STRATA_CANON_NO_CONTRACT

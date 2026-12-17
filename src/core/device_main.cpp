@@ -139,12 +139,13 @@ static int bench() {
     return 0;
 }
 
-// --cpu: the CPU's name and the engine's own tests for its kernels (cpu_avx2_ok, cpu_avx512_ok), as one JSON object;
-// no GPU is touched.  setup reads it where it has no /proc/cpuinfo (Windows).
+// --cpu: the CPU's name and the engine's own tests for its kernels (cpu_avx_ok, cpu_avx2_ok, cpu_avx512_ok), as one
+// JSON object; no GPU is touched.  setup reads it where it has no /proc/cpuinfo (Windows).
 static int cpu_report() {
     namespace cpu = strata::kernels::cpu;
-    std::printf("{\"name\": %s, \"avx2\": %s, \"avx512\": %s}\n", json_text(cpu::cpu_name()).c_str(),
-                cpu::cpu_avx2_ok() ? "true" : "false", cpu::cpu_avx512_ok() ? "true" : "false");
+    std::printf("{\"name\": %s, \"avx\": %s, \"avx2\": %s, \"avx512\": %s}\n", json_text(cpu::cpu_name()).c_str(),
+                cpu::cpu_avx_ok() ? "true" : "false", cpu::cpu_avx2_ok() ? "true" : "false",
+                cpu::cpu_avx512_ok() ? "true" : "false");
     return 0;
 }
 

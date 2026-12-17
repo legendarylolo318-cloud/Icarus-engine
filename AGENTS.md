@@ -37,7 +37,7 @@ Qwen3.8-Flash-Next (and the Gyro packs) run on `src/program/generate.cpp`, the o
 
 ## Hardware independence (the first rule)
 
-XeStrata runs on any Intel Arc GPU (with XMX or without: the DP4a and plain paths) and any x86-64 CPU with AVX2, not only on the development machine's B70 and i7-14700. The contrib-llvm build runs NVIDIA GPUs through the same kernels (`mma_gemm` reads its tile shape from the device).
+XeStrata runs on any Intel Arc GPU (with XMX or without: the DP4a and plain paths) and any x86-64 CPU with AVX2 (with AVX alone in a `STRATA_CPU_BASELINE=avx` build: an AVX2 kernel only behind `cpu_avx2_ok()`, checked by `isa_guard_check_avx`), not only on the development machine's B70 and i7-14700. The contrib-llvm build runs NVIDIA GPUs through the same kernels (`mma_gemm` reads its tile shape from the device).
 
 - Choose code paths from what the hardware reports: the CPUID bits (as `cpu_avx512_ok`), the device's matrix combinations, sub-group sizes, GRF modes, local memory, memory size and largest allocation. Never from a vendor string, model number, device ID or product name.
 - Derive sizes and thresholds (tiles, chunks, ring slots, caches, threads, reserves, spin bounds) from those reports at run time. A value that must be measured is measured on the three makers' GPUs (Arc Pro B70, RTX 4070, RX 9060 XT), has a fallback for a smaller device, and its comment says where it was measured and what it depends on.

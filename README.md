@@ -64,7 +64,7 @@ about 15 GB RAM, i7-13620H), joined by a gigabit cable.
 | --- | --- | --- |
 | System | Linux | Linux with systemd |
 | GPU | Intel Arc, AMD RDNA2 or later, or NVIDIA; 12 GB of VRAM or more recommended | optional, its VRAM is used too |
-| CPU | 64-bit with AVX2 | the same |
+| CPU | 64-bit with AVX2 (AVX alone works too, built from the source: [INSTALL](docs/INSTALL.md)) | the same |
 | RAM | 32 GB or more for the big models | the more, the better |
 | Disk | an NVMe SSD, 60-110 GB a model | up to 64 GB for its cache (the default) |
 | Network | a gigabit cable between the two, not Wi-Fi | |

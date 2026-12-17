@@ -30,7 +30,7 @@ esac
 
 [ "$(id -u)" != 0 ] || die "run it as your own user, not as root"
 [ "$(uname -m)" = x86_64 ] || die "it needs a 64-bit Intel or AMD processor"
-grep -qw avx2 /proc/cpuinfo || die "this processor has no AVX2"
+grep -qw avx2 /proc/cpuinfo || die "this processor has no AVX2, which the package is built for; with AVX, build Icarus from the source (./setup.sh builds it for this CPU)"
 need=$(cat "$here/GLIBC")
 have=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed 's/.* //')
 [ -n "$have" ] || die "this Linux does not use glibc"

@@ -220,6 +220,12 @@ The same executable runs on Intel GPUs too.
   On the validated machine (92 GiB) a build with 16 jobs was killed for lack of memory, one with 6 was not.
   setup uses at most one job per 12 GB of RAM.
 - **`STRATA_PORTABLE`** (default ON): builds ggml-cpu for any CPU with AVX2.
+- **`STRATA_CPU_BASELINE`** (default `avx2`): the oldest CPU a portable build runs on. `avx` builds ggml-cpu with
+  AVX alone, for a CPU without AVX2 (Sandy Bridge, Ivy Bridge: [INSTALL](INSTALL.md#a-cpu-without-avx2)); setup
+  picks it on such a CPU. Icarus's own AVX2 and AVX-512 kernels are taken at run time in both, so an `avx` build on a
+  CPU with AVX2 still runs them. The packages are `avx2` (`STRATA_PACKAGE` refuses `avx`). In an `avx` build CTest
+  adds `isa_guard_check_avx` and `isa_guard_check_avx_ggml`: no AVX2, FMA, F16C or BMI instruction where such a CPU
+  reaches it.
   `-DSTRATA_PORTABLE=OFF` builds it with `-march=native` for this machine, which may stop running when the CPU is changed.
   On the i7-14700 both decode equally fast.
   setup always passes ON (an existing build folder keeps its cached value otherwise).
