@@ -424,6 +424,21 @@ class ThinkingLevels(unittest.TestCase):
         self.assertEqual(self.template(source).thinking,
                          {"levels": ["none", "low", "high", "xhigh"], "default": "high"})
 
+    def test_an_effort_the_template_does_not_name_becomes_the_nearest_it_does(self):
+        # Qwen4-35B-A3B's template raises on medium, which OpenAI clients (Hermes) send: it becomes high
+        source = ("{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}"
+                  "{{- raise_exception('Unexpected reasoning effort') -}}{%- endif -%}"
+                  "{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}"
+                  "[{{ effort }}]")
+        t = self.template(source)
+        for given, level in (("medium", "high"), ("none", "off"), ("minimal", "off"), ("low", "low"),
+                             ("high", "high"), ("xhigh", "xhigh"), ("max", "xhigh"), ("ultra", "xhigh"),
+                             (None, "high")):
+            kw = {"reasoning_effort": given}
+            self.assertIn(f"[{level}]", self.render(t, **kw), given)
+        # a template naming no efforts gets the request's word unchanged
+        self.assertEqual(self.template(GLM_TPL).nearest_effort("medium"), "medium")
+
     def test_glm_takes_its_efforts_by_name(self):
         t = self.template(GLM_TPL)
         for given, level in (("low", "Low"), ("medium", "High"), ("high", "High"), ("xhigh", "Max"),

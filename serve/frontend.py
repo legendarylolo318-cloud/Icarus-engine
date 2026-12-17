@@ -100,6 +100,7 @@ class ChatTemplate:
         # arguments parsed objects, and no thinking (upstream inkling2's no-thinking mode)
         self.inkling = "<|content_invoke_tool_json|>" in self.source
         self.caps = self._detect_caps()
+        self.named_efforts: set = set()     # the efforts a template names and raises on any other (Qwen4's)
         self.thinking = self._thinking_levels()
 
     def _thinking_levels(self) -> dict:
@@ -119,6 +120,7 @@ class ChatTemplate:
             named = re.search(r"reasoning_effort\s+not\s+in\s*[(\[]([^)\]]*)[)\]]", self.source)
             if named:
                 said = set(re.findall(r"['\"](\w+)['\"]", named.group(1)))
+                self.named_efforts = said
                 levels = [v for v in ("low", "medium", "high", "xhigh", "max") if v in said]
                 if levels:
                     m = re.search(r"reasoning_effort\s+if\s+reasoning_effort\s+is\s+not\s+none\s+else\s+['\"](\w+)['\"]",
@@ -130,8 +132,31 @@ class ChatTemplate:
             return {"levels": ["none", "on"], "default": "on"}
         return {"levels": [], "default": None}
 
+    # the OpenAI-style efforts from least to most thinking: a request's effort a template does not name becomes the
+    # nearest one it does (Hermes and other OpenAI clients send medium, minimal or none; Qwen4's template takes only
+    # off, low, high and xhigh and raises on the rest)
+    EFFORT_SCALE = ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+
+    def nearest_effort(self, effort):
+        """`effort` as this template names it: itself when named (or when the template names none), else the named
+        effort nearest on EFFORT_SCALE, the higher of two as near (none and minimal take the template's off)."""
+        if not isinstance(effort, str) or not self.named_efforts or effort in self.named_efforts:
+            return effort
+        scale = self.EFFORT_SCALE
+        if effort not in scale:
+            return effort                              # an unknown word: the template's own message says what it takes
+        if effort in ("none", "minimal") and "off" in self.named_efforts:
+            return "off"
+        rank = {v: i for i, v in enumerate(scale)}
+        named = [v for v in self.named_efforts if v in rank and v not in ("off", "none")]
+        if not named:
+            return effort
+        return min(named, key=lambda v: (abs(rank[v] - rank[effort]), -rank[v]))
+
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
+        if "reasoning_effort" in kwargs:
+            kwargs["reasoning_effort"] = self.nearest_effort(kwargs["reasoning_effort"])
         # Do not use completed empty assistant turns as examples for the next reply. Keep the final message.
         # (#843.  XESTRATA_KEEP_EMPTY_TURNS=1 renders them as before.)
         keep_empty = envvars.get("KEEP_EMPTY_TURNS") == "1"
