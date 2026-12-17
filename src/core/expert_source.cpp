@@ -1277,6 +1277,9 @@ bool FileExpertSource::open_gguf(std::string& err) {
                 }
                 const uint8_t* view = map_read_only(fd, size);
                 if (view == nullptr) { close_file(fd); err = "FileExpertSource: cannot map " + path; return false; }
+#if defined(__linux__)
+                (void) madvise((void*) view, (size_t) size, MADV_RANDOM);
+#endif
                 m.fd = fd;
                 m.bytes = size;
                 m.base = view;
@@ -1594,6 +1597,17 @@ void FileExpertSource::prefetch_wait() {
                               std::memory_order_relaxed);
         io_crit_n_.fetch_add(1, std::memory_order_relaxed);
     }
+}
+
+bool FileExpertSource::mapped_roles(int64_t layer, int64_t expert, const uint8_t** p) const {
+    if (role_ptr_.empty() || !direct_.empty() || layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_)
+        return false;
+    for (int r = 0; r < 3; ++r) {
+        const size_t i = (size_t) (3 * layer + r);
+        if (role_ptr_[i] == nullptr) return false;
+        p[r] = role_ptr_[i] + (size_t) ((uint64_t) expert * role_bytes_[i]);
+    }
+    return true;
 }
 
 bool FileExpertSource::zc_roles(int64_t layer, int64_t expert, const uint8_t** p) {

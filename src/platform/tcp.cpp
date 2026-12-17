@@ -58,7 +58,21 @@ RawSocket to_raw(intptr_t fd) { return fd < 0 ? kBad : (RawSocket) fd; }
 
 bool set_nodelay_raw(RawSocket s) {
     int one = 1;
-    return setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*) &one, sizeof one) == 0;
+    const bool ok = setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*) &one, sizeof one) == 0;
+#if defined(__linux__) && defined(SO_BUSY_POLL)
+    int poll_us = 100;
+    (void) setsockopt(s, SOL_SOCKET, SO_BUSY_POLL, (const char*) &poll_us, sizeof poll_us);
+#endif
+    return ok;
+}
+
+inline void arm_quickack_raw(RawSocket s) {
+#if defined(__linux__) && defined(TCP_QUICKACK)
+    int one = 1;
+    (void) setsockopt(s, IPPROTO_TCP, TCP_QUICKACK, (const char*) &one, sizeof one);
+#else
+    (void) s;
+#endif
 }
 
 }  // namespace
@@ -220,7 +234,7 @@ bool TcpSocket::recv_all(void* data, size_t n, std::string& err) {
     while (layer_ != nullptr && n > 0) {
         size_t done = 0;
         const SocketLayer::Io io = layer_->read(p, n, done, err);
-        if (io == SocketLayer::Io::ok) { p += done; n -= done; continue; }
+        if (io == SocketLayer::Io::ok) { arm_quickack_raw(to_raw(fd_)); p += done; n -= done; continue; }
         if (io == SocketLayer::Io::closed) { err = "connection closed"; return false; }
         if (io == SocketLayer::Io::error) return false;
         if (!wait_for(io == SocketLayer::Io::want_write, timeout_ms_ < 0 ? now_ms() + (1 << 30) : deadline)) {
@@ -243,6 +257,7 @@ bool TcpSocket::recv_all(void* data, size_t n, std::string& err) {
             err = "recv: " + error_text(last_error());
             return false;
         }
+        arm_quickack_raw(to_raw(fd_));
         p += r;
         n -= (size_t) r;
     }

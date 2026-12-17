@@ -241,6 +241,9 @@ struct WorkerConfig {
     /// The blob of (layer, expert) in `fmt[layer]`'s layout, or null where the worker does not hold it.  It must stay
     /// valid for the worker's life (a mapped file, a RAM arena).
     std::function<const uint8_t*(int64_t layer, int64_t expert)> blob;
+    /// Optional zero-copy 3-tensor view {gate, up, down} for a GGUF-backed worker (--hold-all), avoiding per-request
+    /// staging copies.  When true, the pool reads the three tensors directly from the mapping.
+    std::function<bool(int64_t layer, int64_t expert, const uint8_t** roles)> blob_roles;
     /// Whether the worker holds (layer, expert): what it announces.  Unset: `blob` is asked.
     std::function<bool(int64_t layer, int64_t expert)> holds;
     /// Called once per request, before the blobs are asked, with the request's experts (a file source ages the blobs it
@@ -305,6 +308,7 @@ private:
     std::vector<kernels::cpu::NativeAct> act_;
     std::vector<float> rows_;
     std::vector<kernels::cpu::ExpertJobMulti> jobs_;
+    std::vector<kernels::cpu::NativeFmt> zc_fmts_;
     std::vector<uint8_t> claimed_;
 };
 
@@ -411,6 +415,14 @@ public:
     /// One report line for the stretch from `since` to now over `rounds` (decode rounds, or tokens): the requests and
     /// entries, the bytes each way, the host's wait in finish() and the worker's own compute, per round.
     std::string report(const Stats& since, double rounds) const;
+
+    /// Reorders `ranking` for the host's local RAM complement when a network helper is online: completes as many full
+    /// layers as possible in local RAM (cheapest non-VRAM byte count first, ties by layer index) so those layers incur
+    /// zero network RTTs, concentrating remote experts into the fewest layers.  XESTRATA_NET_PACK_LAYERS=0 disables it.
+    static std::vector<std::pair<int32_t, int32_t>> pack_local_ranking(
+        const std::vector<std::pair<int32_t, int32_t>>& ranking, int64_t n_layers, int64_t n_expert,
+        const std::function<bool(int64_t, int64_t)>& in_vram,
+        const std::function<uint64_t(int64_t, int64_t)>& bytes);
 
 private:
     bool connect_to(net::Client& c, std::string& err, int timeout_ms) const;

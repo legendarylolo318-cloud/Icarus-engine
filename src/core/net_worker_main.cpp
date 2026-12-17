@@ -623,6 +623,11 @@ int main(int argc, char** argv) {
         cfg.blob = [&src, from_layer](int64_t l, int64_t e) -> const uint8_t* {
             return l >= from_layer ? src.blob(l, e) : nullptr;
         };
+        if (!streams) {
+            cfg.blob_roles = [&file, from_layer](int64_t l, int64_t e, const uint8_t** p) {
+                return l >= from_layer && file.mapped_roles(l, e, p);
+            };
+        }
     } else {
         cfg.holds = [&](int64_t l, int64_t e) { return on_gpu[(size_t) (l * E + e)] || in_ram[(size_t) (l * E + e)]; };
         // a GPU-held expert in a request the GPU does not take (a window larger than its buffers): read from the file, or

@@ -2884,6 +2884,12 @@ void PlainModel::finish_experts() {
         if (order.empty())
             for (int32_t e = 0; e < (int32_t) E; ++e)
                 for (int32_t l = 0; l < (int32_t) n_moe_; ++l) order.emplace_back(l, e);
+        if (net_ != nullptr && net_->online()) {
+            const auto& lay_n = strata::kernels::cpu::expert_layout();
+            order = NetExperts::pack_local_ranking(
+                order, n_moe_, E, [&](int64_t l, int64_t e) { return res_[(size_t) (l * E + e)] >= 0; },
+                [&](int64_t l, int64_t e) { return lay_n.blob_bytes(l, e); });
+        }
         // STRATA_RESIDENT_PIN=0: never page-locked, 1: always; else as the RAM allows (#11), as generate.cpp
         using Pin = FileExpertSource::Pin;
         const char* pin_env = strata::env_get("RESIDENT_PIN");

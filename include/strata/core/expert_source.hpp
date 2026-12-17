@@ -847,6 +847,8 @@ public:
     bool prefetch_pending(int64_t layer, int64_t expert) const override;
     void prefetch_wait() override;
     bool zc_roles(int64_t layer, int64_t expert, const uint8_t** p) override;
+    /// Direct mmap pointers {gate, up, down} for a GGUF-backed layer (no staging assembly).  False if unmapped.
+    bool mapped_roles(int64_t layer, int64_t expert, const uint8_t** p) const;
     /// CS-T: the GGUF in place asks the OS for the predicted experts' pages (PrefetchVirtualMemory on Windows,
     /// madvise(WILLNEED) elsewhere), skipping the RAM copy's.
     void warm(int64_t layer, const int64_t* experts, int64_t n) override;

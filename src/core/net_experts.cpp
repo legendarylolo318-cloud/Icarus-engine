@@ -1064,6 +1064,8 @@ bool Worker::compute(uint32_t layer, int64_t n_tok, const float* x, const uint8_
                      [&](int32_t a, int32_t b) { return entries[(size_t) a].expert < entries[(size_t) b].expert; });
     const int64_t nc = (int64_t) order.size();   // the entries left for the CPU
     jobs_.clear();
+    zc_fmts_.clear();
+    zc_fmts_.reserve((size_t) nc);
     if (cfg_.begin_layer) {
         std::vector<int32_t> ids((size_t) ne);
         for (int64_t i = 0; i < ne; ++i) ids[(size_t) i] = entries[(size_t) i].expert;
@@ -1071,16 +1073,26 @@ bool Worker::compute(uint32_t layer, int64_t n_tok, const float* x, const uint8_
     }
     for (int64_t i = 0; i < nc;) {
         const uint16_t e = entries[(size_t) order[(size_t) i]].expert;
-        const uint8_t* blob = cfg_.blob(layer, e);
+        const uint8_t* zp[3] = {nullptr, nullptr, nullptr};
+        const bool zc = f.tail_off == 0 && cfg_.blob_roles && cfg_.blob_roles(layer, e, zp);
+        const uint8_t* blob = zc ? zp[0] : cfg_.blob(layer, e);
         if (blob == nullptr) {
             err = "layer " + std::to_string(layer) + " expert " + std::to_string(e) + " is not held by this worker";
             return false;
+        }
+        const cpu::NativeFmt* job_fmt = nullptr;
+        if (zc) {
+            cpu::NativeFmt& zf = zc_fmts_.emplace_back(f);
+            zf.up_off = (size_t) ((uintptr_t) zp[1] - (uintptr_t) zp[0]);
+            zf.down_off = (size_t) ((uintptr_t) zp[2] - (uintptr_t) zp[0]);
+            job_fmt = &zf;
         }
         int64_t j = i;
         while (j < nc && entries[(size_t) order[(size_t) j]].expert == e) ++j;
         for (int64_t a = i; a < j; a += cpu::MAXT) {
             cpu::ExpertJobMulti job;
             job.blob = blob;
+            job.fmt = job_fmt;
             job.nt = (int) std::min<int64_t>(cpu::MAXT, j - a);
             for (int t = 0; t < job.nt; ++t) {
                 const int32_t idx = order[(size_t) (a + t)];
@@ -1530,6 +1542,54 @@ std::string NetExperts::report(const Stats& since, double rounds) const {
                   (now.ms_begin - since.ms_begin) / rounds, (now.ms_wait - since.ms_wait) / rounds, req > 0 ? (now.ms_wait - since.ms_wait) / req : 0.0,
                   (now.worker_ms - since.worker_ms) / rounds);
     return line;
+}
+
+namespace {
+bool net_pack_layers_on() {
+    static const bool on = [] {
+        const char* v = strata::env_get("NET_PACK_LAYERS");
+        return v == nullptr || v[0] != '0';
+    }();
+    return on;
+}
+}  // namespace
+
+std::vector<std::pair<int32_t, int32_t>> NetExperts::pack_local_ranking(
+    const std::vector<std::pair<int32_t, int32_t>>& ranking, int64_t n_layers, int64_t n_expert,
+    const std::function<bool(int64_t, int64_t)>& in_vram,
+    const std::function<uint64_t(int64_t, int64_t)>& bytes) {
+    if (!net_pack_layers_on() || n_layers <= 0 || n_expert <= 0) return ranking;
+    std::vector<uint64_t> outside_bytes((size_t) n_layers, 0);
+    for (int64_t l = 0; l < n_layers; ++l)
+        for (int64_t e = 0; e < n_expert; ++e)
+            if (!in_vram(l, e)) outside_bytes[(size_t) l] += bytes(l, e);
+
+    std::vector<std::vector<int32_t>> by_layer((size_t) n_layers);
+    std::vector<uint8_t> seen((size_t) (n_layers * n_expert), 0);
+    for (const auto& [l, e] : ranking) {
+        if (l < 0 || e < 0 || l >= n_layers || e >= n_expert) continue;
+        uint8_t& s = seen[(size_t) l * (size_t) n_expert + (size_t) e];
+        if (s) continue;
+        s = 1;
+        by_layer[(size_t) l].push_back(e);
+    }
+    for (int32_t l = 0; l < (int32_t) n_layers; ++l)
+        for (int32_t e = 0; e < (int32_t) n_expert; ++e)
+            if (!seen[(size_t) l * (size_t) n_expert + (size_t) e]) by_layer[(size_t) l].push_back(e);
+
+    // Layers with the smallest non-VRAM footprint go first so local RAM completes as many 100%-local layers
+    // (0 network RTTs) as possible, packing overflow into the fewest remote layers.  Deterministic tie-break by layer.
+    std::vector<int32_t> order((size_t) n_layers);
+    for (int32_t l = 0; l < (int32_t) n_layers; ++l) order[(size_t) l] = l;
+    std::stable_sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
+        return outside_bytes[(size_t) a] < outside_bytes[(size_t) b];
+    });
+
+    std::vector<std::pair<int32_t, int32_t>> out;
+    out.reserve((size_t) (n_layers * n_expert));
+    for (int32_t l : order)
+        for (int32_t e : by_layer[(size_t) l]) out.emplace_back(l, e);
+    return out;
 }
 
 bool NetExperts::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,

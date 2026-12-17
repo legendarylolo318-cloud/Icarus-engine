@@ -7784,9 +7784,18 @@ int main(int argc, char** argv) {
             name_hot();
             other_gpus.insert(other_gpus.end(), net_hot.begin(), net_hot.end());
         }
+        std::vector<std::pair<int32_t, int32_t>> net_ram_rank;
+        const std::vector<std::pair<int32_t, int32_t>>* ram_rank = stages.empty() ? &profile : &profile_all;
+        if (net_experts.online()) {
+            const auto& lay_n = strata::kernels::cpu::expert_layout();
+            net_ram_rank = strata::core::NetExperts::pack_local_ranking(
+                *ram_rank, g.n_layers, g.n_expert, in_vram,
+                [&](int64_t l, int64_t e) { return lay_n.blob_bytes(l, e); });
+            ram_rank = &net_ram_rank;
+        }
         if (!src.pin_cache_complement(xcache, err, pin, other_gpus, lend_from,
                                       strata::core::detail::ram_headroom(copy_headroom), budget,
-                                      stages.empty() ? &profile : &profile_all)) {
+                                      ram_rank)) {
             // upstream #403 / #467: a RAM copy that cannot be made is not a reason to stop - the experts it would have
             // held are read from the files like the ones outside it (pin_cache_complement leaves nothing half-built)
             std::fprintf(stderr, "icarus generate: WARNING: the resident RAM mode does not fit (%s); the experts the "
