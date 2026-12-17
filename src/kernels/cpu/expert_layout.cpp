@@ -122,6 +122,30 @@ bool cpu_avx_ok() {
     return ok;
 }
 
+bool cpu_f16c_ok() {
+    static const bool ok = [] {
+        unsigned r[4] = {0, 0, 0, 0};
+#if defined(_MSC_VER)
+        int x[4];
+        __cpuid(x, 1);
+        for (int i = 0; i < 4; ++i) r[i] = (unsigned) x[i];
+#else
+        __cpuid_count(1, 0, r[0], r[1], r[2], r[3]);
+#endif
+        // OSXSAVE (27), AVX (28), F16C (29)
+        if (!((r[2] >> 27) & 1u) || !((r[2] >> 28) & 1u) || !((r[2] >> 29) & 1u)) return false;
+#if defined(_MSC_VER)
+        const unsigned long long xcr0 = _xgetbv(0);
+#else
+        unsigned lo = 0, hi = 0;
+        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+        const unsigned long long xcr0 = ((unsigned long long) hi << 32) | lo;
+#endif
+        return (xcr0 & 0x6) == 0x6;                        // the OS saves the SSE and AVX state
+    }();
+    return ok;
+}
+
 #if defined(STRATA_GGML_NEEDS_AVX2) || defined(STRATA_GGML_NEEDS_AVX)
 namespace {
 // ggml-cpu in this build was compiled for the baseline's CPUs: on an older one the first of its instructions the CPU

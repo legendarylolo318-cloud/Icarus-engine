@@ -86,11 +86,13 @@ double rel_err(const float* a, const float* b, int n, int& bit_diffs) {
 }
 
 bool check_type(int type, const char* name, bool exact_ggml) {
-    const int rows_gu = 64, rows_dn = 64;
+    const int rows_gu = 65, rows_dn = 65;   // odd count exercises both 2-row pairs and the 1-row tail
     const size_t gu_row = ggml_row_size((ggml_type) type, kH);
     const size_t d_row = ggml_row_size((ggml_type) type, kFF);
-    const size_t act_b = ggml_row_size(GGML_TYPE_Q8_K, kH);
-    const size_t h_b = ggml_row_size(GGML_TYPE_Q8_K, kFF);
+    const ggml_type vdt = ggml_get_type_traits_cpu((ggml_type) type)->vec_dot_type;
+    const size_t act_b = ggml_row_size(vdt, kH);
+    const size_t h_b = ggml_row_size(vdt, kFF);
+    const auto q_act = ggml_get_type_traits_cpu(vdt)->from_float;
 
     std::vector<uint8_t> g_w, u_w, d_w;
     fill_quant_rows(type, rows_gu, kH, (uint32_t) (100 + type), g_w);
@@ -109,8 +111,13 @@ bool check_type(int type, const char* name, bool exact_ggml) {
     for (int t = 0; t < kMaxT; ++t) {
         for (float& v : xf) v = nd(rng);
         for (float& v : hf) v = nd(rng);
-        cpu::q8k_quant_avx(xf.data(), acts.data() + (size_t) t * act_b, kH);
-        cpu::q8k_quant_avx(hf.data(), hs.data() + (size_t) t * h_b, kFF);
+        if (vdt == GGML_TYPE_Q8_K) {
+            cpu::q8k_quant_avx(xf.data(), acts.data() + (size_t) t * act_b, kH);
+            cpu::q8k_quant_avx(hf.data(), hs.data() + (size_t) t * h_b, kFF);
+        } else {
+            q_act(xf.data(), acts.data() + (size_t) t * act_b, kH);
+            q_act(hf.data(), hs.data() + (size_t) t * h_b, kFF);
+        }
         act_p[t] = acts.data() + (size_t) t * act_b;
         h_p[t] = hs.data() + (size_t) t * h_b;
     }
@@ -145,8 +152,28 @@ bool check_type(int type, const char* name, bool exact_ggml) {
         return false;
     }
     if (!exact_ggml && max_rel_ggml > 1e-5) {
-        std::printf("  %s: FAIL vs ggml-cpu AVX2 (rel %.2e > 1e-5)\n", name, max_rel_ggml);
+        std::printf("  %s: FAIL vs ggml-cpu (rel %.2e > 1e-5)\n", name, max_rel_ggml);
         return false;
+    }
+    if (cpu::cpu_f16c_ok()) {
+        std::vector<float> gu_f((size_t) kMaxT * rows_gu), dn_f((size_t) kMaxT * rows_dn);
+        float* gu_fp[kMaxT];
+        float* dn_fp[kMaxT];
+        for (int t = 0; t < kMaxT; ++t) {
+            gu_fp[t] = gu_f.data() + (size_t) t * rows_gu;
+            dn_fp[t] = dn_f.data() + (size_t) t * rows_dn;
+        }
+        cpu::kq128_gu_rows_f16c(type, blob.data(), gu_row, g_w.size(), kH, act_p, kMaxT, gu_fp, 0, rows_gu);
+        cpu::kq128_rows_f16c(type, d_w.data(), d_row, kFF, h_p, kMaxT, dn_fp, 0, rows_dn);
+        for (int t = 0; t < kMaxT; ++t) {
+            int b1 = 0, b2 = 0;
+            rel_err(gu_fp[t], gu_s.data() + (size_t) t * rows_gu, rows_gu, b1);
+            rel_err(dn_fp[t], dn_s.data() + (size_t) t * rows_dn, rows_dn, b2);
+            if (b1 != 0 || b2 != 0) {
+                std::printf("  %s: FAIL F16C vs baseline bit mismatch (%d / %d)\n", name, b1, b2);
+                return false;
+            }
+        }
     }
 
     for (const int nt : {2, 3, 4, 5, 7, 8}) {
@@ -192,8 +219,8 @@ void bench_pair(int gu_type, int d_type, const char* label) {
     for (int t = 0; t < 4; ++t) {
         for (float& v : xf) v = nd(rng);
         for (float& v : hf) v = nd(rng);
-        cpu::q8k_quant_avx(xf.data(), acts.data() + (size_t) t * f.act_bytes, kH);
-        cpu::q8k_quant_avx(hf.data(), hs.data() + (size_t) t * f.h_bytes, kFF);
+        cpu::native_quant_act(f, xf.data(), acts.data() + (size_t) t * f.act_bytes);
+        cpu::native_quant_h(f, hf.data(), hs.data() + (size_t) t * f.h_bytes);
         act_p[t] = acts.data() + (size_t) t * f.act_bytes;
         h_p[t] = hs.data() + (size_t) t * f.h_bytes;
     }
@@ -247,14 +274,22 @@ int main(int argc, char** argv) {
     const bool exact_ggml = !cpu::cpu_avx2_ok();
 #endif
     bool ok = true;
-    ok = check_type(GGML_TYPE_Q4_K, "Q4_K", exact_ggml) && ok;
-    ok = check_type(GGML_TYPE_Q5_K, "Q5_K", exact_ggml) && ok;
+    ok = check_type(GGML_TYPE_Q4_K, "Q4_K", false) && ok;
+    ok = check_type(GGML_TYPE_Q5_K, "Q5_K", false) && ok;
     ok = check_type(GGML_TYPE_Q6_K, "Q6_K", exact_ggml) && ok;
+    ok = check_type(GGML_TYPE_Q4_0, "Q4_0", false) && ok;
+    ok = check_type(GGML_TYPE_Q8_0, "Q8_0", false) && ok;
+    ok = check_type(GGML_TYPE_IQ4_NL, "IQ4_NL", false) && ok;
+    ok = check_type(GGML_TYPE_IQ4_XS, "IQ4_XS", false) && ok;
     if (!ok) return 1;
     if (bench) {
         bench_pair(GGML_TYPE_Q4_K, GGML_TYPE_Q4_K, "Q4_K/Q4_K");
         bench_pair(GGML_TYPE_Q4_K, GGML_TYPE_Q6_K, "Q4_K/Q6_K");
         bench_pair(GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, "Q5_K/Q6_K");
+        bench_pair(GGML_TYPE_Q4_0, GGML_TYPE_Q4_0, "Q4_0/Q4_0");
+        bench_pair(GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, "Q8_0/Q8_0");
+        bench_pair(GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_NL, "IQ4_NL/IQ4_NL");
+        bench_pair(GGML_TYPE_IQ4_XS, GGML_TYPE_Q4_K, "IQ4_XS/Q4_K");
     }
     return 0;
 }

@@ -2024,6 +2024,7 @@ if(STRATA_NATIVE_EXPERTS)
   # one-pass static linking has no cycle to resolve)
   target_sources(strata_kernels_cpu PRIVATE src/kernels/cpu/native_expert.cpp src/kernels/cpu/iq_avx512.cpp
                                            src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/kq_avx.cpp
+                                           src/kernels/cpu/kq_avx_f16c.cpp
                                            src/kernels/cpu/canon_expert.cpp
                                            src/kernels/cpu/tq_cpu.cpp src/kernels/cpu/tq_avx2.cpp
                                            src/kernels/cpu/tq_avx512.cpp src/kernels/cpu/nvfp4_avx2.cpp
@@ -2038,8 +2039,9 @@ if(STRATA_NATIVE_EXPERTS)
   set_source_files_properties(src/kernels/cpu/iq_avx512.cpp PROPERTIES COMPILE_OPTIONS "${STRATA_AVX512_FLAGS}")
   set_source_files_properties(src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/canon_expert.cpp
                               PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
-  # AVX1 + SSE4.1 Q8_K quantizer and multi-token K-quant rows for CPUs without AVX2 (Sandy Bridge, Ivy Bridge)
+  # AVX1 + SSE4.1 Q8_K quantizer and multi-token rows for CPUs without AVX2 (Sandy Bridge, Ivy Bridge)
   set_source_files_properties(src/kernels/cpu/kq_avx.cpp PROPERTIES COMPILE_OPTIONS "-msse4.2;-mavx")
+  set_source_files_properties(src/kernels/cpu/kq_avx_f16c.cpp PROPERTIES COMPILE_OPTIONS "-msse4.2;-mavx;-mf16c")
   set_property(SOURCE src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/tq_avx2.cpp
                APPEND PROPERTY COMPILE_DEFINITIONS ${_strata_avxvnni})
 if(NOT WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")

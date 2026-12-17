@@ -80,7 +80,9 @@ bool iq256_supported(int type) noexcept {
 
 bool kq256_supported(int type) noexcept { return type == 10 || type == 11 || type == 12 || type == 13 || type == 14; }
 
-bool kq128_supported(int type) noexcept { return type == 12 || type == 13 || type == 14; }
+bool kq128_supported(int type) noexcept {
+    return type == 12 || type == 13 || type == 14 || type == 2 || type == 20 || type == 23;
+}
 
 size_t native_row_bytes(int type, int64_t n) {
     if (type < 0 || type >= GGML_TYPE_COUNT || n <= 0 || n % ggml_blck_size((ggml_type) type)) return 0;
@@ -358,10 +360,9 @@ bool kq_on(int type) {
     static const bool q80 = on && cpu_avxvnni_ok();
     return type == (int) GGML_TYPE_Q8_0 ? q80 : on && kq256_supported(type);
 }
-// AVX-only CPUs (Sandy Bridge, Ivy Bridge): multi-token Q4_K, Q5_K and Q6_K rows in AVX1 + SSE4.1, bit-identical to
-// ggml-cpu's AVX dot at every token count (so taking ggml-cpu at nt == 1 and kq128 from nt >= 2 still gives identical
-// bits across all widths, #152, while keeping ggml-cpu's faster 6-thread nt == 1 path and gaining 1.30-1.49x at nt >= 2).
-// XESTRATA_NO_KQ128=1 falls back to ggml-cpu's single-token dot at all widths.
+// AVX-only CPUs (Sandy Bridge, Ivy Bridge): multi-token Q4_K, Q5_K, Q6_K, Q4_0, Q8_0, IQ4_NL and IQ4_XS rows in
+// AVX1 + SSE4.1 (with runtime-dispatched F16C on Ivy Bridge).  Used from nt >= 1 so every token rounds bit-identically
+// at nt = 1 and nt = 2..8 (#152).  XESTRATA_NO_KQ128=1 falls back to ggml-cpu's single-token dot at all widths.
 bool kq128_on(int type) {
     static const bool on = !cpu_avx2_ok() && cpu_avx_ok() && strata::env_get("NO_KQ128") == nullptr;
     return on && kq128_supported(type);
@@ -390,7 +391,7 @@ void part_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* 
         else kq256_rows(type, w, row_bytes, n, act, nt, out, r0, r1);
         return;
     }
-    if (nt >= 2 && kq128_on(type)) {
+    if (kq128_on(type)) {
         kq128_rows(type, w, row_bytes, n, act, nt, out, r0, r1);
         return;
     }
@@ -485,7 +486,7 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
         else kq256_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
         return;
     }
-    if (nt >= 2 && kq128_on(f.gu_type) && f.tail_off == 0) {
+    if (kq128_on(f.gu_type) && f.tail_off == 0) {
         kq128_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
         return;
     }
@@ -553,7 +554,7 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
         else kq256_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
         return;
     }
-    if (nt >= 2 && kq128_on(f.d_type) && f.tail_off == 0) {
+    if (kq128_on(f.d_type) && f.tail_off == 0) {
         kq128_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
         return;
     }

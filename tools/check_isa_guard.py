@@ -83,15 +83,17 @@ AVX2_MNEMONIC = re.compile(r"^((vfn?m(add|sub)|vfmaddsub|vfmsubadd|vcvtph2ps|vcv
                            r"|vpblendd)"
                            r"[bwlq]?)$")
 AVX1_YMM_INTEGER = re.compile(r"^(vptest|vpermil|vperm2f128)")
-AVX2_ONLY_OBJECTS = ("iq_avx2.cpp", "q2_avx2.cpp", "kq_avx2.cpp", "tq_avx2.cpp", "nvfp4_avx2.cpp",
+AVX2_ONLY_OBJECTS = ("iq_avx2.cpp", "q2_avx2.cpp", "kq_avx2.cpp", "kq_avx_f16c.cpp", "tq_avx2.cpp", "nvfp4_avx2.cpp",
                      "bf16_gemm_avx2.cpp", "vision_cpu_avx2.cpp", "resize_rows_avx2.cpp", "canon_expert.cpp",
                      "i8_gemm_vnni.cpp", "i8_gemm_avx512.cpp", "latent_rows.cpp", "plain_cpu.cpp", "sk_codecs.cpp",
                      "inkling2_loop.cpp")
 # The public AVX2 kernels: every caller tests cpu_avx2_ok() first (or a check built on it: tq_isa_ok, kq_on,
-# q8k_avx2, the iq256 switches, resize_rows_isa, bf16_gemm_isa, i8_gemm_isa_ok, PlainModel::load).
+# q8k_avx2, the iq256 switches, resize_rows_isa, bf16_gemm_isa, i8_gemm_isa_ok, PlainModel::load); kq_avx_f16c.cpp's
+# entry points are reached only behind cpu_f16c_ok() (Ivy Bridge and later).
 AVX2_PUBLIC = {
     "bf16_gemm_rows_avx2",      # bf16_gemm.cpp: bf16_gemm_isa() takes it only where bf16_gemm_isa_ok(avx2), cpu_avx2_ok
     "i8_gemm_quantize_avx2",    # i8_gemm.cpp: the vnni / vnni_int8 / avx2 ISAs only, each behind cpu_avx2_ok
+    "kq128_gu_rows_f16c", "kq128_rows_f16c",  # kq_avx.cpp: use_f16c() -> cpu_f16c_ok()
     "nvfp4_256_gu_rows", "nvfp4_256_rows",   # native_expert.cpp: nv256, cpu_avx2_ok()
     "resize_rows_avx2",         # resize_rows.cpp: resize_rows_isa() is scalar without cpu_avx2_ok()
     "tq_rows_avx2",             # tq_cpu.cpp: tq_isa_ok(avx2), cpu_avx2_ok

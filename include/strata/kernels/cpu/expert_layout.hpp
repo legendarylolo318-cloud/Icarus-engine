@@ -79,6 +79,8 @@ bool cpu_avx2_ok();
 /// AVX with the OS saving its state (CPUID.1:ECX AVX and OSXSAVE, XCR0 bits 1-2): the least a STRATA_CPU_BASELINE=avx
 /// build needs (Sandy Bridge, Ivy Bridge).  cpu_avx2_ok() implies it.
 bool cpu_avx_ok();
+/// AVX + F16C (CPUID.1:ECX AVX, OSXSAVE and F16C, XCR0 bits 1-2): Ivy Bridge and later (not Sandy Bridge).
+bool cpu_f16c_ok();
 /// STRATA_IQ256_GATHER, the AVX-2 i-quant kernels' gathered grid decode (iq_avx2.cpp, upstream a7336175): -1 unset
 /// (auto, see cpu_gather_fast_here), 0 the scalar decode on every core, 1 the gathered one on every core.
 int iq256_gather_setting();
