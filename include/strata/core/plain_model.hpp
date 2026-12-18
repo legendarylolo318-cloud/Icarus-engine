@@ -235,7 +235,7 @@ struct PlainOptions {
     /// --suffix-draft N (--serve): drafts from an earlier repeat of the context's last N+ tokens (prompt lookup), a
     /// window of them where they go past the MTP layer's (models without that layer too); --lookup-chain K: up to K
     /// such tokens after the MTP's drafts.  0: off.  The recurrent states' copies for the longer windows are taken then.
-    int suffix_draft = 0, lookup_chain = 0;
+    int suffix_draft = 3, lookup_chain = 0;
     int lookup_chain_min = 3;   ///< --lookup-chain-min: the shortest match --lookup-chain extends on
     /// --spec-window: how many of the drafts a window checks.  "all": every draft made (the fixed window of spec
     /// tokens); "auto": the drafts kept while the tokens each is expected to add, at its calibrated acceptance, raise
@@ -247,7 +247,7 @@ struct PlainOptions {
     std::string spec_window = "all";
     bool spec_window_given = false;   ///< --spec-window was given (--spec-adapt refuses another rule's)
     /// --spec-adapt evict[:C0,C1,..]: "auto"'s window by EVICT's rule (DraftPolicy::set_adapt)
-    std::string spec_adapt = "off";
+    std::string spec_adapt = "evict";
     /// --coupled-draft (STRATA_SPEC_COUPLED=1): under sampling the MTP layer samples its drafts with the request's chain
     /// and the uniform of the window row that checks each (coupled_draft.hpp) instead of taking the most likely token
     bool coupled_draft = false;

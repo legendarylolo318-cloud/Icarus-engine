@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 
+namespace strata::core { class NetGroup; }
 namespace strata::kernels::cpu { class ExpertPool; }
 namespace strata::gpu { struct Event; }
 
@@ -164,6 +165,8 @@ public:
     /// activation format).  Unset (default) or null: every expert on the GPU.  Only for a pool no other thread runs
     /// meanwhile (no batch slots, or XESTRATA_PREFILL_CPU_SHARE_BATCH=1's gate: set_share_blocked).  Set before `init`.
     void set_cpu_pool(kernels::cpu::ExpertPool* pool) { cpu_pool_ = pool; }
+    /// Network helpers (--net-experts): computes non-VRAM, network-held experts in batched RPCs during prefill.
+    void set_net_experts(core::NetGroup* net) { net_ = net; }
 
     /// XESTRATA_PREFILL_CPU_SHARE_BATCH=1 (batch slots beside the pool): set before each read - true while a slot
     /// decodes (its windows use the pool), so no chunk of that read takes the share; false lets the read's chunks take
@@ -181,6 +184,7 @@ public:
 
 private:
     kernels::cpu::ExpertPool* cpu_pool_ = nullptr;
+    core::NetGroup* net_ = nullptr;
     struct HelperShare;
     std::unique_ptr<HelperShare> helper_;
 

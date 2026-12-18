@@ -25,10 +25,11 @@ std::FILE* open_file(const fs::path& p, bool writing) { return _wfopen(p.c_str()
 std::FILE* open_file(const fs::path& p, bool writing) { return std::fopen(p.c_str(), writing ? "wbe" : "rbe"); }
 #endif
 
-/// The file's pages are a second copy of what goes into the worker's RAM and VRAM: given back (written out first).
+/// The file's pages are a second copy of what goes into the worker's RAM and VRAM: given back.
+/// Per-file fdatasync is omitted: cache files are written atomically (.part -> rename) and verified by SHA-256 on read.
 void drop_pages(std::FILE* f, bool written) {
 #if !defined(_WIN32) && defined(POSIX_FADV_DONTNEED)
-    if (written) fdatasync(fileno(f));
+    (void) written;
     posix_fadvise(fileno(f), 0, 0, POSIX_FADV_DONTNEED);
 #else
     (void) f;

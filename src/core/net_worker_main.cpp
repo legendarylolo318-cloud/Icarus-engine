@@ -54,6 +54,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -181,8 +182,10 @@ public:
         id_.assign((size_t) (layers * experts), {});
         known_.assign((size_t) (layers * experts), 0);
     }
+    ~HostSource() { end(); }
     /// A Hold begins: `order` is what it names (kept until end()), `planned` about how many will be loaded.
     void begin(net::HostBlobs& host, const std::vector<std::pair<int32_t, int32_t>>& order, uint32_t planned) {
+        end();
         host_ = &host;
         order_ = order;
         planned_ = planned;
@@ -193,8 +196,22 @@ public:
         received = 0;
         why_.clear();
         store.mark();
+        if (store.is_open()) {
+            write_stop_ = false;
+            writer_ = std::thread([this] { write_loop(); });
+        }
     }
-    void end() { host_ = nullptr; }
+    void end() {
+        if (writer_.joinable()) {
+            {
+                const std::lock_guard<std::mutex> lk(wmu_);
+                write_stop_ = true;
+            }
+            wcv_.notify_all();
+            writer_.join();
+        }
+        host_ = nullptr;
+    }
     std::string why() { const std::lock_guard<std::mutex> lock(mu_); return why_; }
 
     const uint8_t* blob(int64_t l, int64_t e) override {
@@ -221,17 +238,52 @@ public:
             return false;
         }
         received += n;
-        if (store.is_open() && !store.write(id, dst, n)) ++unstored;
+        if (store.is_open()) enqueue_write(id, dst, n);
         ++done;
         return true;
     }
 
 private:
+    struct PendingWrite {
+        strata::platform::Sha256Digest id;
+        std::vector<uint8_t> data;
+    };
+    static constexpr size_t kMaxPendingWrites = 32;
+
+    void enqueue_write(const strata::platform::Sha256Digest& id, const uint8_t* dst, size_t n) {
+        if (!writer_.joinable()) {
+            if (!store.write(id, dst, n)) ++unstored;
+            return;
+        }
+        PendingWrite pw{id, std::vector<uint8_t>(dst, dst + n)};
+        std::unique_lock<std::mutex> lk(wmu_);
+        wcv_.wait(lk, [&] { return wq_.size() < kMaxPendingWrites || write_stop_; });
+        if (write_stop_) return;
+        wq_.push_back(std::move(pw));
+        lk.unlock();
+        wcv_.notify_one();
+    }
+
+    void write_loop() {
+        for (;;) {
+            PendingWrite pw;
+            {
+                std::unique_lock<std::mutex> lk(wmu_);
+                wcv_.wait(lk, [&] { return !wq_.empty() || write_stop_; });
+                if (wq_.empty()) return;
+                pw = std::move(wq_.front());
+                wq_.pop_front();
+            }
+            wcv_.notify_one();
+            if (!store.write(pw.id, pw.data.data(), pw.data.size())) ++unstored;
+        }
+    }
+
     /// The hashes of expert `i` and of those after it in the Hold's order.  Under mu_.
     bool ask_from(size_t i) {
         if (host_ == nullptr) { why_ = "an expert outside this Hold"; return false; }
         std::vector<std::pair<int32_t, int32_t>> ask;
-        for (size_t k = at_[i]; k < order_.size() && ask.size() < 128; ++k)
+        for (size_t k = at_[i]; k < order_.size() && ask.size() < 512; ++k)
             if (!known_[(size_t) order_[k].first * E_ + order_[k].second]) ask.push_back(order_[k]);
         std::vector<strata::platform::Sha256Digest> ids;
         if (!host_->hashes(ask, done, planned_, ids, why_)) return false;
@@ -244,6 +296,11 @@ private:
         return known_[i] != 0;
     }
     std::mutex mu_;   ///< the link to the host, the hashes and why_
+    std::mutex wmu_;
+    std::condition_variable wcv_;
+    std::deque<PendingWrite> wq_;
+    bool write_stop_ = false;
+    std::thread writer_;
     net::HostBlobs* host_ = nullptr;
     std::vector<std::pair<int32_t, int32_t>> order_;
     std::vector<size_t> at_;
@@ -359,7 +416,9 @@ int main(int argc, char** argv) {
     HostSource host;
     if (streams) {
         if (cache != "off") {
-            const std::filesystem::path dir = cache.empty() ? strata::core::BlobStore::default_dir() : std::filesystem::path(cache);
+            const std::filesystem::path dir = (cache.empty() || cache == "auto")
+                                                  ? strata::core::BlobStore::default_dir()
+                                                  : std::filesystem::path(cache);
             if (dir.empty() || !host.store.open(dir, (uint64_t) (cache_gib * 1073741824.0), 10ull << 30, err)) {
                 std::fprintf(stderr, "the cache: %s (--cache DIR, or --cache off)\n", dir.empty() ? "no home folder" : err.c_str());
                 return 1;

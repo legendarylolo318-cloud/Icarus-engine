@@ -553,15 +553,18 @@ void q2g_rows(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* const
 
 void q2_0_gguf_rows_multi(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* const* a, int nt,
                           float* const* out, int r0, int r1) {
-    switch (nt) {
-        case 1: q2g_rows<1>(w, row_bytes, nblocks, a, out, r0, r1); break;
-        case 2: q2g_rows<2>(w, row_bytes, nblocks, a, out, r0, r1); break;
-        case 3: q2g_rows<3>(w, row_bytes, nblocks, a, out, r0, r1); break;
-        case 4: q2g_rows<4>(w, row_bytes, nblocks, a, out, r0, r1); break;
-        case 5: q2g_rows<5>(w, row_bytes, nblocks, a, out, r0, r1); break;
-        case 6: q2g_rows<6>(w, row_bytes, nblocks, a, out, r0, r1); break;
-        case 7: q2g_rows<7>(w, row_bytes, nblocks, a, out, r0, r1); break;
-        default: q2g_rows<8>(w, row_bytes, nblocks, a, out, r0, r1); break;
+    for (int base = 0; base < nt; base += 8) {
+        const int c = (nt - base) < 8 ? (nt - base) : 8;
+        switch (c) {
+            case 1: q2g_rows<1>(w, row_bytes, nblocks, a + base, out + base, r0, r1); break;
+            case 2: q2g_rows<2>(w, row_bytes, nblocks, a + base, out + base, r0, r1); break;
+            case 3: q2g_rows<3>(w, row_bytes, nblocks, a + base, out + base, r0, r1); break;
+            case 4: q2g_rows<4>(w, row_bytes, nblocks, a + base, out + base, r0, r1); break;
+            case 5: q2g_rows<5>(w, row_bytes, nblocks, a + base, out + base, r0, r1); break;
+            case 6: q2g_rows<6>(w, row_bytes, nblocks, a + base, out + base, r0, r1); break;
+            case 7: q2g_rows<7>(w, row_bytes, nblocks, a + base, out + base, r0, r1); break;
+            default: q2g_rows<8>(w, row_bytes, nblocks, a + base, out + base, r0, r1); break;
+        }
     }
 }
 
@@ -571,15 +574,18 @@ void s2_expert_vnni_multi(const uint8_t* blob, const ActQ* const* a1, int n_toke
         for (int t = 0; t < n_tokens; ++t) s2_expert_vnni_q(blob, *a1[t], out[t], ws.single);
         return;
     }
-    switch (n_tokens) {
-        case 1: expert_multi<1>(blob, a1, out, ws); break;
-        case 2: expert_multi<2>(blob, a1, out, ws); break;
-        case 3: expert_multi<3>(blob, a1, out, ws); break;
-        case 4: expert_multi<4>(blob, a1, out, ws); break;
-        case 5: expert_multi<5>(blob, a1, out, ws); break;
-        case 6: expert_multi<6>(blob, a1, out, ws); break;
-        case 7: expert_multi<7>(blob, a1, out, ws); break;
-        default: expert_multi<8>(blob, a1, out, ws); break;
+    for (int base = 0; base < n_tokens; base += 8) {
+        const int c = (n_tokens - base) < 8 ? (n_tokens - base) : 8;
+        switch (c) {
+            case 1: expert_multi<1>(blob, a1 + base, out + base, ws); break;
+            case 2: expert_multi<2>(blob, a1 + base, out + base, ws); break;
+            case 3: expert_multi<3>(blob, a1 + base, out + base, ws); break;
+            case 4: expert_multi<4>(blob, a1 + base, out + base, ws); break;
+            case 5: expert_multi<5>(blob, a1 + base, out + base, ws); break;
+            case 6: expert_multi<6>(blob, a1 + base, out + base, ws); break;
+            case 7: expert_multi<7>(blob, a1 + base, out + base, ws); break;
+            default: expert_multi<8>(blob, a1 + base, out + base, ws); break;
+        }
     }
 }
 

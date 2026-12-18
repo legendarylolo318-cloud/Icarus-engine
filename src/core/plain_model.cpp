@@ -1385,7 +1385,11 @@ bool PlainModel::load_qwen(std::string& err) {
     // (--draft dflash2: DFlash2's windows, draft_windows.  Those past what the MTP layer and the lookup need are the
     // drafter's, as set_window_drafts' are: set_window_drafts may free them, n_snap_load_ marks where they start)
     const int widest = std::min(opt_.max_t, k::kVerifyMaxT + 1) - 1;
-    const int lookup = opt_.suffix_draft > 0 || opt_.lookup_chain > 0 ? widest : 0;
+    int lookup = opt_.suffix_draft > 0 || opt_.lookup_chain > 0 ? widest : 0;
+    if (!model_mtp_ && lookup > 2) {
+        size_t free_b = 0, total_b = 0;
+        if (strata::gpu::mem_info(&free_b, &total_b) && free_b < (4ull << 30)) lookup = 2;
+    }
     const int beside = std::min(opt_.draft_windows, widest);
     if (model_mtp_ || lookup > 0 || beside > 0) {
         if (model_mtp_) opt_.spec = std::min({opt_.spec, opt_.max_t, k::kVerifyMaxT + 1});

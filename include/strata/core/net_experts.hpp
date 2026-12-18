@@ -42,7 +42,7 @@ inline constexpr uint32_t kMaxEntriesPerToken = 32;
 
 enum class Msg : uint16_t { Hello = 1, HelloOk = 2, Request = 3, Result = 4, Error = 5, Bye = 6, Hold = 7, HoldOk = 8, Verify = 9, VerifyOk = 10,
                             AskHashes = 11, Hashes = 12, AskBlob = 13, Blob = 14, Ping = 15, Pong = 16, Info = 17, InfoOk = 18,
-                            Stats = 19, StatsOk = 20 };
+                            Stats = 19, StatsOk = 20, Bench = 21, BenchOk = 22 };
 /// The element format of the rows on the wire.
 /// Act: each input row in the layer's CPU activation format (native_quant_act's bytes, a ggml vec_dot_type: Q8_K for the
 /// i-quants, Q8_0 / Q8_1 for others), which the worker's CPU kernels take as they are; only on the input side, and only
@@ -83,6 +83,7 @@ struct WorkerInfo {
     uint64_t ram_free = 0, vram_free = 0;   ///< the worker's free RAM and VRAM when it answered (0: unknown / no GPU)
     bool streams = false;        ///< it has no model files: during a Hold it asks the host for the experts
     bool stats = false;          ///< it answers Stats (HelloOk's flag bit 1; an older worker does not)
+    bool bench = false;          ///< it answers Bench (HelloOk's flag bit 2; per-layer ms/expert)
     std::vector<uint8_t> held;   ///< n_layers x ceil(n_expert / 8) bits: the (layer, expert) pairs the worker holds
     bool holds(int64_t layer, int64_t expert) const {
         const size_t row = (n_expert + 7) / 8;
@@ -161,6 +162,9 @@ public:
     bool measure(LinkSpeed& out, int pings, size_t bytes, int timeout_ms, std::string& err);
     /// With no request in flight, from a worker that offers it (info().stats): its load now, a JSON object.
     bool stats(std::string& out, std::string& err);
+    /// With no request in flight, from a worker that offers it (info().bench): measures ms per expert (1 token) for
+    /// each listed layer's format on the worker's CPU pool.
+    bool bench(const std::vector<uint32_t>& layers, std::vector<float>& ms_per_expert, std::string& err);
     /// After hold(): what the worker's slice takes (RAM, VRAM) and what it has left free.
     struct HeldMemory { uint64_t ram_used = 0, vram_used = 0, ram_free = 0, vram_free = 0; };
     const HeldMemory& held_memory() const { return held_mem_; }
@@ -353,6 +357,13 @@ public:
     bool assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                 const std::function<bool(int64_t, int64_t)>& local, int64_t& held, std::string& err, BlobFn blob = {},
                 ChangeFn change = {});
+    /// Assigns an explicit list of (layer, expert) pairs (most wanted first, no fallback pairs appended).
+    bool assign_exact(const std::vector<std::pair<int32_t, int32_t>>& want, int64_t& held, std::string& err,
+                      BlobFn blob = {}, ChangeFn change = {});
+    /// Last measured link round-trip time in milliseconds (0 if not yet measured).
+    double rtt_ms() const { return rtt_ms_; }
+    /// Measures ms per expert for every layer (deduplicated by format) on this worker; false if unsupported or failed.
+    bool bench_layers(std::vector<float>& ms_per_layer, std::string& err);
     /// A reply is about to start, on the engine's thread: takes in a worker that has come back (a thread of this tier
     /// reconnects, has it load its experts again and compares them meanwhile) and notices one that closed.
     void between_replies();
@@ -401,6 +412,13 @@ public:
     /// False with `err` when the worker did not answer in time, or at all: the link is dropped, `out` is as it was and
     /// owns() still names the entries, which the caller computes itself (the dispatch does, in net_recompute).
     bool finish(float* out, std::string& err);
+    /// Batched prefill: sends up to net::kMaxTokens tokens and explicit (tok, expert, weight) entries.
+    /// When `use_sum` is true, requests Reply::Sum (1 weighted sum row per touched token, ~6-8x less wire RX)
+    /// and finish_prefill writes sum/w_slot into the token's largest-weight claimed slot and 0 into the others;
+    /// when false (e.g. XESTRATA_EXACT=1), requests Reply::Rows (unweighted per-entry rows).
+    bool begin_prefill(int64_t layer, const float* x, int64_t n_tok, const std::vector<net::Entry>& entries,
+                       const std::vector<float*>& outs, bool use_sum, std::string& err);
+    bool finish_prefill(std::string& err);
     const net::Client& client() const { return client_; }
     uint64_t claimed_entries() const { return claimed_total_; }
     /// Cumulative counters for the run's report; two snapshots' difference is a stretch of it (the decode).
@@ -452,6 +470,7 @@ private:
     std::vector<uint8_t> have_hash_;
     std::chrono::steady_clock::time_point link_checked_{};
     bool link_slow_ = false;
+    double rtt_ms_ = 0.0;
     std::vector<kernels::cpu::NativeFmt> fmt_;
     std::vector<std::pair<int32_t, int32_t>> want_;
     BlobFn blob_;
@@ -478,6 +497,10 @@ private:
     std::vector<uint8_t> claimed_;
     std::vector<net::Entry> entries_;
     std::vector<int32_t> entry_row_;
+    std::vector<float*> prefill_outs_;
+    std::vector<int32_t> prefill_slot_of_;
+    std::vector<float> prefill_slot_w_;
+    bool prefill_sum_ = false;
     std::vector<float> rows_, xs_, ws_;
     std::vector<int32_t> tok_of_, slot_of_;   ///< Sum: per sent token its window token, and the slot its sum goes to
     bool sum_ = false;
@@ -518,6 +541,19 @@ public:
     bool owns(int64_t i) const;
     /// False when a worker did not answer: lost(i) names its entries, the others' rows are in `out`.
     bool finish(float* out, std::string& err);
+    /// One routed expert evaluation during prefill: token `tok` (in [0, n_tok)), `expert`, router `weight`, output `out` (n_embd floats).
+    struct PrefillItem {
+        int32_t tok;
+        int32_t expert;
+        float weight;
+        float* out;
+    };
+    /// Computes `items` on the online workers holding each expert, chunked into batches of at most net::kMaxTokens
+    /// tokens per RPC so all workers run in parallel and reuse expert weights across tokens.  When `use_sum` is true
+    /// (default outside XESTRATA_EXACT=1), uses Reply::Sum to cut return wire traffic ~6-8x.  Sets `done[i] = 1` for
+    /// each written row; any item left 0 (e.g. a dropped worker) is left for the caller's local fallback.
+    bool run_prefill(int64_t layer, const float* x, int64_t n_tok, const std::vector<PrefillItem>& items,
+                     std::vector<uint8_t>& done, std::string& err, bool use_sum = true);
     bool lost(int64_t i) const;
     void count_recomputed(uint64_t n);
     std::vector<NetExperts::Stats> stats() const;

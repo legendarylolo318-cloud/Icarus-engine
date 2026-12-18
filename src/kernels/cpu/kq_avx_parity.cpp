@@ -30,19 +30,19 @@ namespace {
 
 constexpr int kH = 2048;
 constexpr int kFF = 512;
-constexpr int kMaxT = 8;
+constexpr int kMaxT = 32;
 
 void fill_quant_rows(int type, int rows, int cols, uint32_t seed, std::vector<uint8_t>& out) {
     std::mt19937 rng(seed);  // NOLINT(bugprone-random-generator-seed): reproducible test blocks.
     std::normal_distribution<float> nd(0.f, 0.5f);
-    std::vector<float> tmp((size_t) cols);
+    std::vector<float> tmp((size_t) rows * (size_t) cols);
+    for (float& v : tmp) v = nd(rng);
     const size_t rb = ggml_row_size((ggml_type) type, cols);
-    out.resize((size_t) rows * rb);
-    const ggml_type_traits* tr = ggml_get_type_traits((ggml_type) type);
-    for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < cols; ++c) tmp[(size_t) c] = nd(rng);
-        tr->from_float_ref(tmp.data(), out.data() + (size_t) r * rb, cols);
-    }
+    out.assign((size_t) rows * rb, 0);
+    const std::vector<float> imat = ggml_quantize_requires_imatrix((ggml_type) type)
+                                        ? std::vector<float>((size_t) cols, 1.0f)
+                                        : std::vector<float>();
+    ggml_quantize_chunk((ggml_type) type, tmp.data(), out.data(), 0, rows, cols, imat.empty() ? nullptr : imat.data());
 }
 
 void ggml_gu_ref(int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, const void* const* act, int nt,
@@ -176,7 +176,7 @@ bool check_type(int type, const char* name, bool exact_ggml) {
         }
     }
 
-    for (const int nt : {2, 3, 4, 5, 7, 8}) {
+    for (const int nt : {2, 3, 4, 5, 7, 8, 16, 32}) {
         std::vector<float> gu_m((size_t) nt * rows_gu), dn_m((size_t) nt * rows_dn);
         float* gu_mp[kMaxT];
         float* dn_mp[kMaxT];
@@ -196,7 +196,7 @@ bool check_type(int type, const char* name, bool exact_ggml) {
             }
         }
     }
-    std::printf("  %-5s nt=1..8 bit-identical; vs ggml-cpu: %d bit diffs, max rel %.2e\n", name, max_bits_ggml, max_rel_ggml);
+    std::printf("  %-7s nt=1..32 bit-identical; vs ggml-cpu: %d bit diffs, max rel %.2e\n", name, max_bits_ggml, max_rel_ggml);
     return true;
 }
 
@@ -281,6 +281,13 @@ int main(int argc, char** argv) {
     ok = check_type(GGML_TYPE_Q8_0, "Q8_0", false) && ok;
     ok = check_type(GGML_TYPE_IQ4_NL, "IQ4_NL", false) && ok;
     ok = check_type(GGML_TYPE_IQ4_XS, "IQ4_XS", false) && ok;
+    ok = check_type(GGML_TYPE_Q2_K, "Q2_K", exact_ggml) && ok;
+    ok = check_type(GGML_TYPE_Q3_K, "Q3_K", exact_ggml) && ok;
+    ok = check_type(GGML_TYPE_IQ2_XXS, "IQ2_XXS", exact_ggml) && ok;
+    ok = check_type(GGML_TYPE_IQ3_XXS, "IQ3_XXS", exact_ggml) && ok;
+    ok = check_type(GGML_TYPE_IQ1_S, "IQ1_S", exact_ggml) && ok;
+    ok = check_type(GGML_TYPE_IQ3_S, "IQ3_S", exact_ggml) && ok;
+    ok = check_type(GGML_TYPE_IQ2_S, "IQ2_S", exact_ggml) && ok;
     if (!ok) return 1;
     if (bench) {
         bench_pair(GGML_TYPE_Q4_K, GGML_TYPE_Q4_K, "Q4_K/Q4_K");

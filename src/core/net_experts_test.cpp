@@ -395,6 +395,166 @@ int main() {
         a.end();
         bad.end();
     }
+    // speed-balanced NetGroup::assign: with expert_layout set, Bench measures per-layer ms/expert and LPT splits
+    // each layer's experts across online workers without duplicates
+    {
+        cpu::ExpertLayout lay;
+        lay.native = true;
+        lay.n_layers = kLayers;
+        lay.n_expert = kExperts;
+        lay.fmt.assign((size_t) kLayers, f);
+        lay.offset.assign((size_t) kLayers, 0);
+        lay.bytes.assign((size_t) kLayers, f.bytes);
+        lay.max_blob = f.bytes;
+        const cpu::ExpertLayout before = cpu::expert_layout();
+        cpu::expert_layout_set(lay);
+        struct One {
+            cpu::ExpertPool pool{1, false};
+            std::vector<uint8_t> held;
+            std::unique_ptr<net::Worker> worker;
+            std::atomic<bool> stop{false};
+            std::thread thread;
+            void end() {
+                stop = true;
+                if (thread.joinable()) thread.join();
+                worker.reset();
+            }
+        };
+        const auto make = [&](One& o) {
+            o.held.assign((size_t) (kLayers * kExperts), 0);
+            net::WorkerConfig c;
+            c.n_layers = kLayers;
+            c.n_expert = kExperts;
+            c.fmt.assign((size_t) kLayers, f);
+            c.holds = [&o](int64_t l, int64_t e) { return o.held[(size_t) (l * kExperts + e)] != 0; };
+            c.blob = [&o, &blobs](int64_t l, int64_t e) -> const uint8_t* {
+                return o.held[(size_t) (l * kExperts + e)] ? blobs[(size_t) ((l * kExperts + e) % kBlobs)].data() : nullptr;
+            };
+            c.assign = [&o](const std::vector<std::pair<int32_t, int32_t>>& want, net::HostBlobs&, std::string&) {
+                std::fill(o.held.begin(), o.held.end(), 0);
+                for (const auto& [l, e] : want) o.held[(size_t) (l * kExperts + e)] = 1;
+                return true;
+            };
+            c.memory = [](uint64_t& ram, uint64_t& vram) { ram = 4ull << 30; vram = 0; };
+            o.worker = std::make_unique<net::Worker>(c, o.pool);
+            check(o.worker->listen("127.0.0.1", 0, err), "listen (balanced)");
+            o.thread = std::thread([&o] { o.worker->serve(o.stop); });
+            return "127.0.0.1:" + std::to_string(o.worker->port());
+        };
+        One a, b;
+        strata::core::NetGroup g;
+        check(g.open(make(a) + "," + make(b), (uint32_t) cpu::H, kLayers, kExperts, false, err) && g.size() == 2,
+              "two workers (balanced)");
+        int64_t n = 0;
+        check(g.assign({}, [](int64_t, int64_t) { return false; }, n, err) && n == kLayers * kExperts,
+              "balanced assign holds every overflow expert");
+        int na = 0, nb = 0, dup = 0;
+        for (int l = 0; l < kLayers; ++l)
+            for (int e = 0; e < kExperts; ++e) {
+                const bool ha = g.at(0).holds(l, e), hb = g.at(1).holds(l, e);
+                na += ha ? 1 : 0;
+                nb += hb ? 1 : 0;
+                dup += (ha && hb) ? 1 : 0;
+            }
+        check(na > 0 && nb > 0 && dup == 0 && na + nb == kLayers * kExperts,
+              "balanced assign splits across both workers with no duplicates");
+        // run_prefill across both workers: compare bit-for-bit against local pool for 6 tokens x 4 experts
+        {
+            constexpr int n_tok = 6;
+            std::vector<float> px((size_t) (n_tok * cpu::H));
+            for (size_t i = 0; i < px.size(); ++i) px[i] = (float) ((int) (i % 23) - 11) / 11.0f;
+            std::vector<strata::core::NetGroup::PrefillItem> items;
+            std::vector<float> got_rows((size_t) (n_tok * 4 * cpu::H), 0.0f);
+            std::vector<float> ref_rows((size_t) (n_tok * 4 * cpu::H), 0.0f);
+            int q = 0;
+            for (int t = 0; t < n_tok; ++t) {
+                for (int k = 0; k < 4; ++k) {
+                    const int e = (t * 3 + k) % kExperts;
+                    const float wt = 0.1f * (float) (k + 1);
+                    items.push_back({t, e, wt, got_rows.data() + (size_t) q * (size_t) cpu::H});
+                    cpu::NativeAct na_t;
+                    cpu::native_quant_act(f, px.data() + (size_t) t * (size_t) cpu::H, na_t.bytes);
+                    cpu::ExpertJobMulti job;
+                    job.blob = blobs[(size_t) ((1 * kExperts + e) % kBlobs)].data();
+                    job.nt = 1;
+                    job.nact[0] = na_t.bytes;
+                    job.out[0] = ref_rows.data() + (size_t) q * (size_t) cpu::H;
+                    pool.run_split_multi_native(f, &job, 1);
+                    ++q;
+                }
+            }
+            std::vector<uint8_t> done;
+            check(g.run_prefill(1, px.data(), n_tok, items, done, err, /*use_sum=*/false), "run_prefill (Rows) succeeds");
+            const bool all_done = done.size() == items.size() &&
+                                  std::all_of(done.begin(), done.end(), [](uint8_t v) { return v != 0; });
+            check(all_done, "run_prefill marks every item done");
+            check(std::memcmp(got_rows.data(), ref_rows.data(), got_rows.size() * sizeof(float)) == 0,
+                  "run_prefill (Rows) matches local pool bit-for-bit");
+            // Also verify Reply::Sum weighted combination matches ref weighted sum within FP32 rounding
+            std::fill(got_rows.begin(), got_rows.end(), 0.0f);
+            check(g.run_prefill(1, px.data(), n_tok, items, done, err, /*use_sum=*/true), "run_prefill (Sum) succeeds");
+            double max_diff = 0.0;
+            for (int t = 0; t < n_tok; ++t) {
+                for (int h = 0; h < cpu::H; ++h) {
+                    double sg = 0.0, sr = 0.0;
+                    for (int k = 0; k < 4; ++k) {
+                        const size_t idx = (size_t) (t * 4 + k);
+                        sg += (double) items[idx].weight * (double) got_rows[idx * (size_t) cpu::H + (size_t) h];
+                        sr += (double) items[idx].weight * (double) ref_rows[idx * (size_t) cpu::H + (size_t) h];
+                    }
+                    max_diff = std::max(max_diff, std::abs(sg - sr));
+                }
+            }
+            check(max_diff < 1e-4, "run_prefill (Sum) weighted combine matches reference");
+        }
+        g.close();
+        a.end();
+        b.end();
+        // Capacity-aware cold-tail LPT: worker 0 has tight RAM (fits ~half the experts) while worker 1 has huge RAM.
+        // Worker 0 must receive the hottest experts in `ranked` while worker 1 absorbs the cold tail.
+        {
+            const uint64_t tight_ram = (2ull << 30) + (uint64_t) (kLayers * kExperts / 2) * (uint64_t) f.bytes;
+            const auto make_cap = [&](One& o, uint64_t ram_bytes) {
+                o.held.assign((size_t) (kLayers * kExperts), 0);
+                net::WorkerConfig c;
+                c.n_layers = kLayers;
+                c.n_expert = kExperts;
+                c.fmt.assign((size_t) kLayers, f);
+                c.holds = [&o](int64_t l, int64_t e) { return o.held[(size_t) (l * kExperts + e)] != 0; };
+                c.blob = [&o, &blobs](int64_t l, int64_t e) -> const uint8_t* {
+                    return o.held[(size_t) (l * kExperts + e)] ? blobs[(size_t) ((l * kExperts + e) % kBlobs)].data() : nullptr;
+                };
+                c.assign = [&o](const std::vector<std::pair<int32_t, int32_t>>& want, net::HostBlobs&, std::string&) {
+                    std::fill(o.held.begin(), o.held.end(), 0);
+                    for (const auto& [l, e] : want) o.held[(size_t) (l * kExperts + e)] = 1;
+                    return true;
+                };
+                c.memory = [ram_bytes](uint64_t& ram, uint64_t& vram) { ram = ram_bytes; vram = 0; };
+                o.worker = std::make_unique<net::Worker>(c, o.pool);
+                check(o.worker->listen("127.0.0.1", 0, err), "listen (cap-lpt)");
+                o.thread = std::thread([&o] { o.worker->serve(o.stop); });
+                return "127.0.0.1:" + std::to_string(o.worker->port());
+            };
+            One small_w, big_w;
+            strata::core::NetGroup cg;
+            check(cg.open(make_cap(small_w, tight_ram) + "," + make_cap(big_w, 64ull << 30),
+                          (uint32_t) cpu::H, kLayers, kExperts, false, err), "open (cap-lpt)");
+            std::vector<std::pair<int32_t, int32_t>> hot_first;
+            for (int e = 0; e < kExperts; ++e)
+                for (int l = 0; l < kLayers; ++l) hot_first.emplace_back(l, e);
+            int64_t cn = 0;
+            check(cg.assign(hot_first, [](int64_t, int64_t) { return false; }, cn, err) && cn == kLayers * kExperts,
+                  "cap-lpt holds all experts");
+            // Expert 0 in every layer is hottest -> must land on the small-RAM worker (big_w is pre-loaded with cold tail)
+            bool hot_on_small = true;
+            for (int l = 0; l < kLayers; ++l) hot_on_small = hot_on_small && cg.at(0).holds(l, 0);
+            check(hot_on_small, "cap-lpt places hottest experts on tight-RAM worker");
+            cg.close();
+            small_w.end();
+            big_w.end();
+        }
+        cpu::expert_layout_set(before);
+    }
     // SHA-256 against FIPS 180-4's examples, in one piece and byte by byte
     {
         const auto hex = [](const strata::platform::Sha256Digest& d) {

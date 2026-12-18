@@ -16,6 +16,7 @@
 #include "strata/core/per_device.hpp"
 #include "strata/core/runtime.hpp"
 #include "strata/core/remote_experts.hpp"
+#include "strata/core/net_experts.hpp"
 #include "strata/platform/direct_file.hpp"
 
 #include "strata/core/layout.hpp"
@@ -3578,6 +3579,28 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             }
                         }
                         auto helped = [&](int32_t e) { return !on_help.empty() && on_help[(size_t) e]; };
+                        // set_net_experts: non-VRAM experts held by network helpers run in batched RPCs in parallel
+                        // with the GPU's VRAM/local-RAM experts (XESTRATA_NET_PREFILL=0 disables).
+                        static const bool net_prefill_on = [] {
+                            const char* v = strata::env_get("NET_PREFILL");
+                            return v == nullptr || std::strtol(v, nullptr, 10) != 0;
+                        }();
+                        std::vector<char> on_net;
+                        int64_t rows_net = 0;
+                        if (net_ != nullptr && net_->online() && net_prefill_on && lay.native && !lay.mixed() &&
+                            !m.latent_ && lay.fmt[(size_t) l].gu_type != 42) {
+                            for (int32_t e = 0; e < m.g->n_expert; ++e) {
+                                const int32_t c = m.cnt[(size_t) e];
+                                if (c == 0 || helped(e)) continue;
+                                if (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0) continue;
+                                if (!net_->holds(l, e)) continue;
+                                if (on_net.empty()) on_net.assign((size_t) m.g->n_expert, 0);
+                                on_net[(size_t) e] = 1;
+                                rows_net += c;
+                            }
+                        }
+                        auto netted = [&](int32_t e) { return !on_net.empty() && on_net[(size_t) e]; };
+                        auto skip_cpu = [&](int32_t e) { return helped(e) || netted(e); };
                         // set_cpu_pool: the experts the CPU computes this layer (their rows after the GPU's, before the
                         // helper's: [rows_gpu, rows_gpu + rows_cpu))
                         std::vector<char> on_cpu;
@@ -3590,7 +3613,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 [&](int32_t e) {
                                     return m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0;
                                 },
-                                helped, strata::core::cpu_share_batched(T, true) ? T : share_nt());
+                                skip_cpu, strata::core::cpu_share_batched(T, true) ? T : share_nt());
                             const std::vector<std::pair<int32_t, int32_t>>& cand = cc.cand;   // (tokens, expert)
                             n_stream = cc.missed;
                             // how many: core's rule (the share measured on this prompt's layers; the gate's arm without
@@ -3630,7 +3653,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                     rows_cpu += rows;
                                 });
                         }
-                        auto gpu_side = [&](int32_t e) { return (on_cpu.empty() || !on_cpu[(size_t) e]) && !helped(e); };
+                        auto gpu_side = [&](int32_t e) { return (on_cpu.empty() || !on_cpu[(size_t) e]) && !helped(e) && !netted(e); };
                         // The experts, in id order: resident ones from VRAM, the others through the staging ring.  F8:
                         // first, out of that order, the resident experts of at most kIqGemmTileRows rows, whose products
                         // iq_gemm_grouped_f16 takes straight from their GGUF blocks in the cache (dequantized in local
@@ -3737,11 +3760,13 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             for (const int32_t e : order) { m.off[(size_t) e] = at; at += m.cnt[(size_t) e]; }
                             for (int32_t e = 0; e < m.g->n_expert && !on_cpu.empty(); ++e)   // the CPU's block
                                 if (on_cpu[(size_t) e]) { m.off[(size_t) e] = at; at += m.cnt[(size_t) e]; }
+                            for (int32_t e = 0; e < m.g->n_expert && !on_net.empty(); ++e)   // the network helpers' block
+                                if (on_net[(size_t) e]) { m.off[(size_t) e] = at; at += m.cnt[(size_t) e]; }
                             for (int32_t e = 0; e < m.g->n_expert && !on_help.empty(); ++e)   // the helper's, last
                                 if (on_help[(size_t) e]) { m.off[(size_t) e] = at; at += m.cnt[(size_t) e]; }
                             m.off[(size_t) m.g->n_expert] = at;
                         }
-                        const int64_t rows_gpu = T * K - rows_cpu - rows_help;
+                        const int64_t rows_gpu = T * K - rows_cpu - rows_net - rows_help;
                         std::vector<int32_t> fill(m.off.begin(), m.off.end() - 1);
                         for (int64_t i = 0; i < T * K; ++i) {
                             const int32_t e = m.ids_host[(size_t) i];
@@ -3763,7 +3788,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         if (rows_help > 0) {
                             HelperShare& hs = *helper_;
                             const auto& hf = lay.fmt[(size_t) l];
-                            const int64_t r0 = rows_gpu + rows_cpu;
+                            const int64_t r0 = rows_gpu + rows_cpu + rows_net;
                             if (hs.tok_of.size() < (size_t) T) hs.tok_of.resize((size_t) T);
                             hs.toks.clear();
                             int32_t* src = hs.h_meta;
@@ -3909,6 +3934,60 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             std::future<bool>& f;
                             ~CpuJoin() { if (f.valid()) f.wait(); }
                         } cpu_join{cpu_fut};
+                        std::vector<float> net_x_buf, net_w_buf, net_rows;
+                        std::vector<strata::core::NetGroup::PrefillItem> net_items;
+                        std::vector<uint8_t> net_done;
+                        std::string net_err;
+                        std::future<bool> net_fut;
+                        if (rows_net > 0) {
+                            const bool net_sum = !strata::kernels::exact_sums();
+                            const float* nx = rows_cpu > 0 ? m.cpu_x : nullptr;
+                            bool need_sync = false;
+                            if (nx == nullptr) {
+                                net_x_buf.resize((size_t) T * (size_t) N);
+                                if (!strata::gpu::copy_async(net_x_buf.data(), m.mixed, (size_t) T * (size_t) N * sizeof(float), m.cs)) {
+                                    err = std::string("prefill: net input copy: ") + strata::gpu::last_error();
+                                    return false;
+                                }
+                                nx = net_x_buf.data();
+                                need_sync = true;
+                            }
+                            if (net_sum) {
+                                net_w_buf.resize((size_t) (T * K));
+                                if (!strata::gpu::copy_async(net_w_buf.data(), m.w, (size_t) (T * K) * sizeof(float), m.cs)) {
+                                    err = std::string("prefill: net weights copy: ") + strata::gpu::last_error();
+                                    return false;
+                                }
+                                need_sync = true;
+                            }
+                            if (need_sync && !strata::gpu::stream_sync(m.cs)) {
+                                err = std::string("prefill: net input sync: ") + strata::gpu::last_error();
+                                return false;
+                            }
+                            std::vector<float> row_w;
+                            if (net_sum) {
+                                row_w.assign((size_t) (T * K), 1.0f);
+                                for (int64_t i = 0; i < T * K; ++i) row_w[(size_t) m.slot_host[(size_t) i]] = net_w_buf[(size_t) i];
+                            }
+                            net_rows.resize((size_t) rows_net * (size_t) N);
+                            net_items.reserve((size_t) rows_net);
+                            const int64_t r0 = rows_gpu + rows_cpu;
+                            for (int32_t e = 0; e < m.g->n_expert; ++e) {
+                                if (!netted(e)) continue;
+                                for (int r = 0; r < m.cnt[(size_t) e]; ++r) {
+                                    const int64_t p = (int64_t) m.off[(size_t) e] + r;
+                                    const float wt = net_sum ? row_w[(size_t) p] : 1.0f;
+                                    net_items.push_back({m.src_host[(size_t) p], e, wt, net_rows.data() + (size_t) (p - r0) * (size_t) N});
+                                }
+                            }
+                            net_fut = std::async(std::launch::async, [this, l, nx, T, net_sum, &net_items, &net_done, &net_err]() -> bool {
+                                return net_->run_prefill(l, nx, T, net_items, net_done, net_err, net_sum);
+                            });
+                        }
+                        struct NetJoin {
+                            std::future<bool>& f;
+                            ~NetJoin() { if (f.valid()) f.wait(); }
+                        } net_join{net_fut};
                         const int mmq_gt = canon_l ? strata::kernels::iq_mmq_fx(lay.fmt[(size_t) l].gu_type)
                                                    : lay.native ? lay.fmt[(size_t) l].gu_type : 42;
                         const int mmq_dt = canon_l ? strata::kernels::iq_mmq_fx(lay.fmt[(size_t) l].d_type)
@@ -4580,6 +4659,64 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 std::fprintf(stderr, "icarus: XESTRATA_PREFILL_CPU_SHARE: the CPU pool computes %lld of a layer's "
                                              "%lld streamed experts (share %.2f)\n", (long long) n_cpu, (long long) n_stream,
                                              stats_.cpu_share);
+                            }
+                        }
+                        if (net_fut.valid()) {
+                            net_fut.get();
+                            std::vector<size_t> fb_idx;
+                            for (size_t i = 0; i < net_items.size(); ++i)
+                                if (i >= net_done.size() || !net_done[i]) fb_idx.push_back(i);
+                            if (!fb_idx.empty()) {
+                                const float* nx = rows_cpu > 0 ? m.cpu_x : net_x_buf.data();
+                                const strata::kernels::cpu::NativeFmt& cf = lay.fmt[(size_t) l];
+                                if (m.cpu_nact.size() < (size_t) T) m.cpu_nact.resize((size_t) T);
+                                std::vector<char> need((size_t) T, 0);
+                                for (size_t i : fb_idx) {
+                                    const int32_t t = net_items[i].tok;
+                                    if (!need[(size_t) t]) {
+                                        need[(size_t) t] = 1;
+                                        strata::kernels::cpu::native_quant_act(cf, nx + (size_t) t * (size_t) N,
+                                                                               m.cpu_nact[(size_t) t].bytes);
+                                    }
+                                }
+                                std::vector<strata::kernels::cpu::ExpertJobMulti> jobs;
+                                for (size_t i = 0; i < fb_idx.size();) {
+                                    const int32_t e = net_items[fb_idx[i]].expert;
+                                    const uint8_t* blob = m.src->blob(l, e);
+                                    if (blob == nullptr) { err = "prefill: net fallback expert could not be read"; return false; }
+                                    size_t j = i;
+                                    while (j < fb_idx.size() && net_items[fb_idx[j]].expert == e) ++j;
+                                    for (size_t a = i; a < j; a += strata::kernels::cpu::MAXT) {
+                                        strata::kernels::cpu::ExpertJobMulti job;
+                                        job.blob = blob;
+                                        job.nt = (int) std::min<size_t>(strata::kernels::cpu::MAXT, j - a);
+                                        for (int r = 0; r < job.nt; ++r) {
+                                            const auto& it = net_items[fb_idx[a + (size_t) r]];
+                                            job.nact[r] = m.cpu_nact[(size_t) it.tok].bytes;
+                                            job.out[r] = it.out;
+                                        }
+                                        jobs.push_back(job);
+                                    }
+                                    i = j;
+                                }
+                                if (cpu_pool_ != nullptr) {
+                                    for (size_t i = 0; i < jobs.size(); i += strata::kernels::cpu::ExpertPool::kMaxSplitMulti)
+                                        cpu_pool_->run_split_multi_native(
+                                            cf, jobs.data() + i,
+                                            (int) std::min<size_t>(strata::kernels::cpu::ExpertPool::kMaxSplitMulti, jobs.size() - i));
+                                } else {
+                                    strata::kernels::cpu::ExpertPool tmp(0, false);
+                                    for (size_t i = 0; i < jobs.size(); i += strata::kernels::cpu::ExpertPool::kMaxSplitMulti)
+                                        tmp.run_split_multi_native(
+                                            cf, jobs.data() + i,
+                                            (int) std::min<size_t>(strata::kernels::cpu::ExpertPool::kMaxSplitMulti, jobs.size() - i));
+                                }
+                            }
+                            if (!strata::gpu::copy_async(m.Dm + (size_t) (rows_gpu + rows_cpu) * (size_t) N, net_rows.data(),
+                                                         (size_t) rows_net * (size_t) N * sizeof(float), m.cs) ||
+                                !strata::gpu::stream_sync(m.cs)) {
+                                err = std::string("prefill: net rows upload: ") + strata::gpu::last_error();
+                                return false;
                             }
                         }
                         // no reading from a layer the share could not change (nothing taken) or with one-time costs

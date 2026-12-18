@@ -5,7 +5,9 @@
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/device.hpp"
 #include "strata/core/gpu.hpp"
+#include "strata/kernels/exact.hpp"
 #include "strata/platform/env.hpp"
+#include "strata/platform/sha256.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -161,6 +163,9 @@ bool write_expert_profile(const std::string& path, int64_t n_layers, int64_t n_e
     }
     const uint32_t hdr[5] = {1u, (uint32_t) n_layers, (uint32_t) n_expert, (uint32_t) ranked.size(),
                              (uint32_t) ranked.size()};
+    std::error_code dir_ec;
+    const auto parent = std::filesystem::path(path).parent_path();
+    if (!parent.empty()) std::filesystem::create_directories(parent, dir_ec);
     const std::string tmp = path + ".tmp";
     std::FILE* f = std::fopen(tmp.c_str(), "wb");
     if (f == nullptr) {
@@ -180,6 +185,27 @@ bool write_expert_profile(const std::string& path, int64_t n_layers, int64_t n_e
         return false;
     }
     return true;
+}
+
+std::string default_expert_profile_path(const std::string& model_key, int64_t n_layers, int64_t n_expert) {
+    if (model_key.empty() || n_layers <= 0 || n_expert <= 0 || strata::kernels::exact_sums()) return "";
+    const char* env = strata::env_get("AUTO_PROFILE");
+    if (env != nullptr && env[0] == '0') return "";
+    std::filesystem::path base;
+    if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg != nullptr && xdg[0] != '\0') {
+        base = std::filesystem::path(xdg);
+    } else if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+        base = std::filesystem::path(home) / ".cache";
+    } else {
+        return "";
+    }
+    const std::string stem = std::filesystem::path(model_key).filename().string();
+    const std::string key = stem + "|" + std::to_string(n_layers) + "x" + std::to_string(n_expert);
+    const auto digest = strata::platform::sha256(key.data(), key.size());
+    char hex[17];
+    for (int i = 0; i < 8; ++i) std::snprintf(hex + 2 * i, 3, "%02x", (unsigned) digest[(size_t) i]);
+    hex[16] = '\0';
+    return (base / "icarus" / "profiles" / (std::string(hex) + ".strp")).string();
 }
 
 ExpertCache::~ExpertCache() { close(); }

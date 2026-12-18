@@ -17,6 +17,7 @@
 #include "strata/core/stream_watch.hpp"
 #include "strata/core/plain_cpu.hpp"
 #include "strata/core/expert_tier.hpp"
+#include "strata/core/net_experts.hpp"
 
 #include "strata/core/gpu.hpp"
 #include "strata/core/on_device.hpp"
@@ -553,6 +554,10 @@ inline bool mapped_tables() {
     static const bool on = [] { const char* v = strata::env_get("PLAIN_MAPPED_TABLES"); return v == nullptr || std::strtol(v, nullptr, 10) != 0; }();
     return on;
 }
+inline bool net_prefill_on() {
+    static const bool on = [] { const char* v = strata::env_get("NET_PREFILL"); return v == nullptr || std::strtol(v, nullptr, 10) != 0; }();
+    return on;
+}
 // up to 8 host-to-device copies of 4-byte words: one kernel, or copies with XESTRATA_PLAIN_MAPPED_TABLES=0
 bool tables_up(std::initializer_list<k::MappedCopy> cs, strata::gpu::Stream s) {
     if (mapped_tables()) {
@@ -574,9 +579,15 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
     strata::gpu::Stream cs = cs_;
     PromptGemm& pg = prompt_gemm();
     // the routed experts grouped by expert, on the host from this layer's ids (and the normed rows, for the
-    // CPU's share)
+    // CPU's share or network helpers)
+    const bool net_on = net_ != nullptr && net_->online() && net_prefill_on() && lay.fmt[(size_t) ml].gu_type != 42 &&
+                        P.cpu_cap > 0;
+    const bool net_sum = net_on && !k::exact_sums();
+    std::vector<float> h_w;
+    if (net_sum) h_w.resize((size_t) (T * K));
     if (mapped_tables()) k::copy_i32_from_mapped(P.h_ids, P.ids, T * K, cs);   // a kernel writes them into the pinned buffer
-    if ((cpu_share && !strata::gpu::copy_async(P.h_hn, P.hn, (size_t) (T * N) * 4, cs)) ||
+    if (((cpu_share || net_on) && !strata::gpu::copy_async(P.h_hn, P.hn, (size_t) (T * N) * 4, cs)) ||
+        (net_sum && !strata::gpu::copy_async(h_w.data(), P.w, (size_t) (T * K) * 4, cs)) ||
         (!mapped_tables() && !strata::gpu::copy_async(P.h_ids, P.ids, (size_t) (T * K) * 4, cs)) || !strata::gpu::stream_sync(cs)) {
         err = std::string("plain prompt: the routes: ") + strata::gpu::last_error();
         return false;
@@ -609,14 +620,21 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
     // on the CPU pool beside the GPU, those with the fewest rows first; longer experts are split into jobs
     // of at most MAXT rows each.
     std::vector<char> on_cpu((size_t) E, 0);
-    std::vector<int32_t> cpu_experts;
+    std::vector<int32_t> cpu_experts, net_experts;
+    if (net_on) {
+        for (int64_t e = 0; e < E; ++e)
+            if (count[(size_t) e] > 0 && res_[(size_t) (ml * E + e)] < 0 && net_->holds(ml, (int32_t) e)) {
+                on_cpu[(size_t) e] = 1;
+                net_experts.push_back((int32_t) e);
+            }
+    }
     if (cpu_share && f.gu_type != 42) {
         int64_t hits = 0;
         for (int64_t e = 0; e < E; ++e) hits += count[(size_t) e] > 0 && res_[(size_t) (ml * E + e)] >= 0;
         // the candidates and how many of them (core/expert_tier, as Qwen3.8-Flash-Next's prompt path takes them)
         const CpuShareCandidates cc = cpu_share_candidates(
             count.data(), E, ml, *src_, [&](int32_t e) { return res_[(size_t) (ml * E + e)] >= 0; },
-            [](int32_t) { return false; }, large_share ? T : k::cpu::MAXT);
+            [&](int32_t e) { return on_cpu[(size_t) e] != 0; }, large_share ? T : k::cpu::MAXT);
         // a fixed share (--prefill-cpu-share S) gives the CPU S of the missed experts, else the decode's split times:
         // the share measured on the prompt's layers (Qwen3.8-Flash-Next's) was no faster here.  Qwen3.6-35B-A3B
         // UD-Q4_K_XL on the RTX 4070 (2026-11-12, 2 rounds): the same with the split measured; with --pcie-frac 0, where
@@ -682,6 +700,36 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
         err = std::string("plain prompt: the groups: ") + strata::gpu::last_error();
         return false;
     }
+    // Launch batched prefill requests to network helpers in parallel with the GPU's VRAM/local-RAM experts.
+    std::vector<NetGroup::PrefillItem> net_items;
+    std::vector<float> net_rows;
+    std::vector<int32_t> net_entry_idx;
+    std::vector<uint8_t> net_done;
+    std::string net_err;
+    std::future<bool> net_fut;
+    if (!net_experts.empty()) {
+        int64_t total_net_rows = 0;
+        for (int32_t e : net_experts) total_net_rows += count[(size_t) e];
+        net_rows.resize((size_t) (total_net_rows * N));
+        net_items.reserve((size_t) total_net_rows);
+        net_entry_idx.reserve((size_t) total_net_rows);
+        int64_t q = 0;
+        for (int32_t e : net_experts) {
+            for (int32_t r = start[(size_t) e]; r < start[(size_t) e] + count[(size_t) e]; ++r) {
+                const float wt = net_sum ? h_w[(size_t) P.h_entry[r]] : 1.0f;
+                net_items.push_back({P.h_src[r], e, wt, net_rows.data() + q * N});
+                net_entry_idx.push_back(P.h_entry[r]);
+                ++q;
+            }
+        }
+        net_fut = std::async(std::launch::async, [this, ml, T, net_sum, &net_items, &net_done, &net_err]() -> bool {
+            return net_->run_prefill(ml, pb_.h_hn, T, net_items, net_done, net_err, net_sum);
+        });
+    }
+    struct NetJoin {
+        std::future<bool>& f;
+        ~NetJoin() { if (f.valid()) f.wait(); }
+    } net_join{net_fut};
     // a layer whose gate and up differ in type: up's rows too, into xq2 where the two repeat the
     // blocks differently (Q2_K against another type)
     const int up_type = k::cpu::native_mixed_gu(f) ? f.up_type : f.gu_type;
@@ -906,6 +954,67 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
                        reinterpret_cast<uint8_t*>(P.parts), cs);
     if (!use_mmq && !cpu_experts.empty() && !prompt_cpu_experts(ml, cpu_experts, count, start, err))
         return false;
+    if (net_fut.valid()) {
+        net_fut.get();
+        // Fallback on local CPU pool for any rows whose network worker dropped mid-prompt.
+        std::vector<int32_t> fb_toks;
+        std::vector<char> fb_q((size_t) T, 0);
+        std::vector<size_t> fb_idx;
+        for (size_t i = 0; i < net_items.size(); ++i) {
+            if (i < net_done.size() && net_done[i]) continue;
+            fb_idx.push_back(i);
+            const int32_t t = net_items[i].tok;
+            if (!fb_q[(size_t) t]) { fb_q[(size_t) t] = 1; fb_toks.push_back(t); }
+        }
+        if (!fb_idx.empty()) {
+            namespace kc = k::cpu;
+            std::unique_lock<std::mutex> turn(root_->pool_mu_, std::defer_lock);
+            if (root_->piping_) turn.lock();
+            pool_->run_items((int) fb_toks.size(), 32, 64, [&](int i) {
+                const int32_t tok = fb_toks[(size_t) i];
+                kc::native_quant_act(f, P.h_hn + (size_t) tok * N, P.h_nact + (size_t) tok * kc::kNativeActBytes);
+            });
+            std::vector<kc::ExpertJobMulti> jobs;
+            for (size_t i = 0; i < fb_idx.size();) {
+                const int32_t e = net_items[fb_idx[i]].expert;
+                const uint8_t* blob = src_->blob(ml, e);
+                if (blob == nullptr) { err = "plain prompt: fallback expert could not be read"; return false; }
+                size_t j = i;
+                while (j < fb_idx.size() && net_items[fb_idx[j]].expert == e) ++j;
+                for (size_t a = i; a < j; a += kc::MAXT) {
+                    kc::ExpertJobMulti job;
+                    job.blob = blob;
+                    job.nt = (int) std::min<size_t>(kc::MAXT, j - a);
+                    for (int r = 0; r < job.nt; ++r) {
+                        const auto& it = net_items[fb_idx[a + (size_t) r]];
+                        job.nact[r] = P.h_nact + (size_t) it.tok * kc::kNativeActBytes;
+                        job.out[r] = it.out;
+                    }
+                    jobs.push_back(job);
+                }
+                i = j;
+            }
+            for (size_t i = 0; i < jobs.size(); i += kc::ExpertPool::kMaxSplitMulti)
+                pool_->run_split_multi_native(f, jobs.data() + i,
+                                              (int) std::min<size_t>(kc::ExpertPool::kMaxSplitMulti, jobs.size() - i));
+        }
+        const int64_t total_net = (int64_t) net_items.size();
+        for (int64_t off = 0; off < total_net; off += P.cpu_cap) {
+            if ((!cpu_experts.empty() || off > 0) && !strata::gpu::stream_sync(cs_)) {
+                err = std::string("plain prompt: net scatter sync: ") + strata::gpu::last_error();
+                return false;
+            }
+            const int64_t n = std::min<int64_t>(P.cpu_cap, total_net - off);
+            std::memcpy(P.h_cpu, net_rows.data() + off * N, (size_t) (n * N) * sizeof(float));
+            std::memcpy(P.h_cpu_row, net_entry_idx.data() + off, (size_t) n * sizeof(int32_t));
+            if (!strata::gpu::copy_async(P.cpu, P.h_cpu, (size_t) (n * N) * 4, cs_) ||
+                !strata::gpu::copy_async(P.cpu_row, P.h_cpu_row, (size_t) n * 4, cs_)) {
+                err = std::string("plain prompt: net rows upload: ") + strata::gpu::last_error();
+                return false;
+            }
+            prefill::scatter_rows(P.cpu, P.cpu_row, P.parts, n, N, cs_);
+        }
+    }
     return true;
 }
 

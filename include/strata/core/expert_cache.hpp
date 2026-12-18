@@ -88,6 +88,10 @@ std::vector<std::pair<int32_t, int32_t>> rank_counted_profile(int64_t n_layers, 
 bool write_expert_profile(const std::string& path, int64_t n_layers, int64_t n_expert,
                           const std::vector<std::pair<int32_t, int32_t>>& ranked, std::string& err);
 
+/// Default auto-profile path under ~/.cache/icarus/profiles/<fingerprint>.strp (or XDG_CACHE_HOME).
+/// Returns "" when XESTRATA_AUTO_PROFILE=0, XESTRATA_EXACT=1, or no cache directory is available.
+std::string default_expert_profile_path(const std::string& model_key, int64_t n_layers, int64_t n_expert);
+
 class ExpertCache {
 public:
     ExpertCache() = default;

@@ -471,7 +471,7 @@ struct Options {
     /// spec_min_p (setup's calibration) takes the min-p rule for that request.
     std::string spec_window = "auto";
     /// --spec-adapt evict[:C0,C1,..]: the auto window's size by EVICT's rule (DraftPolicy::set_adapt)
-    std::string spec_adapt = "off";
+    std::string spec_adapt = "evict";
     bool spec_window_given = false;   ///< --spec-window was given (else the file tier takes min-p, below)
     /// Stop when the model emits an end-of-turn token (<|endoftext|> 248044, <|im_end|> 248046, or --eos-ids).
     bool stop_eos = false;
@@ -5605,6 +5605,22 @@ int main(int argc, char** argv) {
             xcache.set_segment_bytes(o.vram_segment_mib << 20);
         }
     }
+    // Auto-load & auto-save persistent expert profile unless explicitly provided or under XESTRATA_EXACT=1.
+    if (o.expert_profile.empty() || o.expert_profile_save.empty()) {
+        const std::string key = !o.native_head_gguf.empty() ? o.native_head_gguf : o.pack;
+        const std::string ap = strata::core::default_expert_profile_path(key, g.n_layers, g.n_expert);
+        if (!ap.empty()) {
+            std::error_code ec;
+            if (o.expert_profile.empty() && std::filesystem::exists(ap, ec)) {
+                o.expert_profile = ap;
+                std::fprintf(stderr, "icarus generate: loaded auto expert profile %s\n", ap.c_str());
+            }
+            if (o.expert_profile_save.empty()) {
+                o.expert_profile_save = ap;
+                o.expert_profile_save_min = std::min(o.expert_profile_save_min, 2.0);
+            }
+        }
+    }
     std::vector<std::pair<int32_t, int32_t>> profile;
     if (!o.expert_profile.empty()) {
         int64_t pslots = 0;
@@ -8042,6 +8058,7 @@ int main(int argc, char** argv) {
             sp.set_cpu_pool(&pool);
             arm_share_rule(link_gbps, g, (int64_t) xcache.slots(), pool.workers(), "serve");
         }
+        if (net_experts.configured()) sp.set_net_experts(&net_experts);
         mem_mark("before the prompt path init");
         if (df2_loaded) sp.set_taps(df2.tap_layers(), 0, 2048);   // tap_first set per request (the prompt's length)
         // a DFlash2 measured at the start: the measurement's short prompts need a small staging; the window's 2048
@@ -14976,6 +14993,7 @@ int main(int argc, char** argv) {
             prefill.set_cpu_pool(&pool);
             arm_share_rule(link_gbps, g, (int64_t) xcache.slots(), pool.workers(), "generate");
         }
+        if (net_experts.configured()) prefill.set_net_experts(&net_experts);
         if (df2_loaded) prefill.set_taps(df2.tap_layers(), std::max<int64_t>(0, (int64_t) o.tokens.size() - 2047), 2048);
         if (!prefill.init(wt, g, ss, srcp, o.expert_cache > 0 ? &xcache : nullptr,
                           host_res.empty() ? nullptr : host_res.data(), o.prefill_chunk, main_cs, err, borrow,

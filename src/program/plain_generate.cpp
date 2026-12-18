@@ -3265,6 +3265,31 @@ int plain_main(int argc, char** argv) {
         }
     }
     if (opt.draft == "off") opt.spec = 0;   // no drafter (the suffix lookup may still propose)
+    // Auto-load & auto-save persistent expert profile (~/.cache/icarus/profiles/<fingerprint>.strp) unless
+    // explicitly provided or disabled (XESTRATA_AUTO_PROFILE=0 / XESTRATA_EXACT=1).
+    if (!dense_gguf(gguf, arch) && (opt.profile.empty() || profile_save.empty())) {
+        try {
+            const strata::GgufModel pm = strata::GgufModel::open(gguf);
+            strata::ModelSpec pspec;
+            std::string perr;
+            if (strata::read_model_spec(pm.meta(), pspec, perr) && pspec.n_expert > 0) {
+                int64_t n_moe = 0;
+                for (int64_t l = 0; l < pspec.n_layer; ++l) if (pspec.layer_routes(l)) ++n_moe;
+                const std::string ap = strata::core::default_expert_profile_path(gguf, n_moe, pspec.n_expert);
+                if (!ap.empty()) {
+                    std::error_code ec;
+                    if (opt.profile.empty() && std::filesystem::exists(ap, ec)) {
+                        opt.profile = ap;
+                        std::fprintf(stderr, "icarus (%s): loaded auto expert profile %s\n", arch.c_str(), ap.c_str());
+                    }
+                    if (profile_save.empty()) {
+                        profile_save = ap;
+                        save_min = std::min(save_min, 2.0);
+                    }
+                }
+            }
+        } catch (...) {}
+    }
     // a start that cannot go on: said where the server waits for READY, and ended at once: the clean-up of a model half
     // loaded can wait on a GPU for good (two engines on one pair of GPUs, 2026-11-01); the process's end frees its memory
     auto start_failed = [&](const std::string& what) {

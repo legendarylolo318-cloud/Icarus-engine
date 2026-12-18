@@ -28,7 +28,12 @@ inline void synth_native_blob(const kernels::cpu::NativeFmt& f, long long index,
         const ggml_type type = (ggml_type) (down ? f.d_type : (m == 1 && f.up_type >= 0 ? f.up_type : f.gu_type));
         const size_t off = m == 0 ? 0 : m == 1 ? f.up_off : f.down_off;
         // gate/up: FF rows of H values; down: H rows of FF values
-        ggml_quantize_chunk(type, w.data(), blob.data() + off, 0, down ? H : FF, down ? FF : H, nullptr);
+        const int64_t ncols = down ? FF : H;
+        const std::vector<float> imat = ggml_quantize_requires_imatrix(type)
+                                            ? std::vector<float>((size_t) ncols, 1.0f)
+                                            : std::vector<float>();
+        ggml_quantize_chunk(type, w.data(), blob.data() + off, 0, down ? H : FF, ncols,
+                            imat.empty() ? nullptr : imat.data());
     }
 }
 
