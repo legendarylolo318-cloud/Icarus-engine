@@ -216,7 +216,7 @@ void glm5_hc_mean(const float* x, float* y, int64_t n_embd, int64_t n_tokens, vo
 }
 
 void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, int n_expert, int k, bool norm,
-                         float scale, int32_t* ids, float* weights, void* stream) {
+                         float scale, int32_t* ids, float* weights, void* stream, bool bias_on_logits) {
     if (n_tokens <= 0) return;
     if (n_expert <= 0 || k <= 0 || k > WARP || k > n_expert)
         throw core::DeviceError("glm5_router_sigmoid: " + std::to_string(k) + " of " + std::to_string(n_expert) +
@@ -233,7 +233,7 @@ void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, i
                 float bv = -INFINITY;
                 int bi = n_expert;
                 for (int e = lane; e < n_expert; e += WARP) {
-                    const float v = sigmoid(l[e]) + bias[e];
+                    const float v = (bias_on_logits ? l[e] : sigmoid(l[e])) + bias[e];
                     if ((v < pv || (v == pv && e > pi)) && (v > bv || (v == bv && e < bi))) { bv = v; bi = e; }
                 }
                 for (int off = WARP / 2; off > 0; off >>= 1) {

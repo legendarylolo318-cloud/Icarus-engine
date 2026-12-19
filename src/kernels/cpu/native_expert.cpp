@@ -123,7 +123,8 @@ bool native_row_to_float(int type, const void* src, float* dst, int64_t n) {
     return true;
 }
 
-bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err, int up_type) {
+bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err, int up_type,
+                bool no_gate) {
     init_once();
     if (up_type < 0) up_type = gu_type;
     // The trellis types (Gyro, ggml types 144-149) are not in a ggml built from upstream (and an upstream ggml indexes its
@@ -168,10 +169,11 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     f.n_embd = n_embd;
     f.n_ff = n_ff;
     f.up_type = up_type;
+    f.no_gate = no_gate;
     f.gu_row = tq_g ? (size_t) (n_embd / kTqBlock) * tq_block_bytes(gu_type) : ggml_row_size((ggml_type) gu_type, n_embd);
     f.up_row = tq_g ? f.gu_row : ggml_row_size((ggml_type) up_type, n_embd);
     f.d_row = tq_d ? (size_t) (n_ff / kTqBlock) * tq_block_bytes(d_type) : ggml_row_size((ggml_type) d_type, n_ff);
-    f.up_off = f.gu_row * (size_t) n_ff;
+    f.up_off = no_gate ? 0 : f.gu_row * (size_t) n_ff;
     f.down_off = f.up_off + f.up_row * (size_t) n_ff;
     f.bytes = f.down_off + f.d_row * (size_t) n_embd;
     // NVFP4 in any projection: the expert's {s_gate, s_up, s_down, 0} after its rows (1 for a projection of another
@@ -426,6 +428,15 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
     if (canon_layer(f)) {
         for (int base = 0; base < nt; base += 8)
             canon_gu_rows(f, blob, act + base, (nt - base) < 8 ? (nt - base) : 8, ff + base, r0, r1);
+        return;
+    }
+    if (f.no_gate) {   // ungated experts (NemoChonk): up projection only, then clamped squared ReLU
+        const int mt = native_gu_mt_min(f.up_type);
+        part_rows(f.up_type, blob + f.up_off, f.up_row, (int) f.n_embd, act, nt, ff, r0, r1, mt);
+        const float rlim = expert_relu_clamp();
+        const float su = nvfp4::tail_scale(blob, f.tail_off, 1);
+        for (int t = 0; t < nt; ++t)
+            for (int r = r0; r < r1; ++r) ff[t][r] = relu_clamp_sqr_host(ff[t][r] * su, rlim);
         return;
     }
     if (f.gu_type == 42) {   // Q2_0: Strata's GGUF-layout kernels on the ActQ native_quant_act wrote

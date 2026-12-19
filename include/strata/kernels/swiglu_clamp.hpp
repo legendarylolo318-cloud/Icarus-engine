@@ -14,11 +14,18 @@
 namespace strata::kernels {
 
 inline std::atomic<float> g_expert_swiglu_limit{0.0f};
+inline std::atomic<float> g_expert_relu_clamp{0.0f};
 
 inline void expert_swiglu_set_limit(float limit) {
     g_expert_swiglu_limit.store(limit > 0.0f ? limit : 0.0f, std::memory_order_relaxed);
 }
 inline float expert_swiglu_limit() { return g_expert_swiglu_limit.load(std::memory_order_relaxed); }
+
+/// NemoChonk's clamped squared ReLU limit (16.0; 0: plain squared ReLU): relu(lim * tanh(x / lim))^2.
+inline void expert_relu_set_clamp(float limit) {
+    g_expert_relu_clamp.store(limit > 0.0f ? limit : 0.0f, std::memory_order_relaxed);
+}
+inline float expert_relu_clamp() { return g_expert_relu_clamp.load(std::memory_order_relaxed); }
 
 /// gate <= lim, -lim <= up <= lim when lim > 0 (host and device).
 inline void swiglu_clamp(float& gate, float& up, float lim) {
@@ -32,6 +39,13 @@ inline void swiglu_clamp(float& gate, float& up, float lim) {
 inline float swiglu_host(float gate, float up, float lim) {
     swiglu_clamp(gate, up, lim);
     return (gate / (1.f + std::exp(-gate))) * up;
+}
+
+/// The CPU kernels' clamped squared ReLU: relu(lim * tanh(x / lim))^2 (lim <= 0: relu(x)^2).
+inline float relu_clamp_sqr_host(float x, float lim) {
+    if (x <= 0.0f) return 0.0f;
+    if (lim > 0.0f) x = lim * std::tanh(x / lim);
+    return x * x;
 }
 
 }  // namespace strata::kernels

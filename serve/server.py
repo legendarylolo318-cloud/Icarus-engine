@@ -70,7 +70,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.sh) as well as a module
 SETUP_CMD = "icarus" if (ROOT / "PACKAGED").is_file() else "./setup.sh"   # a deb or rpm package's command (setup.py)
 from serve.frontend import (CALL_START, THINK_END, ChatTemplate, Event, GlmOutputParser, HarmonyParser,  # noqa: E402
-                            OutputParser, ToolCall, allowed_tools, anthropic_format, anthropic_to_messages,
+                            MistralOutputParser, OutputParser, ToolCall, allowed_tools, anthropic_format,
+                            anthropic_to_messages,
                             anthropic_tools, custom_tool_names, forced_call, images_of, legacy_function_call,
                             legacy_functions,
                             literal_tags, thinking_signature, mark_think_literals,
@@ -5954,6 +5955,14 @@ class Service:
         # thinking unless asked off, as the server counts it (encode_prompt): said to the template, since Unsloth's
         # Qwen3.5-9B template thinks only when enable_thinking is given true (the others think unless it is false)
         kwargs = {"enable_thinking": True, **kwargs}
+        special = getattr(self.tok, "special_ids", None) or {}
+        tokens = getattr(self.tok, "tokens", None) or ()
+        bos_id = special.get("tokenizer.ggml.bos_token_id")
+        eos_id = special.get("tokenizer.ggml.eos_token_id")
+        if bos_id is not None and 0 <= int(bos_id) < len(tokens) and "bos_token" not in kwargs:
+            kwargs["bos_token"] = tokens[int(bos_id)]
+        if eos_id is not None and 0 <= int(eos_id) < len(tokens) and "eos_token" not in kwargs:
+            kwargs["eos_token"] = tokens[int(eos_id)]
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False
         if not self.effort_end or (not off and effort in (None, "", "xhigh", "high")):
@@ -6123,8 +6132,16 @@ class Service:
                     raise ValueError("images are unavailable: " + self.vision_error)
                 raise ValueError("this server was started without the vision encoder (run setup again and choose "
                                  "'vision'), so it cannot read images")
-            pad = self.tok.encode(IMAGE_PAD, parse_special=True)[0]
-            start = self.tok.encode(VISION_START, parse_special=True)[0]
+            tok_ids = getattr(self.tok, "ids", None) or {}
+            mistral_img = IMAGE_PAD not in tok_ids and "[IMG]" in tok_ids
+            if mistral_img:
+                pad = tok_ids["[IMG]"]
+                start = -1
+                img_end = tok_ids.get("[IMG_END]")
+            else:
+                pad = self.tok.encode(IMAGE_PAD, parse_special=True)[0]
+                start = self.tok.encode(VISION_START, parse_special=True)[0]
+                img_end = None
 
             # An image URL is downloaded first, outside the FIFO: under it, a slow server held every other request
             # for as long as urlopen waited.
@@ -6148,18 +6165,20 @@ class Service:
                                else [self.vision.encode(src) for src in images])
                 finally:
                     self.last_image_at = time.time()
-            # one <|image_pad|> per image -> one per image token.  Only the markers the template writes for an image
-            # (right after <|vision_start|>) are images: the same text inside a message (an agent reading these docs,
-            # #150) is kept as plain text, or it took an image's place and the counts no longer matched.
-            literal = self.tok.encode(IMAGE_PAD, parse_special=False)
+            # one <|image_pad|> per image -> one per image token (or Mistral/Pixtral's [IMG] -> [IMG]*N + [IMG_END]).
+            # Only the markers the template writes for an image (right after <|vision_start|> for Qwen, or every
+            # special [IMG] for Mistral since literals in text are marked) are images.
+            literal = self.tok.encode("[IMG]" if mistral_img else IMAGE_PAD, parse_special=False)
             out, k = [], 0
             for j, t in enumerate(ids):
-                if t == pad and j > 0 and ids[j - 1] == start:
+                if t == pad and (mistral_img or (j > 0 and ids[j - 1] == start)):
                     # more pairs than images: text parts that cut both markers apart (the literal marks keep whole
                     # ones text)
                     if k == len(encoded):
                         raise ValueError("the prompt and its images do not match")
                     out += [pad] * encoded[k][1]
+                    if img_end is not None:
+                        out.append(img_end)
                     k += 1
                 elif t == pad:
                     out += literal
@@ -6495,7 +6514,9 @@ class Service:
                 print(f"[icarus] thinking capped at {max_new - reserve} of max_tokens {max_new} to leave room for "
                       f"the answer (budget {budget})", flush=True)
                 budget = max(1, max_new - reserve)
-        reader = GlmOutputParser if getattr(self.template, "call_form", "qwen") == "glm" else OutputParser
+        call_form = getattr(self.template, "call_form", "qwen")
+        reader = (GlmOutputParser if call_form == "glm" else
+                  MistralOutputParser if call_form == "mistral" else OutputParser)
         # the Inkling reader wraps the parser and forwards its attributes; it shares no type with these two readers
         parser: Any = (HarmonyParser(thinking=thinking, tools=tools) if harmony else
                        reader(thinking=thinking, tools=with_history_tools(tools, sampling), stream_tools=True,
@@ -13068,6 +13089,9 @@ MODEL_CARD_SAMPLING = {
                   "instruct": {"temperature": 1.0, "top_p": 0.95, "top_k": 20}},
     # GLM-5.3-Flash: its generation_config.json
     "glm5": {"thinking": {"temperature": 1.0, "top_p": 0.95}, "instruct": {"temperature": 1.0, "top_p": 0.95}},
+    # NemoChonk-Nano-95B-A7B: its GGUF sampling metadata
+    "nemochonk": {"thinking": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
+                  "instruct": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}},
 }
 
 
@@ -13091,6 +13115,8 @@ def card_family(cfg: dict) -> str | None:
         return "ornith"
     if name.startswith("glm"):
         return "glm5"
+    if "nemochonk" in name:
+        return "nemochonk"
     return None
 
 

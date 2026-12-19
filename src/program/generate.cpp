@@ -1682,7 +1682,8 @@ int check_model(const std::string& gguf) {
                 model.find("blk." + std::to_string(s.n_layer) + ".nextn.eh_proj.weight") != nullptr)
                 blocks.push_back(s.n_layer);
             if (!blocks.empty()) {
-                if (!strata::core::expert_layout_from_gguf(gguf, blocks, s.n_expert, s.n_embd, s.n_ff_exp, err, q38)) {
+                if (!strata::core::expert_layout_from_gguf(gguf, blocks, s.n_expert, s.moe_embd(), s.n_ff_exp, err, q38,
+                                                           s.expert_no_gate())) {
                     problems.push_back(err);
                 } else {
                     for (const std::string& p : strata::core::native_layer_problems(!q38)) problems.push_back(p);

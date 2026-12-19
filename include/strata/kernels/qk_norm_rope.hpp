@@ -77,11 +77,12 @@ struct Theta {
     float theta, dim;
     const int32_t* yx = nullptr;
     int64_t quarter = 0;
+    bool interleave_freq = false;
     auto row(int64_t t) const {
         // the row's positions: its own index, or its y and x
         const float pt = yx != nullptr ? (float) yx[2 * t] : (float) t;
         const float ph = yx != nullptr ? (float) yx[2 * t + 1] : (float) t;
-        const bool two = yx != nullptr;
+        const bool two = yx != nullptr, il = interleave_freq;
         const int64_t qu = quarter;
         const float th = theta, dm = dim;
         return [=](int64_t j, float& c, float& s) {
@@ -90,6 +91,7 @@ struct Theta {
             if (two) {
                 pos = j < qu ? pt : ph;
                 f = axial_frequency(j, qu);
+                if (il) f = j < qu ? 2 * f : 2 * f + 1;
             }
             const float a = theta_angle(pos, f, dm, 2, [=](float e) { return sycl::pow(th, e); });
             c = sycl::cos(a);

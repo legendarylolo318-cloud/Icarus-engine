@@ -5449,7 +5449,7 @@ def gguf_dir_renamed(shards: list, fam: dict, model: str) -> None:
 
 CUSTOM = "custom"                                      # the family of a model from the user's own files (--gguf)
 # the architectures the plain engine runs (plain_generate.cpp) besides Qwen3.8-Flash-Next's qwen4exp
-PLAIN_ARCHS = ("qwen35moe", "qwen35", "qwen3moe", "glm5-next", "glm5next")
+PLAIN_ARCHS = ("qwen35moe", "qwen35", "qwen3moe", "glm5-next", "glm5next", "nemochonk")
 # the last: GLM's other spelling
 
 
@@ -5580,14 +5580,14 @@ def custom_info(shards: list, mid: str) -> dict:
     arch = str(meta.get("general.architecture") or "")
     if arch != "qwen4exp" and arch not in PLAIN_ARCHS:
         fail(f"{shards[0].name} is a {arch or 'model without an architecture'}: Icarus runs Qwen3.8-Flash-Next "
-             "(qwen4exp) and the models of " + ", ".join(PLAIN_ARCHS[:-1]) + " only")
+             "(qwen4exp) and the models of " + ", ".join(a for a in PLAIN_ARCHS if a != "glm5next") + " only")
 
     def key(k: str, default=0):
         v = meta.get(f"{arch}.{k}", default)
         return v if isinstance(v, (int, float)) else max(v) if isinstance(v, list) and v else default
     tensors = [t for g in heads for t in g.tensors]
     experts = [t for t in tensors if re.match(r"blk\.\d+\.ffn_(gate|up|down)_exps\.", t.name)]
-    layers = len({t.name.split(".")[1] for t in experts if ".ffn_gate_exps." in t.name})
+    layers = len({t.name.split(".")[1] for t in experts if ".ffn_up_exps." in t.name})
     n_expert = int(key("expert_count"))
     arena = sum(t.expected_bytes() or 0 for t in experts) / 1e9
     total = sum(s.stat().st_size for s in shards)
@@ -10108,15 +10108,15 @@ def plain_rope_extend(family: str, fam: dict) -> bool:
     if family == "llmjp":
         return False
     arch = FAMILIES.get(family, {}).get("arch") if family == CUSTOM else None
-    return not (family == "glm53" or arch in ("glm5-next", "glm5next"))
+    return not (family == "glm53" or arch in ("glm5-next", "glm5next", "nemochonk"))
 
 
 def plain_kv_takes(family: str) -> tuple:
     """The KV cache precisions a plain family's engine path takes (--kv), FP16 the default: the Hadamard-rotated Q4_0
-    and trellis-coded forms for heads of 256; GLM-5.3-Flash's DSA caches in FP16 only.  A model of the user's own
-    files: by its architecture, as the family of that architecture."""
+    and trellis-coded forms for heads of 256; GLM-5.3-Flash's DSA and NemoChonk's MQA cache in FP16 only.  A model of
+    the user's own files: by its architecture, as the family of that architecture."""
     arch = FAMILIES.get(family, {}).get("arch") if family == CUSTOM else None
-    return ("fp16",) if family == "glm53" or arch in ("glm5-next", "glm5next") else \
+    return ("fp16",) if family == "glm53" or arch in ("glm5-next", "glm5next", "nemochonk") else \
         ("fp16", "int8") if family == "llmjp" or arch == "qwen3moe" else \
         ("fp16", "int8", "q4_0", "k8v4", "tcq4", "tcq5")
 
@@ -10235,8 +10235,8 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
             ok(f"rope scaling: {scaling}, factor {rope_scale:g} ({origin})")
     elif a.rope_scaling is not None or a.rope_scale is not None:
         arch = FAMILIES.get(family, {}).get("arch") if family == CUSTOM else None
-        nope = family == "glm53" or arch in ("glm5-next", "glm5next")
-        why = "its MLA is nope-only, with no rotation to scale" if nope else "it keeps its trained context"
+        nope = family == "glm53" or arch in ("glm5-next", "glm5next", "nemochonk")
+        why = "its attention is nope-only, with no rotation to scale" if nope else "it keeps its trained context"
         warn(f"--rope-scaling / --rope-scale do not apply to {fam['title']}: {why}")
     ok(f"context: {ctx} tokens")
     kv_fmt = a.kv if (a.kv and a.kv in plain_kv_takes(family)) else "fp16"
@@ -10446,8 +10446,8 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
     if a.parallel is not None and a.parallel >= 2:   # the batch slots (docs/BATCHING.md, the plain engine's part)
         if on_cpu:
             warn("--parallel is not available on the CPU: one request at a time")
-        elif family == "glm53" or vision != "none":
-            warn(f"--parallel is not available {'for GLM-5.3-Flash' if family == 'glm53' else 'with images'} yet: "
+        elif family == "glm53" or (family == CUSTOM and FAMILIES.get(family, {}).get("arch") == "nemochonk") or vision != "none":
+            warn(f"--parallel is not available {'for this model' if vision == 'none' else 'with images'} yet: "
                  "one request at a time")
         else:
             cfg["parallel"] = a.parallel
@@ -11574,7 +11574,8 @@ def main() -> int:
     ap.add_argument("--gguf", metavar="PATH",
                     help="install a model from GGUF files already on this PC, nothing downloaded: its .gguf file (the "
                          "first shard of a split one) or its folder; Qwen3.8-Flash-Next (qwen4exp) or a model of the "
-                         "architectures the other models have (qwen35moe, qwen35, qwen3moe, glm5-next). Setup reads "
+                         "architectures the other models have (qwen35moe, qwen35, qwen3moe, glm5-next, nemochonk). "
+                         "Setup reads "
                          "its headers and asks the engine whether it runs them, and stops with the reason if not")
     ap.add_argument("--name", help="with --gguf: the model's name (default: its file's); it is installed as "
                                    "custom-NAME (--model custom-NAME for --bench, --calibrate and a start)")

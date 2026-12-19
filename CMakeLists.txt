@@ -502,7 +502,7 @@ if(STRATA_ENABLE_XE)
                                     src/kernels/xe/flash_attn_i8.cpp
                                     src/kernels/xe/i8_gemm.cpp src/kernels/xe/rows_i8.cpp
                                     src/kernels/xe/sdpa_aotriton.cpp
-                                    src/kernels/xe/matrix_report.cpp src/kernels/xe/glm5.cpp
+                                    src/kernels/xe/matrix_report.cpp src/kernels/xe/glm5.cpp src/kernels/xe/nemochonk.cpp
                                     src/kernels/xe/draft_head.cpp src/kernels/xe/dflash2.cpp)
   target_link_libraries(strata_kernels PUBLIC strata_core strata_ngram)
   # plan v0.3 P6: llama.cpp's block layouts and codebook grids for the i-quant formats (MIT, third_party/main/ggml)
@@ -625,7 +625,7 @@ if(STRATA_ENABLE_XE)
                                    src/core/remote_experts.cpp src/core/net_machine.cpp src/core/expert_cache.cpp src/core/native_head.cpp
                                    src/core/native_dense.cpp src/core/verify.cpp src/core/moe_window.cpp
                                    src/core/latent.cpp
-                                   src/core/plain_model.cpp src/core/plain_glm5.cpp src/core/pcie_split.cpp
+                                   src/core/plain_model.cpp src/core/plain_glm5.cpp src/core/plain_nemochonk.cpp src/core/pcie_split.cpp
                                    src/core/mtp.cpp src/core/dflash2.cpp src/core/conversation_snapshot.cpp
                                    src/core/conversation_state.cpp
                                    src/core/draft_ring_log.cpp
@@ -950,7 +950,7 @@ if(STRATA_ENABLE_XE)
   # expert products on the decode kernels' DP4a dots ran at 0.34x and 0.25x of it on the B70 and were dropped.
   add_library(strata_prefill STATIC src/prefill/gemm.cpp src/prefill/kernels.cpp src/prefill/gdn_chunk.cpp
                                     src/prefill/prefill.cpp src/prefill/moe_mmq.cpp src/prefill/plain_prompt.cpp
-                                    src/prefill/plain_prompt_glm5.cpp)
+                                    src/prefill/plain_prompt_glm5.cpp src/prefill/plain_prompt_nemochonk.cpp)
   target_include_directories(strata_prefill PUBLIC include)
   target_link_libraries(strata_prefill PUBLIC strata_engine)
   # mmq::swiglu_quantize writes the bytes kernels::iq_mmq_quantize writes, and swiglu feeds both: the same

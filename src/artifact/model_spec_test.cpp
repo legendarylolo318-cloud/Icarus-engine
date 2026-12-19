@@ -159,6 +159,33 @@ std::vector<Kv> qwen3moe() {
             f32(a + "rope.freq_base", 5e5f), u32(a + "expert_count", 128), u32(a + "expert_used_count", 8),
             u32(a + "expert_feed_forward_length", 960)};
 }
+
+std::vector<Kv> nemochonk() {
+    const std::string a = "nemochonk.";
+    std::vector<uint32_t> n_kv(40, 0), n_ff(40, 0), n_ff_exp(40, 0);
+    for (size_t l : {3, 7, 12, 17, 22, 27, 32, 36}) n_kv[l] = 1;
+    for (size_t l : {0, 1, 38, 39}) n_ff[l] = 12288;
+    for (size_t l = 3; l <= 37; ++l) {
+        if (l == 6 || l == 11 || l == 16 || l == 21 || l == 26 || l == 31 || l == 35) continue;
+        n_ff_exp[l] = 4096;
+    }
+    return {str("general.architecture", "nemochonk"), u32(a + "block_count", 40), u32(a + "embedding_length", 3072),
+            u32(a + "attention.head_count", 16), u32s(a + "attention.head_count_kv", n_kv),
+            u32(a + "attention.key_length", 256), u32(a + "attention.value_length", 256),
+            f32(a + "attention.layer_norm_rms_epsilon", 1e-5f),
+            f32(a + "attention.layer_norm_epsilon", 1e-6f), u32s(a + "feed_forward_length", n_ff),
+            u32s(a + "expert_feed_forward_length", n_ff_exp), u32(a + "expert_count", 512),
+            u32(a + "expert_used_count", 10), u32(a + "expert_shared_feed_forward_length", 4096),
+            u32(a + "expert_shared_count", 1), u32(a + "moe_latent_size", 768),
+            u32(a + "expert_gating_func", 2), boolean(a + "expert_weights_norm", true),
+            f32(a + "expert_weights_scale", 3.16f), str(a + "router_bias_space", "score"),
+            f32(a + "relu_clamp", 16.0f),
+            u32(a + "hyper_connection.count", 3), u32(a + "ssm.conv_kernel", 4),
+            u32(a + "ssm.state_size", 128), u32(a + "ssm.group_count", 24), u32(a + "ssm.time_step_rank", 24),
+            u32(a + "ssm.inner_size", 1536), u32(a + "ssm.householder_count", 3),
+            f32(a + "ssm.decay_min", 0.5f), u32(a + "attention.indexer.head_count", 4),
+            u32(a + "attention.indexer.key_length", 128), u32(a + "attention.indexer.top_k", 2048)};
+}
 }  // namespace
 
 static int run() {
@@ -203,6 +230,23 @@ static int run() {
         bool any = false;
         for (bool r : s.recurrent) any = any || r;
         check(s.n_layer == 32 && !any && s.n_expert_shared == 0 && s.n_head_kv[0] == 4, "full attention only, no shared expert");
+    }
+
+    std::printf("nemochonk (NemoChonk-Nano-95B-A7B)\n");
+    {
+        strata::ModelSpec s;
+        const bool ok = read(nemochonk(), s, err);
+        check(ok, ("reads: " + err).c_str());
+        check(s.arch == strata::ModelArch::NemoChonk && s.n_layer == 40 && s.hc == 3, "40 layers, 3-stream HC");
+        check(s.recurrent[0] && !s.recurrent[3] && s.recurrent[4] && !s.recurrent[36], "32 GDP and 8 MQA layers");
+        check(s.n_moe_layers() == 28 && s.moe_index(2) == -1 && s.moe_index(3) == 0 && s.moe_index(6) == -1 &&
+                  s.moe_index(7) == 3 && s.moe_index(37) == 27 && s.moe_index(38) == -1,
+              "28 non-contiguous MoE layers");
+        check(s.moe_embd() == 768 && s.expert_no_gate() && s.layer_n_ff(0) == 12288 && s.layer_n_ff(2) == 0,
+              "latent width 768, ungated experts, dense/empty FFN layers");
+        check(s.ssm_householder_count == 3 && s.ssm_decay_min == 0.5 && s.relu_clamp == 16.0 &&
+                  s.idx_n_head == 4 && s.idx_top_k == 2048,
+              "GDP rank-3, decay_min, relu_clamp and Lightning Indexer keys");
     }
 
     std::printf("refusals\n");

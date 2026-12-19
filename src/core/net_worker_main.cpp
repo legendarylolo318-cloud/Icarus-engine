@@ -435,7 +435,8 @@ int main(int argc, char** argv) {
         for (int64_t l = 0; l < spec.n_layer; ++l) if (spec.layer_routes(l)) blocks.push_back(l);
         if (with_mtp && spec.n_nextn == 1) blocks.push_back(spec.n_layer);   // the MTP layer's experts: the engine's last MoE layer
         if (blocks.empty()) { std::fprintf(stderr, "%s has no routed experts\n", model.c_str()); return 1; }
-        if (!strata::core::expert_layout_from_gguf(model, blocks, spec.n_expert, spec.n_embd, spec.n_ff_exp, err)) {
+        if (!strata::core::expert_layout_from_gguf(model, blocks, spec.n_expert, spec.moe_embd(), spec.n_ff_exp, err,
+                                                   false, spec.expert_no_gate())) {
             std::fprintf(stderr, "%s\n", err.c_str());
             return 1;
         }

@@ -24,11 +24,11 @@ inline constexpr size_t kNativeActBytes = 8192;
 struct alignas(64) NativeAct {
     uint8_t bytes[kNativeActBytes];
 };
-/// Bytes of the largest quantized down activation (640 values as Q8_0: 20 x 34, or Q8_K 3 x 292; llm-jp-4.1's 960
-/// as Q8_0: 30 x 34, as BF16 1920; GLM-5.3-Flash's 2048 as Q8_0: 64 x 34, as Q8_K 8 x 292).
-inline constexpr size_t kNativeHBytes = 4096;
-/// The widest expert intermediate a native layer may have (GLM-5.3-Flash: 2048); the pool's row buffers are this wide.
-inline constexpr int64_t kNativeMaxFF = 2048;
+/// Bytes of the largest quantized down activation (NemoChonk: 4096 as Q8_0: 128 x 34 = 4352, Q8_K: 16 x 292 = 4672,
+/// BF16: 8192).
+inline constexpr size_t kNativeHBytes = 8192;
+/// The widest expert intermediate a native layer may have (NemoChonk: 4096); the pool's row buffers are this wide.
+inline constexpr int64_t kNativeMaxFF = 4096;
 
 /// One layer's native expert geometry.
 struct NativeFmt {
@@ -60,6 +60,8 @@ struct NativeFmt {
     const float* gu_colscale = nullptr;
     /// R1Q2 stores codes first, then per-matrix row bases, column scales and packed two-bit indices.
     bool r1q2 = false;
+    /// Ungated expert (NemoChonk): blob holds [up rows | down rows] only (up_off == 0), activated with clamped ReLU^2.
+    bool no_gate = false;
     size_t sc_off = 0;
     float p2[3][4] = {};
 };
@@ -73,7 +75,7 @@ bool native_experts_available() noexcept;
 /// Fills `f` for a layer; false (with a reason) when ggml-cpu has no dot product for a type.  `up_type` (-1: the gate's)
 /// is the up rows' when they differ, which must quantize the activation the same way.
 bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
-                int up_type = -1);
+                int up_type = -1, bool no_gate = false);
 
 /// Build a bih3 R1Q2 format from types 182..194 and the gate, up and down scale tables.
 bool native_r1q2_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, const float (&p2)[3][4],

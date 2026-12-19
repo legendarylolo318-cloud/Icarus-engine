@@ -658,7 +658,9 @@ bool PlainModel::load_stage(const PlainOptions& opt, PlainModel* root, int64_t l
 }
 
 bool PlainModel::load_arch(std::string& err) {
-    return spec_.arch == ModelArch::Glm5Next ? load_glm5(err) : load_qwen(err);
+    if (spec_.arch == ModelArch::Glm5Next) return load_glm5(err);
+    if (spec_.arch == ModelArch::NemoChonk) return load_nemochonk(err);
+    return load_qwen(err);
 }
 
 // --kv not given: the FP16 cache unless it leaves blocks off the GPU (whose CPU forward costs far more than the
@@ -931,7 +933,8 @@ bool PlainModel::split_auto_role(std::string& err) {
         for (int64_t l = 0; l < L; ++l)
             if (s.layer_routes(l)) blocks.push_back(l);
         std::string lerr;
-        have_layout = expert_layout_from_gguf(opt_.gguf, blocks, E, s.n_embd, s.n_ff_exp, lerr);
+        have_layout = expert_layout_from_gguf(opt_.gguf, blocks, E, s.moe_embd(), s.n_ff_exp, lerr, false,
+                                              s.expert_no_gate());
         core::ExpertFacts facts;
         facts.layers = M;
         facts.n_expert = E;
@@ -1515,7 +1518,8 @@ bool PlainModel::load_qwen(std::string& err) {
             if (s.layer_routes(l)) moe_blocks.push_back(l);
         if (model_mtp_) moe_blocks.push_back(s.n_layer);
         if (strata::gpu::mem_info(&f, &t) &&
-            expert_layout_from_gguf(opt_.gguf, moe_blocks, s.n_expert, s.n_embd, s.n_ff_exp, err)) {
+            expert_layout_from_gguf(opt_.gguf, moe_blocks, s.n_expert, s.moe_embd(), s.n_ff_exp, err, false,
+                                    s.expert_no_gate())) {
             const auto& lay = k::cpu::expert_layout();
             const uint64_t free_b = counted_free(f, f, opt_.vram_free_mib);
             const uint64_t reserve = opt_.reserve_mib >= 0 ? (uint64_t) opt_.reserve_mib << 20
@@ -1559,7 +1563,7 @@ bool PlainModel::load_qwen(std::string& err) {
     }
     // and the prompt attention's kernel (prompt_attn: the matrix engines', the FP16 one or the decode one), as long
     // as the VRAM is free; GLM-5.3-Flash's prompt takes its own (plain_prompt_glm5.cpp)
-    if (opt_.prompt_chunk > 0 && !glm_)
+    if (opt_.prompt_chunk > 0 && !glm_ && !nemochonk_)
         k::prompt_attn_tune(qs, opt_.kv_tcq != 0 ? 4 : opt_.kv_q4 == 1 ? 2 : opt_.kv_q4 == 2 ? 3 : opt_.kv_int8 ? 1 : 0,
                             opt_.max_cells, cs_, !timings_left_out(kv_stream_slots_ > 0));
     {
@@ -1845,11 +1849,14 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
     // GLM-5.3-Flash's widest inputs: the four streams (the mHC's mixes), the MLA's output, the dense FFN's down, KDA's
     const uint64_t gw = glm_ ? std::max<uint64_t>({4 * N, NH * (uint64_t) s.value_length_mla, (uint64_t) s.n_ff,
                                                    NH * (uint64_t) s.kda_head_dim})
-                             : 0;
+                             : nemochonk_ ? std::max<uint64_t>({(uint64_t) s.n_ff, (uint64_t) s.n_ff_exp,
+                                                                NH * HD, ZV, (uint64_t) s.moe_latent_size})
+                                          : 0;
     const uint64_t max_in = std::max<uint64_t>({N, ZV, NH * HD, FS, FF, has_mtp_ ? 2 * N : 0, gw});
+    const uint64_t ME = (uint64_t) s.moe_embd();
     b.T = T;
-    b.gu_elems = (int64_t) (2 * FF * N);
-    b.d_elems = (int64_t) (N * FF);
+    b.gu_elems = (int64_t) ((s.expert_no_gate() ? 1 : 2) * FF * ME);
+    b.d_elems = (int64_t) (ME * FF);
     b.int8 = prompt_int8();
     b.int8_below = b.int8 ? prompt_int8_below() : INT64_MAX;
     if (b.int8_below == 0) {   // FP16 at every size
@@ -1869,6 +1876,10 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
     for (const GBlock& g : gblocks_)
         for (const W* w : {&g.hc_attn_fn, &g.hc_ffn_fn, &g.q, &g.k, &g.v, &g.f_a, &g.f_b, &g.beta, &g.g_a, &g.g_b, &g.q_a,
                            &g.q_b, &g.kv_a, &g.idx_q_b, &g.idx_k, &g.idx_gate, &g.o, &g.ffn_gate, &g.ffn_up, &g.ffn_down})
+            b.gemm_elems = std::max<int64_t>(b.gemm_elems, (int64_t) w->n_in * w->n_out);
+    for (const NcBlock& g : ncblocks_)
+        for (const W* w : {&g.q, &g.k, &g.v, &g.o, &g.ogate, &g.alpha, &g.beta, &g.mq, &g.mk, &g.mv, &g.mo,
+                           &g.idx_q_b, &g.idx_k, &g.ffn_up, &g.ffn_down, &g.latent_down, &g.latent_up})
             b.gemm_elems = std::max<int64_t>(b.gemm_elems, (int64_t) w->n_in * w->n_out);
     b.gemm_elems = std::min<int64_t>(b.gemm_elems, (int64_t) 1 << 25);
     uint64_t at = 0, in = 0;   // in: the bytes taken in piece pi
@@ -1944,6 +1955,10 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
     for (const GBlock& g : gblocks_)
         for (const W* w : {&g.q, &g.k, &g.v, &g.o, &g.q_a, &g.q_b, &g.ffn_gate, &g.ffn_down})
             dup = dup || k::iq_mmq_type_dup(w->type);
+    for (const NcBlock& g : ncblocks_)
+        for (const W* w : {&g.q, &g.k, &g.v, &g.o, &g.ogate, &g.mq, &g.mk, &g.mv, &g.mo, &g.ffn_up, &g.ffn_down,
+                           &g.latent_down, &g.latent_up})
+            dup = dup || k::iq_mmq_type_dup(w->type);
     dup = dup || (has_mtp_ && k::iq_mmq_type_dup(mtp_eh_.type));
     const uint64_t rep = dup ? 2 : 1;
     const uint64_t xq_cols = rep * std::max<uint64_t>(TK * N, U * max_in);   // the routed rows', or a dense input's
@@ -1995,6 +2010,29 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
         take(b.g_iq, U * IH * ID * 4); take(b.g_ik, U * ID * 4); take(b.g_ig, U * ID * 4); take(b.g_iw, U * IH * 4);
         take(b.g_scores, U * blocks * 4); take(b.g_ids, U * cap * 4);
         take(b.g_ffg, U * FW * 4); take(b.g_ffu, U * FW * 4);
+    }
+    if (nemochonk_) {   // plain_prompt_nemochonk.cpp
+        const uint64_t HC = 3, R = (uint64_t) s.ssm_householder_count;
+        const uint64_t GH = (uint64_t) s.ssm_n_group, GD = (uint64_t) s.ssm_d_state;
+        const uint64_t GQ = GH * GD, GK = GQ * R, GV = ZV * R;
+        const uint64_t IH = (uint64_t) s.idx_n_head, ID = (uint64_t) s.idx_key_length;
+        const uint64_t FW = (uint64_t) std::max<int64_t>(s.n_ff, s.n_ff_exp);
+        const uint64_t score_rows = std::min<uint64_t>(U, 64);
+        take(b.g_hs, U * HC * N * 4);
+        take(b.nc_shortcut, U * N * 4);
+        take(b.nc_lat_in, U * ME * 4);
+        take(b.nc_lat_out, U * ME * 4);
+        take(b.nc_q, U * GQ * 4); take(b.nc_k, U * GK * 4); take(b.nc_v, U * GV * 4);
+        take(b.nc_qc, U * GQ * 4); take(b.nc_kc, U * GK * 4); take(b.nc_vc, U * GV * 4);
+        take(b.nc_alpha, U * GH * 4); take(b.nc_gate, U * GH * 4); take(b.nc_beta, U * GH * R * 4);
+        take(b.nc_ogate, U * ZV * 4); take(b.nc_o, U * ZV * 4); take(b.nc_oy, U * ZV * 4);
+        take(b.nc_mq, U * NH * HD * 4); take(b.nc_mk, U * HD * 4); take(b.nc_mv, U * HD * 4);
+        take(b.nc_mqa_out, U * NH * HD * 4);
+        take(b.nc_iq_in, U * N * 4); take(b.nc_iq, U * IH * ID * 4);
+        take(b.nc_ik, U * ID * 4); take(b.nc_iw, U * IH * 4);
+        take(b.nc_scores, score_rows * (uint64_t) opt_.max_cells * 4);
+        take(b.nc_ids, U * (uint64_t) s.idx_top_k * 4);
+        take(b.nc_ffu, U * FW * 4);
     }
     dev_bytes = at;
     at = 0;
@@ -2090,7 +2128,8 @@ bool PlainModel::open_experts(std::string& err) {
         for (int64_t l = 0; l < s.n_layer; ++l)
             if (s.layer_routes(l)) blocks.push_back(l);
         if (model_mtp_) blocks.push_back(s.n_layer);   // the MTP layer's experts: the tiers' last MoE layer
-        if (!expert_layout_from_gguf(opt_.gguf, blocks, E, s.n_embd, s.n_ff_exp, err)) return false;
+        if (!expert_layout_from_gguf(opt_.gguf, blocks, E, s.moe_embd(), s.n_ff_exp, err, false,
+                                     s.expert_no_gate())) return false;
     }
     const auto& lay = k::cpu::expert_layout();
     if (const std::vector<std::string> bad = native_layer_problems(true); !bad.empty()) {
@@ -2341,7 +2380,7 @@ bool PlainModel::open_experts(std::string& err) {
         return false;
     }
     MoeWindowShape ws;
-    ws.n_embd = s.n_embd;
+    ws.n_embd = s.moe_embd();
     ws.n_expert = E;
     ws.k = s.n_expert_used;
     ws.max_t = opt_.max_t;
@@ -2377,7 +2416,7 @@ bool PlainModel::open_experts(std::string& err) {
     disp_.host_res = res_.data();
     disp_.plan = win_.sink();
     disp_.pcie_num = 0;
-    if (root_ == this && src_ != nullptr && src_->warms() && opt_.split_at.empty() && moe_trunk_ > 1 &&
+    if (root_ == this && !blocks_.empty() && src_ != nullptr && src_->warms() && opt_.split_at.empty() && moe_trunk_ > 1 &&
         [] { const char* v = strata::env_get("LOOKAHEAD"); return v == nullptr || std::strtol(v, nullptr, 10) != 0; }()) {
         const int64_t N = s.n_embd;
         std::vector<std::vector<uint16_t>> routers((size_t) moe_trunk_);
@@ -3128,10 +3167,11 @@ bool PlainModel::kv_resident_fits_vram() const {
 
 bool PlainModel::resolve_kv_resident(std::string& err) {
     kv_resident_cells_ = 0;
-    if (glm_ || opt_.cpu || cpu_tail_ != nullptr || opt_.encoder || opt_.batch_slots > 0) {
+    if (glm_ || nemochonk_ || opt_.cpu || cpu_tail_ != nullptr || opt_.encoder || opt_.batch_slots > 0) {
         if (opt_.kv_resident > 0 && first())
             std::fprintf(stderr, "icarus plain: --kv-resident is off: %s\n",
                          glm_ ? "GLM-5.3-Flash's DSA caches stream with --kv-ram"
+                              : nemochonk_ ? "NemoChonk's MQA/indexer caches stay resident in VRAM"
                               : opt_.encoder ? "an encoder reads no decode context"
                               : opt_.batch_slots > 0 ? "--batch" : "the CPU's forward");
         opt_.kv_resident = 0;
@@ -3161,7 +3201,8 @@ bool PlainModel::resolve_kv_resident(std::string& err) {
                 for (int64_t l = 0; l < spec_.n_layer; ++l)
                     if (spec_.layer_routes(l)) blocks.push_back(l);
                 if (model_mtp_) blocks.push_back(spec_.n_layer);
-                if (!expert_layout_from_gguf(opt_.gguf, blocks, spec_.n_expert, spec_.n_embd, spec_.n_ff_exp, err))
+                if (!expert_layout_from_gguf(opt_.gguf, blocks, spec_.n_expert, spec_.moe_embd(), spec_.n_ff_exp, err,
+                                             false, spec_.expert_no_gate()))
                     return false;
             }
             const auto& lay = k::cpu::expert_layout();
@@ -3538,6 +3579,7 @@ std::vector<int64_t> PlainModel::split_points() const {
 
 bool PlainModel::set_positions(const int32_t* pos3, int64_t n, std::string& err) {
     if (n < 0 || n > opt_.max_cells) { err = "plain model: positions past the context"; return false; }
+    if (nemochonk_ || glm_) return true;   // NoPE attention: no M-RoPE table
     for (PlainModel* st : chain()) {
         const OnDevice on(st->dev_);
         if (st->mrope_ == nullptr) { err = "plain model: the engine was started without --vision"; return false; }
@@ -3840,6 +3882,16 @@ std::vector<PlainModel::StatePart> PlainModel::state_parts(int64_t tokens, bool 
             parts.push_back({g_latent_[d], (size_t) (tokens * KVR) * 2, 2});
             parts.push_back({g_idx_cache_[d], (size_t) (tokens * 2 * ID) * 4, 4});
             parts.push_back({g_pooled_[d], (size_t) (pools * ID) * 4, 4});
+        }
+        return parts;
+    }
+    if (nemochonk_) {   // per MQA block: its K/V and indexer rows (FP16) per cell
+        const int64_t HD = s.key_length, ID = s.idx_key_length;
+        for (size_t d = 0; d < nc_k_cache_.size(); ++d) {
+            if (nc_k_cache_[d] == nullptr) continue;
+            parts.push_back({nc_k_cache_[d], (size_t) (tokens * HD) * 2, 2});
+            parts.push_back({nc_v_cache_[d], (size_t) (tokens * HD) * 2, 2});
+            parts.push_back({nc_idx_cache_[d], (size_t) (tokens * ID) * 2, 2});
         }
         return parts;
     }
@@ -4162,6 +4214,7 @@ bool PlainModel::reset(std::string& err) {
         if (!st->reset(err)) return false;
     }
     if (glm_) return reset_glm5(err);
+    if (nemochonk_) return reset_nemochonk(err);
     if (cpu_tail_ != nullptr) cpu_tail_->reset();
     bool ok = true;
     for (float* p : gdn_state_) ok = ok && (p == nullptr || strata::gpu::memset(p, 0, state_bytes_));
@@ -4498,18 +4551,20 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
 // graph for every routed expert in VRAM (res_rec_), the plan built on the device and the ids kept for the host's counts
 // (res_count); then the experts' input rows.  `rlog`: the router's logits, routed here (the softmax top k, with the
 // doorbell in the same launch where that takes the shape); null: ids_ / w_ routed already (GLM's sigmoid router).
-void PlainModel::moe_ring(int64_t ml, int T, uint32_t& ring, const float* rlog, strata::gpu::Stream cs) {
+void PlainModel::moe_ring(int64_t ml, int T, uint32_t& ring, const float* rlog, strata::gpu::Stream cs,
+                          const float* xin) {
     const int64_t E = spec_.n_expert, K = spec_.n_expert_used;
+    const float* x = xin != nullptr ? xin : hn_;
     ++ring;
     if (res_rec_) {
         if (rlog != nullptr) k::router_top10(rlog, T, (int) E, (int) K, ids_, w_, cs);
         win_.resident_plan(res_d_ + ml * E, 0, T, ids_, ring, cs);
         k::copy_i32_from_mapped(m_rroute_ + (size_t) (ring - 1) * (size_t) (opt_.max_t * K), ids_, (int64_t) T * K, cs);
-    } else if (rlog == nullptr || !win_.route_publish(0, T, rlog, ids_, w_, hn_, cs)) {
+    } else if (rlog == nullptr || !win_.route_publish(0, T, rlog, ids_, w_, x, cs)) {
         if (rlog != nullptr) k::router_top10(rlog, T, (int) E, (int) K, ids_, w_, cs);
-        win_.doorbell(0, T, hn_, ids_, w_, cs);
+        win_.doorbell(0, T, x, ids_, w_, cs);
     }
-    win_.expert_input(0, T, hn_, cs);
+    win_.expert_input(0, T, x, cs);
 }
 
 // The ring's experts into win_.parts() (a segmented window's graph ends first, where the host answers the ring)
@@ -4627,7 +4682,7 @@ uint64_t PlainModel::window_drafts_bytes(int drafts) const {
     if (!next_.empty()) return 0;
     drafts = std::max(drafts, n_snap_load_ < 0 ? n_snap_ : n_snap_load_);   // set_window_drafts' bounds
     drafts = std::min(drafts, std::min(opt_.max_t, k::kVerifyMaxT + 1) - 1);
-    if (glm_) drafts = std::min(drafts, k::kGlm5MaxSnaps);
+    if (glm_ || nemochonk_) drafts = std::min(drafts, k::kGlm5MaxSnaps);
     if (drafts <= n_snap_) return 0;
     const int64_t states = std::count_if(gdn_state_.begin(), gdn_state_.end(), [](const float* p) { return p != nullptr; });
     return (uint64_t) states * (uint64_t) (drafts - n_snap_) * (state_bytes_ + conv_bytes_);
@@ -4638,7 +4693,7 @@ bool PlainModel::set_window_drafts(int drafts, std::string& err) {
     if (n_snap_load_ < 0) n_snap_load_ = n_snap_;
     drafts = std::max(drafts, n_snap_load_);   // never fewer than the MTP layer's and the lookup's (the load's own)
     drafts = std::min(drafts, std::min(opt_.max_t, k::kVerifyMaxT + 1) - 1);
-    if (glm_) drafts = std::min(drafts, k::kGlm5MaxSnaps);
+    if (glm_ || nemochonk_) drafts = std::min(drafts, k::kGlm5MaxSnaps);
     if (drafts == n_snap_) return true;
     if (cs_ != nullptr) strata::gpu::stream_sync(cs_);
     if (drafts > n_snap_) {
@@ -4766,6 +4821,7 @@ bool PlainModel::replicate_cvec(std::string& err) {
 bool PlainModel::record_window(int T, strata::gpu::Stream cs, std::string& err,
                                std::vector<strata::gpu::Graph*>* segs) {
     if (glm_) return record_window_glm5(T, cs, err);
+    if (nemochonk_) return record_window_nemochonk(T, cs, err);
     const ModelSpec& s = spec_;
     const int64_t N = s.n_embd, NH = s.n_head;
     const float eps = (float) s.rms_eps;
@@ -5345,7 +5401,7 @@ uint64_t PlainModel::slots_key(const int* slot, int T) {
 
 bool PlainModel::batch_drafts() const {
     const PlainModel& t = tail();
-    if (!opt_.batch_mtp || !t.has_mtp_ || t.n_mtp_ < 1 || t.glm_ || batch_slot_count() < 1) return false;
+    if (!opt_.batch_mtp || !t.has_mtp_ || t.n_mtp_ < 1 || t.glm_ || t.nemochonk_ || batch_slot_count() < 1) return false;
     if (!root_->bslot_snaps_) return false;
     for (const auto& st : root_->next_)
         if (!st->bslot_snaps_) return false;
@@ -5866,7 +5922,7 @@ bool PlainModel::spec_step(const std::vector<int32_t>& stop, int64_t limit, int3
 
 bool PlainModel::pipelined_spec() const {
     return !root_->sparse_qsa_ && opt_.pipeline_windows >= 2 && root_ != this && root_->next_.size() == 1 &&
-           has_mtp_ && n_mtp_ >= 1 && !glm_ &&
+           has_mtp_ && n_mtp_ >= 1 && !glm_ && !nemochonk_ &&
            root_->pl_ready_;
 }
 

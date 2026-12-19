@@ -61,6 +61,12 @@ public:
     int64_t merge() const { return merge_; }
     /// The embeddings' width (the text model's).
     int64_t dim() const { return out_dim_; }
+    /// Pixtral ViT (NemoChonk): RMSNorm, interleaved 2D RoPE, SwiGLU, 2x2 unfold patch merger and [IMG_BREAK] rows.
+    bool pixtral() const { return pixtral_; }
+    int64_t image_size() const { return image_size_; }
+    bool bicubic_opencv() const { return bicubic_opencv_; }
+    const float* image_mean() const { return mean_; }
+    const float* image_std() const { return std_; }
 
 private:
     struct W {
@@ -75,7 +81,7 @@ private:
     };
     struct Layer {
         Norm ln1, ln2;
-        W qkv, o, up, down;
+        W qkv, o, gate, up, down;
         int deepstack = -1;   // the DeepStack merger it feeds, -1 none
     };
     struct Merger {
@@ -84,7 +90,8 @@ private:
     };
     bool read(const std::string& path, std::string& err);
     W linear(const std::string& name);
-    Norm norm(const std::string& name);
+    W fuse_qkv(const std::string& qn, const std::string& kn, const std::string& vn);
+    Norm norm(const std::string& name, bool rms_only = false);
     void layout(const float* rgb, int64_t width, int64_t height, std::vector<float>& patches, std::vector<int32_t>& yx,
                 std::vector<float>& pos) const;
     VisionOut encode_cpu(const float* rgb, int64_t width, int64_t height);
@@ -94,6 +101,7 @@ private:
     void merger(const Merger& m, const float* x, int64_t rows, int64_t in_dim, bool norm_merged, std::vector<float>& out);
     void merger_cpu(const Merger& m, const float* x, int64_t rows, int64_t in_dim, bool norm_merged,
                     std::vector<float>& out);
+    void append_img_breaks(const std::vector<float>& merged, int64_t nx, int64_t ny, VisionOut& out) const;
 
     void* s_ = nullptr;
     bool dry_ = false;
@@ -111,12 +119,18 @@ private:
     std::vector<void*> allocs_;
     uint64_t weight_bytes_ = 0;
     int64_t C_ = 0, heads_ = 0, hd_ = 0, ffn_ = 0, patch_ = 16, merge_ = 2, out_dim_ = 0, grid_ = 0;
-    float eps_ = 1e-6f;
+    float eps_ = 1e-6f, rope_theta_ = 10000.f;
+    bool pixtral_ = false, bicubic_opencv_ = false;
+    int64_t image_size_ = 0;
+    float mean_[3] = {0.5f, 0.5f, 0.5f}, std_[3] = {0.5f, 0.5f, 0.5f};
     const uint16_t* patch_w_ = nullptr;   // FP16 [C][3 * patch * patch], the two temporal kernels summed
     const float* patch_b_ = nullptr;
+    Norm pre_ln_;
     std::vector<float> pos_;              // the learned position embeddings [grid * grid][C] (host)
     std::vector<Layer> layers_;
     Merger final_;
+    W pixtral_merger_;
+    std::vector<float> img_break_;        // [out_dim] host FP32 (Pixtral v.token_embd.img_break)
     std::vector<Merger> deepstack_;
     // working buffers
     int64_t cap_ = 0;

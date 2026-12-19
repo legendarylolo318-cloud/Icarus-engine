@@ -24,6 +24,7 @@
 // In a source file of its own, so its kernels are in a device image apart from the Intel-only ones.
 #include "strata/kernels/iq_mmq.hpp"
 #include "strata/kernels/exact.hpp"
+#include "strata/kernels/mxfp4.hpp"
 #include "strata/kernels/nvfp4.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/kernels/q8_act.hpp"
@@ -501,6 +502,24 @@ template<> struct Dec<11> {   // Q3_K: d (6-bit scale - 32) ((2-bit value | high
         const float d = (float) b->d;
         r.s0 = d * (float) scale(b->scales, 8 * n + 2 * j);
         r.s1 = d * (float) scale(b->scales, 8 * n + 2 * j + 1);
+        return r;
+    }
+};
+// MXFP4 (mxfp4.hpp): 32 values with one E8M0 scale (halved: the table is the E2M1 values doubled).
+// Low nibbles of qs[0..15] hold values 0..15, high nibbles hold 16..31.
+template<> struct Dec<39> {
+    static constexpr int QK = 32, BSZ = (int) sizeof(block_mxfp4);
+    static Sub get(const uint8_t* row, int sb, [[maybe_unused]] size_t row_bytes) {
+        const block_mxfp4* b = reinterpret_cast<const block_mxfp4*>(row) + sb;
+        Sub r;
+        for (int k = 0; k < 4; ++k) {
+            const Int2 a = get_int_from_table_16(get_int_b1(b->qs, k), kvalues_fp4);
+            r.v[k] = (uint32_t) a.x;
+            r.v[4 + k] = (uint32_t) a.y;
+        }
+        const float d = mxfp4::e8m0_half(b->e);
+        r.s0 = d;
+        r.s1 = d;
         return r;
     }
 };
@@ -2088,7 +2107,7 @@ bool iq_mmq_type_sums(int t) { return t == 7 || t == 12 || t == 13; }   // has_m
 bool iq_mmq_type_ok(int t) {
     switch (t) {
         case 2: case 6: case 7: case 8: case 10: case 11: case 12: case 13: case 14: case kNativeQ6KRows: case kNativeQ8Rows: case kBih3Planes: case kBih3Code:
-        case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 29: case 40: case 42:
+        case 16: case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 29: case 39: case 40: case 42:
         case kIqMmqFx + 16: case kIqMmqFx + 17: case kIqMmqFx + 18: case kIqMmqFx + 20: case kIqMmqFx + 21:
         case kIqMmqFx + 22: case kIqMmqFx + 42: return true;
         default: return false;
@@ -2124,6 +2143,7 @@ size_t iq_mmq_row_bytes(int t, int64_t cols) {
         case 29: return (size_t) (cols / Dec<29>::QK) * Dec<29>::BSZ;
         case 19: return (size_t) (cols / Dec<19>::QK) * Dec<19>::BSZ;
         case 42: case kIqMmqFx + 42: return (size_t) (cols / Dec<42>::QK) * Dec<42>::BSZ;
+        case 39: return (size_t) (cols / Dec<39>::QK) * Dec<39>::BSZ;
         case 40: return (size_t) (cols / Dec<40>::QK) * Dec<40>::BSZ;
         default: return 0;
     }
@@ -2219,6 +2239,7 @@ sycl::event iq_mmq_grouped(sycl::queue& q, int t, const void* w, size_t expert_b
         STRATA_MMQ_CASE(29);
         STRATA_MMQ_CASE(19);
         STRATA_MMQ_CASE(42);
+        STRATA_MMQ_CASE(39);
         STRATA_MMQ_CASE(40);
         default: return {};
     }

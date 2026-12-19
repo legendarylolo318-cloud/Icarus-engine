@@ -81,7 +81,8 @@ void qi_gelu_erf16(const float* x, int64_t n, uint16_t* y16, void* stream) {
 }
 
 void qi_vit_qkv_rope16(const float* qkv, const int32_t* yx, int64_t T, int64_t heads, int64_t hd, float theta,
-                       float q_scale, uint16_t* q16, uint16_t* k16, uint16_t* v16, void* stream) {
+                       float q_scale, uint16_t* q16, uint16_t* k16, uint16_t* v16, void* stream,
+                       bool neox, bool interleave_freq) {
     if (T <= 0) return;
     constexpr int64_t D = 128;
     const int64_t C = heads * hd;
@@ -109,12 +110,69 @@ void qi_vit_qkv_rope16(const float* qkv, const int32_t* yx, int64_t T, int64_t h
         }
     };
     kernels::qk::Shape sh{T, heads, heads, hd};
-    kernels::qk::Theta ang{theta, 0.5f * (float) hd};
+    sh.neox = neox;
+    kernels::qk::Theta ang{theta, interleave_freq ? (float) hd : 0.5f * (float) hd};
     ang.yx = yx;
     ang.quarter = hd / 4;
+    ang.interleave_freq = interleave_freq;
     finish(stream, kernels::qk::qk_norm_rope(queue_for(stream), sh, Rows{qkv, C, hd}, ang,
                                              Padded{q16, k16, v16, heads, hd, q_scale}),
            "qi_vit_qkv_rope16");
+}
+
+void qi_rms_norm16(const float* x, const float* w, int64_t T, int64_t C, float eps, uint16_t* y16, void* stream) {
+    if (T <= 0 || C <= 0) return;
+    constexpr size_t L = 256;
+    const auto e = queue_for(stream).parallel_for(
+        sycl::nd_range<1>(sycl::range<1>((size_t) T * L), sycl::range<1>(L)), [=](sycl::nd_item<1> it) {
+            const auto t = static_cast<int64_t>(it.get_group_linear_id());
+            const auto l = static_cast<int64_t>(it.get_local_linear_id());
+            const float* r = x + t * C;
+            const auto st = kernels::row_stats::calculate<kernels::row_stats::Kind::rms>(
+                l, (int64_t) L, C, eps, [=](int64_t c) { return r[c]; },
+                [&](float v) { return sycl::reduce_over_group(it.get_group(), v, sycl::plus<float>()); });
+            for (int64_t c = l; c < C; c += (int64_t) L) y16[t * C + c] = f16_from_f32(r[c] * st.inv * w[c]);
+        });
+    finish(stream, e, "qi_rms_norm16");
+}
+
+void qi_rms_norm32(const float* x, const float* w, int64_t T, int64_t C, float eps, float* y, void* stream) {
+    if (T <= 0 || C <= 0) return;
+    constexpr size_t L = 256;
+    const auto e = queue_for(stream).parallel_for(
+        sycl::nd_range<1>(sycl::range<1>((size_t) T * L), sycl::range<1>(L)), [=](sycl::nd_item<1> it) {
+            const auto t = static_cast<int64_t>(it.get_group_linear_id());
+            const auto l = static_cast<int64_t>(it.get_local_linear_id());
+            const float* r = x + t * C;
+            const auto st = kernels::row_stats::calculate<kernels::row_stats::Kind::rms>(
+                l, (int64_t) L, C, eps, [=](int64_t c) { return r[c]; },
+                [&](float v) { return sycl::reduce_over_group(it.get_group(), v, sycl::plus<float>()); });
+            for (int64_t c = l; c < C; c += (int64_t) L) y[t * C + c] = r[c] * st.inv * w[c];
+        });
+    finish(stream, e, "qi_rms_norm32");
+}
+
+void qi_swiglu16(const float* gate, const float* up, int64_t n, uint16_t* y16, void* stream) {
+    if (n <= 0) return;
+    const auto e = queue_for(stream).parallel_for(sycl::range<1>((size_t) n), [=](sycl::id<1> i) {
+        const float g = gate[i];
+        y16[i] = f16_from_f32((g / (1.f + sycl::exp(-g))) * up[i]);
+    });
+    finish(stream, e, "qi_swiglu16");
+}
+
+void qi_pixtral_unfold16(const float* x, int64_t ph, int64_t pw, int64_t C, int64_t merge, uint16_t* out16,
+                         void* stream) {
+    const int64_t ny = ph / merge, nx = pw / merge, mm = merge * merge, rows = ny * nx, width = C * mm;
+    if (rows <= 0 || width <= 0) return;
+    const auto e = queue_for(stream).parallel_for(sycl::range<1>((size_t) (rows * width)), [=](sycl::id<1> id) {
+        const auto i = static_cast<int64_t>(id[0]);
+        const int64_t r = i / width, j = i % width;
+        const int64_t y2 = r / nx, x2 = r % nx;
+        const int64_t c = j / mm, k = j % mm, dy = k / merge, dx = k % merge;
+        out16[i] = f16_from_f32(x[((y2 * merge + dy) * pw + (x2 * merge + dx)) * C + c]);
+    });
+    finish(stream, e, "qi_pixtral_unfold16");
 }
 
 void qi_unpad_heads16(const uint16_t* in16, int64_t T, int64_t heads, int64_t hd, uint16_t* out16, void* stream) {

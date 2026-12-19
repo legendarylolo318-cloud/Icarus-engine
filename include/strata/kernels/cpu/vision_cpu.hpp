@@ -33,6 +33,10 @@ inline constexpr int kVisionAttnBlock = 32;
 /// y [n][C] = (x - mean) / sqrt(var + eps) * w + b, per row (FP32), rows on the pool.
 void vision_layer_norm(ExpertPool& pool, const float* x, int64_t n, int64_t C, const float* w, const float* b, float eps,
                        float* y);
+/// y [n][C] = x / sqrt(mean(x^2) + eps) * w, per row (FP32, in-place ok), rows on the pool.
+void vision_rms_norm(ExpertPool& pool, const float* x, int64_t n, int64_t C, const float* w, float eps, float* y);
+/// out[i] = silu(gate[i]) * up[i], on the pool.
+void vision_swiglu(ExpertPool& pool, const float* gate, const float* up, int64_t n, float* out);
 /// x[i] = GELU(x[i]), the tanh form (the ViT's MLP), on the pool.
 void vision_gelu_tanh(ExpertPool& pool, float* x, int64_t n);
 /// x[i] = GELU(x[i]), the erf form (the merger's MLP), on the pool.
@@ -42,16 +46,18 @@ void vision_add(ExpertPool& pool, float* x, const float* v, int64_t n);
 
 /// The 2-D RoPE's angles [T][hd / 2] (cos, sin) for the patches at yx [T][2] (row, column): pair j < hd / 4 turns by
 /// the row, the rest by the column, j counted from each half's start, theta^(-4 f / hd) (qk_norm_rope.hpp's Theta).
+/// `interleave_freq`: Pixtral's interleaved even/odd frequencies (2*f for y, 2*f+1 for x, divisor hd).
 void vision_rope_table(const int32_t* yx, int64_t T, int64_t hd, float theta, std::vector<float>& cos,
-                       std::vector<float>& sin);
+                       std::vector<float>& sin, bool interleave_freq = false);
 
 /// The attention of one layer: qkv [T][q | k | v][heads][hd] (the product's rows, bias added) -> out [T][heads * hd].
-/// The pairs (j, j + hd / 2) of q and k rotated by the table, q scaled by 1 / sqrt(hd); every patch sees every patch.
-/// `i8`: the int8 form on that ISA (i8_gemm_isa(), its weight levels i8_gemm_weight_levels), null the BF16 one.
+/// The pairs (j, j + hd / 2) (`neox`) or (2j, 2j + 1) (`!neox`) of q and k rotated by the table, q scaled by 1 / sqrt(hd);
+/// every patch sees every patch.  `i8`: the int8 form on that ISA (i8_gemm_isa(), its weight levels i8_gemm_weight_levels),
+/// null the BF16 one.
 class VisionAttention {
 public:
     void run(ExpertPool& pool, const float* qkv, int64_t T, int64_t heads, int64_t hd, const std::vector<float>& cos,
-             const std::vector<float>& sin, float* out, const I8GemmIsa* i8 = nullptr);
+             const std::vector<float>& sin, float* out, const I8GemmIsa* i8 = nullptr, bool neox = true);
 
 private:
     void run_i8(ExpertPool& pool, I8GemmIsa isa, int64_t T, int64_t heads, int64_t hd, float* out);

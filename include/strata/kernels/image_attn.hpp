@@ -105,7 +105,18 @@ void qi_gelu_erf16(const float* x, int64_t n, uint16_t* y16, void* stream);
 /// attention takes 128); q and k rotated in 2D (channel j paired with j + hd / 2; the first hd / 4 pairs by the
 /// token's row yx[2t], the next by its column yx[2t + 1], each at theta^(-4j / hd)); q times q_scale.
 void qi_vit_qkv_rope16(const float* qkv, const int32_t* yx, int64_t T, int64_t heads, int64_t hd, float theta,
-                       float q_scale, uint16_t* q16, uint16_t* k16, uint16_t* v16, void* stream);
+                       float q_scale, uint16_t* q16, uint16_t* k16, uint16_t* v16, void* stream,
+                       bool neox = true, bool interleave_freq = false);
+
+/// y16 [T][C] = f16(x / sqrt(mean(x^2) + eps) * w), per row (Pixtral ViT RMSNorm).
+void qi_rms_norm16(const float* x, const float* w, int64_t T, int64_t C, float eps, uint16_t* y16, void* stream);
+/// y [T][C] = x / sqrt(mean(x^2) + eps) * w, per row (FP32 in/out; in-place ok).
+void qi_rms_norm32(const float* x, const float* w, int64_t T, int64_t C, float eps, float* y, void* stream);
+/// y16[i] = f16(silu(gate[i]) * up[i]) (Pixtral ViT SwiGLU).
+void qi_swiglu16(const float* gate, const float* up, int64_t n, uint16_t* y16, void* stream);
+/// Pixtral 2D patch unfold: x [ph][pw][C] -> out16 [(ph/m)*(pw/m)][C * m * m] with inner order [c][dy][dx].
+void qi_pixtral_unfold16(const float* x, int64_t ph, int64_t pw, int64_t C, int64_t merge, uint16_t* out16,
+                         void* stream);
 
 /// out16 [T][heads * hd] = the first hd channels of each head of in16 [T][heads][128].
 void qi_unpad_heads16(const uint16_t* in16, int64_t T, int64_t heads, int64_t hd, uint16_t* out16, void* stream);

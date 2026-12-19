@@ -90,6 +90,104 @@ std::vector<float> picture_planes(const std::vector<uint8_t>& rgba, int64_t widt
                                        strata::image::PlaneRange::Signed);
 }
 
+// Pixtral's longest-edge resize (llama.cpp mtmd_image_preprocessor_longest_edge::get_target_size):
+// shrink longest edge to `longest_edge` (round-half-even when `round_even`, else floor), then align each side up to
+// `align` (patch * merge).  If `max_tokens > 0`, also cap total merged patches within `max_tokens`.
+Size pixtral_size(int64_t width, int64_t height, int64_t align, int64_t longest_edge, int64_t max_tokens,
+                  bool round_even) {
+    int64_t w = width, h = height;
+    if (longest_edge > 0) {
+        const double ratio = (double) std::max(w, h) / (double) longest_edge;
+        if (ratio > 1.0) {
+            auto sc = [&](int64_t edge) -> int64_t {
+                return round_even ? std::max<int64_t>(1, (int64_t) std::nearbyint((double) edge / ratio))
+                                  : std::max<int64_t>(1, (int64_t) std::floor((double) edge / ratio));
+            };
+            w = sc(w);
+            h = sc(h);
+        }
+    }
+    auto ceil_by = [align](int64_t v) { return std::max<int64_t>(align, ((v + align - 1) / align) * align); };
+    w = ceil_by(w);
+    h = ceil_by(h);
+    if (max_tokens > 0 && (w / align) * (h / align) > max_tokens) {
+        const double beta = std::sqrt((double) (w * h) / (double) (max_tokens * align * align));
+        w = std::max<int64_t>(align, (int64_t) std::floor((double) w / (beta * (double) align)) * align);
+        h = std::max<int64_t>(align, (int64_t) std::floor((double) h / (beta * (double) align)) * align);
+    }
+    return {w, h};
+}
+
+// cv2.INTER_CUBIC (Catmull-Rom a = -0.75) on float32 pixels without antialiasing or clipping, normalized with
+// `(v / 255 - mean[c]) / std[c]` into planar [3][out_h][out_w] (matches llama.cpp PR #35028).
+std::vector<float> pixtral_planes(const std::vector<uint8_t>& rgba, int64_t width, int64_t height, const Size& size,
+                                  bool opencv_bicubic, const float mean[3], const float stdv[3]) {
+    const int64_t ow = size.w, oh = size.h;
+    std::vector<float> out((size_t) (3 * ow * oh));
+    if (!opencv_bicubic) {
+        const strata::image::QiRef src{rgba, width, height};
+        const strata::image::QiRef at =
+            (width == ow && height == oh) ? src
+                                          : strata::image::pillow_resize(src, ow, oh, strata::image::Filter::bicubic);
+        for (int64_t y = 0; y < oh; ++y)
+            for (int64_t x = 0; x < ow; ++x) {
+                const uint8_t* px = at.rgba.data() + (size_t) (y * ow + x) * 4;
+                for (int c = 0; c < 3; ++c)
+                    out[(size_t) ((c * oh + y) * ow + x)] = ((float) px[c] / 255.f - mean[c]) / stdv[c];
+            }
+        return out;
+    }
+    if (width == ow && height == oh) {
+        for (int64_t y = 0; y < oh; ++y)
+            for (int64_t x = 0; x < ow; ++x) {
+                const uint8_t* px = rgba.data() + (size_t) (y * ow + x) * 4;
+                for (int c = 0; c < 3; ++c)
+                    out[(size_t) ((c * oh + y) * ow + x)] = ((float) px[c] / 255.f - mean[c]) / stdv[c];
+            }
+        return out;
+    }
+    struct Filter {
+        int64_t idx[4];
+        float w[4];
+    };
+    auto make_filters = [](int64_t in_n, int64_t out_n) {
+        std::vector<Filter> res((size_t) out_n);
+        const double scale = (double) in_n / (double) out_n;
+        constexpr float a = -0.75f;
+        for (int64_t i = 0; i < out_n; ++i) {
+            const float pos = (float) (((double) i + 0.5) * scale - 0.5);
+            const int64_t base = (int64_t) std::floor(pos);
+            const float x = pos - (float) base;
+            const float y = 1.f - x;
+            Filter& f = res[(size_t) i];
+            for (int j = 0; j < 4; ++j) f.idx[j] = std::max<int64_t>(0, std::min<int64_t>(base + j - 1, in_n - 1));
+            f.w[0] = a * x * y * y;
+            f.w[1] = ((a + 2.f) * x - (a + 3.f)) * x * x + 1.f;
+            f.w[2] = ((a + 2.f) * y - (a + 3.f)) * y * y + 1.f;
+            f.w[3] = 1.f - f.w[0] - f.w[1] - f.w[2];
+        }
+        return res;
+    };
+    const auto cols = make_filters(width, ow);
+    const auto rows = make_filters(height, oh);
+    for (int64_t y = 0; y < oh; ++y) {
+        const Filter& rf = rows[(size_t) y];
+        for (int64_t x = 0; x < ow; ++x) {
+            const Filter& cf = cols[(size_t) x];
+            float rgb[3] = {0.f, 0.f, 0.f};
+            for (int j = 0; j < 4; ++j)
+                for (int i = 0; i < 4; ++i) {
+                    const uint8_t* px = rgba.data() + (size_t) (rf.idx[j] * width + cf.idx[i]) * 4;
+                    const float w = cf.w[i] * rf.w[j];
+                    for (int c = 0; c < 3; ++c) rgb[c] += (float) px[c] * w;
+                }
+            for (int c = 0; c < 3; ++c)
+                out[(size_t) ((c * oh + y) * ow + x)] = (rgb[c] / 255.f - mean[c]) / stdv[c];
+        }
+    }
+    return out;
+}
+
 // "ENC <image> <out>": paths may contain spaces, so the image path ends at the last " " before the output path (as
 // mtmd's reader read it; the server writes paths without spaces)
 bool parse_enc(const std::string& line, std::string& img, std::string& out) {
@@ -189,14 +287,24 @@ int main(int argc, char** argv) {
                      vision.cpu_i8() ? strata::kernels::cpu::i8_gemm_isa_name(strata::kernels::cpu::i8_gemm_isa())
                                      : strata::kernels::cpu::bf16_gemm_isa_name(strata::kernels::cpu::bf16_gemm_isa()));
     const int64_t align = vision.patch() * vision.merge();
+    auto target_size = [&](int64_t w, int64_t h) {
+        return vision.pixtral()
+                   ? pixtral_size(w, h, align, vision.image_size(), max_tokens, vision.bicubic_opencv())
+                   : reader_size(w, h, align, min_tokens, max_tokens);
+    };
+    auto to_planes = [&](const std::vector<uint8_t>& rgba, int64_t w, int64_t h, const Size& sz) {
+        return vision.pixtral()
+                   ? pixtral_planes(rgba, w, h, sz, vision.bicubic_opencv(), vision.image_mean(), vision.image_std())
+                   : picture_planes(rgba, w, h, sz);
+    };
     // Warm up at the largest picture (well above any cap; the reader's size rule brings it to --max-tokens) before
     // READY: the encoder's work buffers are allocated now, not at the first real picture, and the server starts this
     // process before the engine so that the engine sizes its expert cache from what is really left.  The CPU's
     // buffers are the host's, so it only counts the tokens such a picture becomes (an encode there takes seconds).
     int64_t warm_tokens = 0, n_embd = 0;
     if (!gpu) {
-        const Size sz = reader_size(2048, 2048, align, min_tokens, max_tokens);
-        warm_tokens = (sz.w / align) * (sz.h / align);
+        const Size sz = target_size(2048, 2048);
+        warm_tokens = (sz.w / align) * (sz.h / align) + (vision.pixtral() ? std::max<int64_t>(0, sz.h / align - 1) : 0);
         n_embd = vision.dim();
         if (max_tokens > 0 && warm_tokens > max_tokens + max_tokens / 8)
             std::fprintf(stderr, "icarus-vision: WARNING a 2048 x 2048 picture becomes %lld image tokens, over the "
@@ -206,9 +314,9 @@ int main(int argc, char** argv) {
         const auto warm_t0 = std::chrono::steady_clock::now();
         const int64_t side = 2048;
         std::vector<uint8_t> gray((size_t) (side * side * 4), 128);
-        const Size sz = reader_size(side, side, align, min_tokens, max_tokens);
+        const Size sz = target_size(side, side);
         try {
-            const auto rgb = picture_planes(gray, side, side, sz);
+            const auto rgb = to_planes(gray, side, side, sz);
             const strata::core::VisionOut out = vision.encode(rgb.data(), sz.w, sz.h);
             warm_tokens = out.rows;
             n_embd = out.dim;
@@ -252,10 +360,10 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
             continue;
         }
-        const Size sz = reader_size(w, h, align, min_tokens, max_tokens);
+        const Size sz = target_size(w, h);
         strata::core::VisionOut out;
         try {
-            const std::vector<float> rgb = picture_planes(rgba, w, h, sz);
+            const std::vector<float> rgb = to_planes(rgba, w, h, sz);
             out = vision.encode(rgb.data(), sz.w, sz.h);
         } catch (const std::exception& e) {
             std::printf("ERR %s\n", e.what());
@@ -263,7 +371,8 @@ int main(int argc, char** argv) {
             continue;
         }
         const int64_t n = out.rows, nx = out.grid_w, ny = out.grid_h;
-        if (nx * ny != n || out.dim != n_embd) {
+        const bool rows_ok = (nx * ny == n) || (vision.pixtral() && nx * ny + ny - 1 == n);
+        if (!rows_ok || out.dim != n_embd) {
             std::printf("ERR the image grid is not rectangular (%lld tokens)\n", (long long) n);
             std::fflush(stdout);
             continue;

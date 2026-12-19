@@ -730,7 +730,8 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
     int64_t live_prompt = 0;     // how many of them the last request sent (its prompt)
     // --vision: the pictures' rows (img_rows, row_ptr by position), the cells' M-RoPE positions (pos3, the identity
     // while no request has pictures)
-    const int32_t image_pad = opt.vision ? token_id(opt.gguf, "<|image_pad|>") : -1;
+    int32_t image_pad = opt.vision ? token_id(opt.gguf, "<|image_pad|>") : -1;
+    if (opt.vision && image_pad < 0) image_pad = token_id(opt.gguf, "[IMG]");
     // --prompt-cache: the live conversation's checkpoints, each a prefix of `live` (Checkpoint)
     std::vector<Checkpoint> checks;
     uint64_t check_clock = 0;
@@ -738,6 +739,7 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
     if (cache.turn == -2) {
         cache.turn = token_id(opt.gguf, "<|im_start|>");
         if (cache.turn < 0) cache.turn = token_id(opt.gguf, "<|start|>");   // Harmony's (llm-jp-4.1)
+        if (cache.turn < 0) cache.turn = token_id(opt.gguf, "[INST]");      // Mistral v15 (NemoChonk)
     }
     // --batch (docs/BATCHING.md, Qwen3.8-Flash-Next's protocol): `BGEN <slot> <max_new> ...` reads the prompt and its
     // first token as a GEN 1 in the live session, whose state is then copied into the slot (BADM <slot> 1); the
@@ -1759,7 +1761,8 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                     const size_t got = std::fread(hdr, sizeof(int32_t), 5, f);
                     if (got == 0) break;
                     if (got != 5 || hdr[0] != 0x31455653 || hdr[1] < 1 || hdr[2] < 1 || hdr[3] < 1 ||
-                        (int64_t) hdr[2] * hdr[3] != hdr[1] || hdr[4] != (int32_t) N) {
+                        ((int64_t) hdr[2] * hdr[3] != hdr[1] &&
+                         (int64_t) hdr[2] * hdr[3] + hdr[3] - 1 != hdr[1]) || hdr[4] != (int32_t) N) {
                         ve = "bad embeddings file (expected icarus-vision records of width " + std::to_string((long long) N) + ")";
                         break;
                     }
@@ -1786,13 +1789,15 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                     if (i + j >= n || ids[(size_t) (i + j)] != image_pad)
                         ve = "picture " + std::to_string(k) + " has " + std::to_string((long long) im.n) +
                              " rows but fewer <|image_pad|> tokens";
+                const bool flat_1d = im.n != im.nx * im.ny;
                 for (int64_t j = 0; j < im.n && ve.empty(); ++j) {
-                    put(i + j, p, p + j / im.nx, p + j % im.nx);
+                    if (flat_1d) put(i + j, p + j, p + j, p + j);
+                    else put(i + j, p, p + j / im.nx, p + j % im.nx);
                     row_ptr[(size_t) (i + j)] = img_rows.data() + im.off + (size_t) j * (size_t) N;
                     keys[(size_t) (i + j)] = j == 0 ? -1 - (int32_t) (h & 0x3fffffff) : -1;
                 }
                 i += im.n;
-                p += std::max(im.nx, im.ny);
+                p += flat_1d ? im.n : std::max(im.nx, im.ny);
             }
             if (ve.empty() && k != imgs.size()) ve = "the embeddings file has more pictures than the prompt";
             for (int64_t c = n; ve.empty() && c < ctx; ++c, ++p) put(c, p, p, p);   // the answer's cells
@@ -3138,8 +3143,8 @@ int plain_main(int argc, char** argv) {
 
     if (sp.greedy) sp.temperature = 0.0f;
     if (stop_eos && eos.empty()) eos = eos_tokens(gguf);
-    if (opt.vision && arch != "qwen35" && arch != "qwen35moe" && arch != "sensenova_loop") {   // the M-RoPE table: the Qwen3.5 rotation's
-        std::fprintf(stderr, "icarus (%s): --vision is off: pictures are read for qwen35, qwen35moe and sensenova_loop\n", arch.c_str());
+    if (opt.vision && arch != "qwen35" && arch != "qwen35moe" && arch != "sensenova_loop" && arch != "nemochonk") {
+        std::fprintf(stderr, "icarus (%s): --vision is off: pictures are read for qwen35, qwen35moe, sensenova_loop and nemochonk\n", arch.c_str());
         opt.vision = false;
     }
     // the CPU: asked for, or a dense model (Qwen3.5, PLaMo 3) on a PC whose SYCL runtime lists no GPU it can use
@@ -3342,7 +3347,8 @@ int plain_main(int argc, char** argv) {
         }
     }
     if (!cvecs.files.empty()) {   // before the first window records the blocks
-        if (model.spec().arch == ModelArch::Glm5Next || model.spec().arch == ModelArch::SenseNovaLoop) {
+        if (model.spec().arch == ModelArch::Glm5Next || model.spec().arch == ModelArch::SenseNovaLoop ||
+            model.spec().arch == ModelArch::NemoChonk) {
             std::fprintf(stderr, "icarus (%s): --control-vector is not available for this model yet\n", arch.c_str());
             return 2;
         }

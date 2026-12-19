@@ -220,6 +220,10 @@ inline bool block_geometry(uint32_t t, int& elems, int& bytes) {
         elems = 1;
         bytes = 1;
         return true;
+    case 39:   // MXFP4: 32 values = 1 E8M0 scale + 16 bytes of E2M1 codes (kernels/mxfp4.hpp)
+        elems = 32;
+        bytes = 17;
+        return true;
     case 40:   // NVFP4: 64 values = 4 UE4M3 scales (one for each 16) + 32 bytes of E2M1 codes (kernels/nvfp4.hpp)
         elems = 64;
         bytes = 36;
@@ -496,6 +500,11 @@ private:
             if (nd == 0 || nd > 4) throw std::runtime_error("GGUF: bad n_dims for " + t.name);
             t.shape.resize(nd);
             for (uint32_t d = 0; d < nd; ++d) t.shape[d] = c.read<uint64_t>();
+            // Quantizers that serialize all 4 ggml ne[] dimensions pad unused dims with 1; trim those trailing 1s
+            // so 1D/2D/3D tensor checks see the logical rank (genuine 4D conv kernels have shape[3] > 1).
+            if (nd == 4 && t.shape[3] == 1) {
+                while (t.shape.size() > 1 && t.shape.back() == 1) t.shape.pop_back();
+            }
             t.type = c.read<uint32_t>();
             t.offset = c.read<uint64_t>();
             tensors_.push_back(std::move(t));

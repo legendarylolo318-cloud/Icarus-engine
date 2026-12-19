@@ -187,12 +187,15 @@ struct NativeExpertLayout {
     // quantizing it (hadamard_rows).  had_block 0 = none; d_signs is a DEVICE vector of n_ff signs or nullptr.
     int had_block = 0;
     const float* d_signs = nullptr;
+    /// Ungated expert (NemoChonk): blob holds [up rows | down rows] only (up_off == 0), activated with clamped ReLU^2.
+    bool no_gate = false;
 };
 /// Whether `native_expert_grouped` has kernels for this gate/up and down type pair at these dimensions, and the
 /// prompt path's dequantizer takes both (checked for every layer at startup, before anything is allocated).
 /// `up_type` (-1: the gate's): the up rows' type where it differs.
 bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, int up_type = -1) noexcept;
-NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, int up_type = -1);
+NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, int up_type = -1,
+                                        bool no_gate = false);
 
 /// Time the latent A gate/up's LPR / entries-a-pass candidates for this layout and keep the faster per device
 /// (the current GU_LPR / kEntriesPass are candidates).  Call at the window's init; XESTRATA_LATENT_A_LPR /

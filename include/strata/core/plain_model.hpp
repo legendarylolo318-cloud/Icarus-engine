@@ -547,7 +547,7 @@ public:
     /// The most drafts a window can check (spec_step's `ext`): the recurrent states' copies, else a window less one
     int window_drafts() const {
         const PlainModel& t = tail();
-        return recurrent() || t.glm_ ? t.n_snap_ : t.opt_.max_t - 1;
+        return recurrent() || t.glm_ || t.nemochonk_ ? t.n_snap_ : t.opt_.max_t - 1;
     }
     /// The MTP layer's drafts after the pending token (spec_step checks them next)
     const std::vector<int32_t>& pending_drafts() const { return tail().drafts_; }
@@ -889,7 +889,8 @@ private:
     bool capture_res(int T, bool mtp, strata::gpu::Graph*& exec, std::string& err);
     void res_count();
     /// A MoE layer's ring and its experts in the window's graph (record_block, record_moe)
-    void moe_ring(int64_t ml, int T, uint32_t& ring, const float* rlog, strata::gpu::Stream cs);
+    void moe_ring(int64_t ml, int T, uint32_t& ring, const float* rlog, strata::gpu::Stream cs,
+                  const float* xin = nullptr);
     bool moe_experts(int64_t ml, int T, uint32_t ring, std::vector<strata::gpu::Graph*>& segs, strata::gpu::Stream cs,
                      std::string& err);
     /// The MTP layer over T rows at positions pos .. pos + T - 1 (tokens[t] the token at pos + t, mtp_h_'s row t the
@@ -986,6 +987,14 @@ private:
               *g_ik = nullptr, *g_ig = nullptr, *g_iw = nullptr, *g_scores = nullptr;
         int32_t* g_ids = nullptr;
         float *g_ffg = nullptr, *g_ffu = nullptr;
+        // NemoChonk (plain_prompt_nemochonk.cpp): pre-attention shortcut, latent MoE input/output, GDP and MQA+indexer
+        float *nc_shortcut = nullptr, *nc_lat_in = nullptr, *nc_lat_out = nullptr;
+        float *nc_q = nullptr, *nc_k = nullptr, *nc_v = nullptr, *nc_qc = nullptr, *nc_kc = nullptr, *nc_vc = nullptr;
+        float *nc_alpha = nullptr, *nc_gate = nullptr, *nc_beta = nullptr, *nc_ogate = nullptr, *nc_o = nullptr, *nc_oy = nullptr;
+        float *nc_mq = nullptr, *nc_mk = nullptr, *nc_mv = nullptr, *nc_mqa_out = nullptr;
+        float *nc_iq_in = nullptr, *nc_iq = nullptr, *nc_ik = nullptr, *nc_iw = nullptr, *nc_scores = nullptr;
+        int32_t* nc_ids = nullptr;
+        float* nc_ffu = nullptr;
     };
     /// Device buffers in pieces of at most max_alloc_bytes() (a chunk's buffers may take more than a device allots at
     /// once: the RX 9060 XT's HIP adapter allots 1 GiB): each piece's bytes and, once allocated, where it lies.
@@ -1026,6 +1035,8 @@ private:
                        int64_t c_begin, int64_t c_end, const float* hand_in);
     bool prompt_chunks_glm5(const int32_t* tokens, int64_t n, int64_t pos, int32_t* out, float* logits,
                             std::string& err, int64_t c_begin, int64_t c_end, const float* hand_in);
+    bool prompt_chunks_nemochonk(const int32_t* tokens, int64_t n, int64_t pos, int32_t* out, float* logits,
+                                 std::string& err, int64_t c_begin, int64_t c_end, const float* hand_in);
     /// prompt() of one stage; with a split, the chunks' agreed length first (prompt_split)
     bool prompt_one(const int32_t* tokens, int64_t n, int64_t pos, int32_t* out, float* logits, std::string& err);
     bool prompt_split(const int32_t* tokens, int64_t n, int64_t pos, int32_t* out, float* logits, std::string& err);
@@ -1094,6 +1105,45 @@ private:
         float clamp = 0.0f;                   ///< the dense FFN's / shared expert's SwiGLU limit
     };
     bool glm_ = false;
+    bool nemochonk_ = false;
+
+    // NemoChonk (nemochonk), plain_nemochonk.cpp
+    struct NcBlock {
+        bool gdp = false;                     ///< true: Gated DeltaProduct; false: sparse NoPE MQA + indexer
+        bool has_dense_ffn = false;           ///< true: dense clamped-ReLU^2 FFN (ffn_up / ffn_down)
+        bool has_moe = false;                 ///< true: latent MoE + shared expert
+        int64_t idx = -1;                     ///< among the GDP blocks, or among the MQA blocks
+        const float *hc_attn_read = nullptr, *hc_attn_write = nullptr, *hc_attn_mix = nullptr;
+        const float *hc_ffn_read = nullptr, *hc_ffn_write = nullptr, *hc_ffn_mix = nullptr;
+        const float* hc_moe_read = nullptr;
+        const float *attn_norm = nullptr, *ffn_norm = nullptr, *ffn_pre_exp_norm = nullptr;
+        // GDP
+        W q, k, v, o, ogate, alpha, beta;
+        const float *conv1d = nullptr, *dt = nullptr, *a = nullptr, *o_norm = nullptr;
+        // MQA + lightning indexer
+        W mq, mk, mv, mo;
+        W idx_q_b, idx_k;
+        const float *idx_q_norm = nullptr, *idx_q_norm_b = nullptr;
+        const float *idx_k_norm = nullptr, *idx_k_norm_b = nullptr, *idx_proj = nullptr;
+        // Dense FFN or Shared Expert + Latent MoE
+        W ffn_up, ffn_down;                   ///< dense FFN or shared expert (up, down; clamped ReLU^2)
+        W latent_down, latent_up;             ///< [n_embd, moe_latent_size], [moe_latent_size, n_embd]
+        const float *routed_norm = nullptr, *router = nullptr, *router_b = nullptr;
+    };
+    std::vector<NcBlock> ncblocks_;
+    const float* nc_head_read_ = nullptr;     ///< hc_head_read.weight [3]
+    std::vector<uint16_t*> nc_k_cache_, nc_v_cache_, nc_idx_cache_;
+    // NemoChonk window scratch buffers (device)
+    float *nc_shortcut_ = nullptr, *nc_lat_in_ = nullptr, *nc_lat_out_ = nullptr;
+    float *nc_alpha_ = nullptr, *nc_ogate_ = nullptr;
+    float *nc_mq_ = nullptr, *nc_mk_ = nullptr, *nc_mv_ = nullptr, *nc_mqa_out_ = nullptr, *nc_iq_in_ = nullptr;
+    bool load_nemochonk(std::string& err);
+    bool load_ncblock(const GgufModel& m, int64_t l, NcBlock& b, std::string& err);
+    bool reset_nemochonk(std::string& err);
+    bool record_window_nemochonk(int T, strata::gpu::Stream cs, std::string& err);
+    bool record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ring, std::vector<strata::gpu::Graph*>& segs,
+                        strata::gpu::Stream cs, std::string& err);
+    void ncproj(const W& w, const float* x, float* y, int T, bool quantized, strata::gpu::Stream cs);
     std::function<void(int64_t, int64_t)> prompt_progress_;   ///< set_prompt_progress (the root's only)
     std::vector<GBlock> gblocks_;
     GBlock gmtp_;                             ///< GLM's MTP layer (has_mtp_): a DSA block of one stream

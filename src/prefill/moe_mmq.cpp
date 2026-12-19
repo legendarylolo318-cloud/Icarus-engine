@@ -171,6 +171,20 @@ void swiglu(const float* gu, float* h, int64_t rows, int64_t n_ff, bool interlea
     });
 }
 
+void relu_clamp_sqr(const float* up, float* h, int64_t rows, int64_t n_ff, float lim, void* stream) {
+    if (rows <= 0) return;
+    Q(stream).parallel_for(sycl::range<1>((size_t) (rows * n_ff)), [=](sycl::id<1> id) {
+        const int64_t i = (int64_t) id[0];
+        float v = up[i];
+        if (v <= 0.0f) {
+            h[i] = 0.0f;
+            return;
+        }
+        if (lim > 0.0f) v = lim * sycl::tanh(v / lim);
+        h[i] = v * v;
+    });
+}
+
 namespace {
 // expert q of a group's row r (swiglu_tails), and its tail scale k
 inline int tail_expert(const int32_t* bounds, int n, int64_t r) {
@@ -270,9 +284,12 @@ static int64_t time_int8_rows_below(const kernels::cpu::NativeFmt& f, size_t blo
     // a layer whose gate and up differ in type (k::cpu::native_mixed_gu): gate and up a product each, as PlainModel's
     // prompt takes them
     const bool mixed = k::cpu::native_mixed_gu(f);
+    const bool no_gate = f.no_gate;
     // the int8 products' forms as the prompt finds them chosen (PlainModel's prompt_warm and Qwen3.8-Flash-Next's
     // mmq_plan choose them for every layer; timed before them, every product took the work-group form)
-    if (mixed) {
+    if (no_gate) {
+        choose_forms(f.up_type, FF, NE, 16, nullptr);
+    } else if (mixed) {
         choose_forms(f.gu_type, FF, NE, 16, nullptr);
         choose_forms(f.up_type, FF, NE, 16, nullptr);
     } else {
@@ -365,16 +382,20 @@ static int64_t time_int8_rows_below(const kernels::cpu::NativeFmt& f, size_t blo
                     wt = gtab;
                 }
                 Product a;
-                a.type = f.gu_type; a.w_rows = 2 * FF; a.w_cols = NE; a.n = g; a.xq = xq; a.bounds = bounds + e0;
-                a.ids = ident; a.total_rows = R; a.max_rows = r; a.rows = nr; a.dst = gu; a.ld_dst = 2 * FF;
+                a.type = no_gate ? f.up_type : f.gu_type;
+                a.w_rows = no_gate ? FF : 2 * FF;
+                a.w_cols = NE; a.n = g; a.xq = xq; a.bounds = bounds + e0;
+                a.ids = ident; a.total_rows = R; a.max_rows = r; a.rows = nr; a.dst = gu;
+                a.ld_dst = no_gate ? FF : 2 * FF;
                 a.wtab = wt; a.woff = 0;
-                if (mixed) {
+                if (!no_gate && mixed) {
                     a.w_rows = FF;
                     ctx.run(a, s);
                     a.type = f.up_type; a.dst = gu + FF; a.woff = f.up_off;
                 }
                 ctx.run(a, s);
-                swiglu(gu + r0 * 2 * FF, hh + r0 * FF, nr, FF, false, s);
+                if (no_gate) relu_clamp_sqr(gu + r0 * FF, hh + r0 * FF, nr, FF, kernels::expert_relu_clamp(), s);
+                else swiglu(gu + r0 * 2 * FF, hh + r0 * FF, nr, FF, false, s);
                 quantize(hh + r0 * FF, nullptr, hq, f.d_type, FF, FF, nr, s);
                 Product b;
                 b.type = f.d_type; b.w_rows = NE; b.w_cols = FF; b.n = g; b.xq = hq; b.bounds = rbounds;
@@ -391,7 +412,7 @@ static int64_t time_int8_rows_below(const kernels::cpu::NativeFmt& f, size_t blo
             for (int64_t e0 = 0; e0 < n; e0 += G16) {
                 const int g = (int) std::min<int64_t>(G16, n - e0);
                 const int64_t r0 = e0 * r, nr = g * r;
-                if (!mixed && g <= k::kIqDequantBatchMax) {
+                if (!no_gate && !mixed && g <= k::kIqDequantBatchMax) {
                     const void* batch_blobs[k::kIqDequantBatchMax];
                     for (int q = 0; q < g; ++q) batch_blobs[q] = tab[(size_t) (e0 + q)];
                     k::iq_dequant_experts_f16_batch_host(f.gu_type, f.d_type, batch_blobs, g, f.up_off, f.down_off, FF,
@@ -399,9 +420,12 @@ static int64_t time_int8_rows_below(const kernels::cpu::NativeFmt& f, size_t blo
                 } else {
                     for (int q = 0; q < g; ++q) {
                         const uint8_t* t = tab[(size_t) (e0 + q)];
-                        uint16_t* gd = dq_gu + (size_t) q * 2 * FF * NE;
+                        uint16_t* gd = dq_gu + (size_t) q * (no_gate ? FF : 2 * FF) * NE;
                         uint16_t* dd = dq_d + (size_t) q * NE * FF;
-                        if (mixed) {
+                        if (no_gate) {
+                            k::dequant_f16(f.up_type, t + f.up_off, 0, FF, NE, gd, s);
+                            k::dequant_f16(f.d_type, t + f.down_off, 0, NE, FF, dd, s);
+                        } else if (mixed) {
                             k::dequant_f16(f.gu_type, t, 0, FF, NE, gd, s);
                             k::dequant_f16(f.up_type, t + f.up_off, 0, FF, NE, gd + FF * NE, s);
                             k::dequant_f16(f.d_type, t + f.down_off, 0, NE, FF, dd, s);
@@ -411,9 +435,11 @@ static int64_t time_int8_rows_below(const kernels::cpu::NativeFmt& f, size_t blo
                         }
                     }
                 }
-                if (!Gemm::f16_groups(x16, dq_gu, 2 * FF * NE, gu, hb.data() + e0, g, 2 * FF, NE, s))
-                    k::xmx_gemm_grouped(x16, dq_gu, 2 * FF * NE, gu, bounds + e0, g, r, 2 * FF, NE, s);
-                swiglu(gu + r0 * 2 * FF, hh + r0 * FF, nr, FF, !mixed, s);
+                const int64_t up_w = no_gate ? FF : 2 * FF;
+                if (!Gemm::f16_groups(x16, dq_gu, up_w * NE, gu, hb.data() + e0, g, up_w, NE, s))
+                    k::xmx_gemm_grouped(x16, dq_gu, up_w * NE, gu, bounds + e0, g, r, up_w, NE, s);
+                if (no_gate) relu_clamp_sqr(gu + r0 * FF, hh + r0 * FF, nr, FF, kernels::expert_relu_clamp(), s);
+                else swiglu(gu + r0 * 2 * FF, hh + r0 * FF, nr, FF, !mixed, s);
                 k::f32_to_f16_bulk(hh + r0 * FF, h16 + r0 * FF, nr * FF, s);
                 if (!Gemm::f16_groups(h16, dq_d, NE * FF, dn, hb.data() + e0, g, NE, FF, s))
                     k::xmx_gemm_grouped(h16, dq_d, NE * FF, dn, bounds + e0, g, r, NE, FF, s);

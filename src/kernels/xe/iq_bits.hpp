@@ -20,6 +20,10 @@ namespace strata::kernels::iq_bits {
 
 using xe::byte_perm;
 
+inline int get_int_b1(const void* x, int i32) {
+    const uint8_t* x8 = (const uint8_t*) x + (size_t) 4 * i32;
+    return (int) ((uint32_t) x8[0] | ((uint32_t) x8[1] << 8) | ((uint32_t) x8[2] << 16) | ((uint32_t) x8[3] << 24));
+}
 inline int get_int_b2(const void* x, int i32) {
     const uint16_t* x16 = (const uint16_t*) x;
     return (int) ((uint32_t) x16[2 * i32 + 0] | ((uint32_t) x16[2 * i32 + 1] << 16));

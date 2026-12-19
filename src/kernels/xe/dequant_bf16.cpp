@@ -7,6 +7,7 @@
 // is widened exactly: into BF16 a copy, into FP16 a conversion that rounds where FP16 has fewer exponent bits.
 #include "strata/kernels/dequant_bf16.hpp"
 #include "strata/kernels/iq_kernels.hpp"
+#include "strata/kernels/mxfp4.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/kernels/f16_bits.hpp"
 #include "strata/core/runtime.hpp"
@@ -205,6 +206,14 @@ inline void group32(const uint8_t* row_blocks, int gi_in_row, int groups_per_row
             put(out, j, dl * (float) kv_iq4nl[qs[j] & 0xf]);
             put(out, j + 16, dl * (float) kv_iq4nl[qs[j] >> 4]);
         }
+    } else if constexpr (TYPE == 39) {                             // MXFP4: e (E8M0) + qs[16] (E2M1 x2)
+        static constexpr int8_t kv_mxfp4[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+        const uint8_t* b = row_blocks + (size_t) gi_in_row * 17;
+        const float d = mxfp4::e8m0_half(b[0]);
+        for (int j = 0; j < 16; ++j) {
+            put(out, j, d * (float) kv_mxfp4[b[1 + j] & 0xf]);
+            put(out, j + 16, d * (float) kv_mxfp4[b[1 + j] >> 4]);
+        }
     }
 }
 
@@ -256,6 +265,7 @@ bool geometry(int type, int& block_elems, int& block_bytes) {
     case kNativeQ6KRows: block_elems = 512; block_bytes = 420; return true;
     case kNativeQ8Rows: block_elems = 64; block_bytes = 68; return true;
     case 23: block_elems = 256; block_bytes = 136; return true;
+    case 39: block_elems = 32; block_bytes = 17; return true;
     case 42: block_elems = 64; block_bytes = 18; return true;
     case 30: case 1: block_elems = 32; block_bytes = 64; return true;   // BF16 or F16, in 32-value pieces
     default: return false;
@@ -288,6 +298,7 @@ void launch(int type, const void* blocks, int64_t row0, int64_t rows, int64_t co
     case kNativeQ8Rows: STRATA_DQ(kNativeQ8Rows);
     case 20: STRATA_DQ(20);
     case 23: STRATA_DQ(23);
+    case 39: STRATA_DQ(39);
     case 42: STRATA_DQ(42);
     case 30: STRATA_DQ(30);
     case 1: STRATA_DQ(1);

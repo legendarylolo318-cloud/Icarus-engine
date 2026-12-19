@@ -107,6 +107,8 @@ bool gather_native_group(const GatherGroup& g, size_t up_off, size_t gu_half_byt
 /// (gate k, up n_ff + k: GGUF).  FP32 out (the down product's quantizer reads floats).  `canon`: canon_math.hpp's
 /// SwiGLU (the CPU's canonical rows' and the decode's, bit for bit).
 void swiglu(const float* gu, float* h, int64_t rows, int64_t n_ff, bool interleaved, void* stream, bool canon = false);
+/// h[i] = relu(lim * tanh(up[i] / lim))^2 (lim <= 0: relu(up[i])^2) for ungated experts (NemoChonk), `rows * n_ff` values.
+void relu_clamp_sqr(const float* up, float* h, int64_t rows, int64_t n_ff, float lim, void* stream);
 
 /// NVFP4 (kernels/nvfp4.hpp): where a group's expert q keeps its {s_gate, s_up, s_down, 0} - right after its down
 /// matrix, which the down Product reads at wtab[q] + woff or w + q * expert_bytes (the gathers copy the tail with the

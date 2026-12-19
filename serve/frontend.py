@@ -94,8 +94,10 @@ class ChatTemplate:
         # itself; otherwise their inner objects, as Qwen's templates read them
         self.wrapped_tools = re.search(r"tool\.function\b|tool\[['\"]function['\"]\]", self.source) is not None
         # GLM's templates (GLM-5.3-Flash): a call is `<tool_call>NAME<arg_key>K</arg_key><arg_value>V</arg_value>...
-        # </tool_call>`, read through GlmCallRewriter; the thinking always opened, its effort low, high or max
-        self.call_form = "glm" if "<arg_key>" in self.source else "qwen"
+        # </tool_call>`, read through GlmCallRewriter; Mistral v15 (NemoChonk): `[THINK]...[/THINK]` and
+        # `[TOOL_CALLS]NAME[ARGS]{...}`, read through MistralOutputParser.
+        self.call_form = ("glm" if "<arg_key>" in self.source else
+                          "mistral" if "[TOOL_CALLS]" in self.source and "[ARGS]" in self.source else "qwen")
         # Inkling-2-Mini's template: its replies are channel tokens (serve/inkling_dialect.py reads them), its calls'
         # arguments parsed objects, and no thinking (upstream inkling2's no-thinking mode)
         self.inkling = "<|content_invoke_tool_json|>" in self.source
@@ -112,6 +114,8 @@ class ChatTemplate:
             return {"levels": [], "default": None}
         if self.call_form == "glm":
             return {"levels": ["none", "low", "high", "max"], "default": "max"}
+        if self.call_form == "mistral":
+            return {"levels": ["none", "low", "high", "max"], "default": "high"}
         if self.harmony:
             return {"levels": ["none", "low", "medium", "high"], "default": "medium"}
         if "reasoning_effort" in self.source:
@@ -183,6 +187,13 @@ class ChatTemplate:
         if self.call_form == "glm":        # its efforts: low, high and max (the default), taken by name
             effort = kwargs.get("reasoning_effort")
             kwargs = {**kwargs, "reasoning_effort": {"low": "low", "medium": "high", "high": "high"}.get(str(effort))}
+        elif self.call_form == "mistral":   # Mistral v15 (NemoChonk): low, high (default), max; needs bos/eos strings
+            effort = kwargs.get("reasoning_effort")
+            mapped = {"low": "low", "medium": "high", "high": "high", "xhigh": "max", "max": "max"}.get(str(effort),
+                                                                                                         "high")
+            if kwargs.get("enable_thinking") is False:
+                mapped = "low"
+            kwargs = {"bos_token": "<s>", "eos_token": "</s>", **kwargs, "reasoning_effort": mapped}
         elif self.harmony and kwargs.get("reasoning_effort") == "xhigh":   # Harmony's efforts: low, medium and high
             kwargs = {**kwargs, "reasoning_effort": "high"}
         text = self.template.render(messages=messages, tools=tools, add_generation_prompt=add_generation_prompt,
@@ -190,6 +201,9 @@ class ChatTemplate:
         if (self.call_form == "glm" and add_generation_prompt and kwargs.get("enable_thinking", True) is False
                 and text.endswith("<think>")):   # GLM's template always opens the thinking: closed at once
             text += THINK_END
+        if (self.call_form == "mistral" and add_generation_prompt and kwargs.get("enable_thinking", True) is False
+                and text.endswith("[/INST]")):
+            text += "[THINK][/THINK]"
         if (self.harmony and add_generation_prompt and kwargs.get("enable_thinking", True) is False
                 and text.endswith(HARMONY_TURN)):
             # Harmony has no switch for thinking: an empty analysis message, so the model goes on with the final
@@ -3235,3 +3249,119 @@ class GlmOutputParser(OutputParser):
 
     def finish(self, reason: str | None = None) -> list[Event]:
         return super().feed(self.rewriter.flush()) + super().finish(reason)
+
+
+MISTRAL_THINK_START, MISTRAL_THINK_END = "[THINK]", "[/THINK]"
+MISTRAL_CALL, MISTRAL_ARGS = "[TOOL_CALLS]", "[ARGS]"
+
+
+class MistralOutputParser(OutputParser):
+    """OutputParser for Mistral v15 (NemoChonk): `[THINK]...[/THINK]` for reasoning and
+    `[TOOL_CALLS]NAME[ARGS]{...}` for tool calls.  Starts in content (the prompt ends at `[/INST]`, not `[THINK]`) and
+    switches into reasoning on `[THINK]`."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs = {**kwargs, "thinking": False}
+        super().__init__(*args, **kwargs)
+        self._mbuf = ""
+        self._in_think = False
+        self._in_call = False
+        self._dec = json.JSONDecoder()
+
+    def _emit_call(self, raw_name: str, obj) -> list[Event]:
+        name = raw_name.strip()
+        if not self._callable(name):
+            return super().feed(MISTRAL_CALL + raw_name + MISTRAL_ARGS + json.dumps(obj, ensure_ascii=False))
+        resolved = self.aliases.get(name, name)
+        args = obj if isinstance(obj, dict) else {}
+        return [Event("tool_call", call=ToolCall(name=resolved, arguments=args))]
+
+    def _hold_tail(self, tags: tuple[str, ...]) -> tuple[str, str]:
+        keep = 0
+        for tag in tags:
+            lim = min(len(tag) - 1, len(self._mbuf))
+            for n in range(lim, keep, -1):
+                if tag.startswith(self._mbuf[-n:]):
+                    keep = n
+                    break
+        return self._mbuf[:len(self._mbuf) - keep], self._mbuf[len(self._mbuf) - keep:]
+
+    def _drain(self, final: bool) -> list[Event]:
+        events: list[Event] = []
+        while self._mbuf:
+            if self._in_call:
+                ai = self._mbuf.find(MISTRAL_ARGS)
+                if ai < 0:
+                    if final or len(self._mbuf) > RCALL_MAX:
+                        events += super().feed(MISTRAL_CALL + self._mbuf)
+                        self._mbuf, self._in_call = "", False
+                    break
+                name = self._mbuf[:ai]
+                rest = self._mbuf[ai + len(MISTRAL_ARGS):]
+                s = rest.lstrip()
+                if not s:
+                    if final:
+                        events += self._emit_call(name, {})
+                        self._mbuf, self._in_call = "", False
+                    break
+                try:
+                    obj, end_idx = self._dec.raw_decode(s)
+                except json.JSONDecodeError:
+                    if final or len(self._mbuf) > RCALL_MAX:
+                        events += super().feed(MISTRAL_CALL + self._mbuf)
+                        self._mbuf, self._in_call = "", False
+                    break
+                consumed = (len(rest) - len(s)) + end_idx
+                events += self._emit_call(name, obj)
+                self._mbuf = rest[consumed:]
+                self._in_call = False
+                continue
+            if self._in_think:
+                ei = self._mbuf.find(MISTRAL_THINK_END)
+                if ei >= 0:
+                    if ei > 0:
+                        events += super().feed(self._mbuf[:ei])
+                    events += super().feed(THINK_END)
+                    self._mbuf = self._mbuf[ei + len(MISTRAL_THINK_END):]
+                    self._in_think = False
+                    continue
+                if final:
+                    events += super().feed(self._mbuf)
+                    self._mbuf = ""
+                else:
+                    head, self._mbuf = self._hold_tail((MISTRAL_THINK_END,))
+                    if head:
+                        events += super().feed(head)
+                break
+            ti = self._mbuf.find(MISTRAL_THINK_START)
+            ci = self._mbuf.find(MISTRAL_CALL)
+            if ti >= 0 and (ci < 0 or ti < ci):
+                if ti > 0:
+                    events += super().feed(self._mbuf[:ti])
+                if self.buf:
+                    events += super().feed("")
+                self.state, self._in_think = "reasoning", True
+                self._mbuf = self._mbuf[ti + len(MISTRAL_THINK_START):]
+                continue
+            if ci >= 0:
+                if ci > 0:
+                    events += super().feed(self._mbuf[:ci])
+                self._mbuf = self._mbuf[ci + len(MISTRAL_CALL):]
+                self._in_call = True
+                continue
+            if final:
+                events += super().feed(self._mbuf)
+                self._mbuf = ""
+            else:
+                head, self._mbuf = self._hold_tail((MISTRAL_THINK_START, MISTRAL_CALL))
+                if head:
+                    events += super().feed(head)
+            break
+        return events
+
+    def feed(self, delta: str) -> list[Event]:
+        self._mbuf += delta
+        return self._drain(False)
+
+    def finish(self, reason: str | None = None) -> list[Event]:
+        return self._drain(True) + super().finish(reason)

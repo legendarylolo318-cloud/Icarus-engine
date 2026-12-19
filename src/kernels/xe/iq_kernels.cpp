@@ -39,6 +39,7 @@
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/iq_mmq.hpp"
 #include "strata/kernels/matrix_report.hpp"
+#include "strata/kernels/mxfp4.hpp"
 #include "strata/kernels/nvfp4.hpp"
 #include "strata/kernels/swiglu_clamp.hpp"
 #include "strata/core/on_device.hpp"
@@ -865,6 +866,25 @@ template<> struct Split<40> {
         return sum;
     }
 };
+// MXFP4 (NemoChonk's routed experts; mxfp4.hpp): 32 values with one E8M0 scale; two calls of 16 values (iqs 0 and 2,
+// same split-half nibble layout as Q4_0 / IQ4_NL), matching ggml-cuda's vec_dot_mxfp4_q8_1.
+template<> struct Split<39> {
+    struct W { Int2 v0, v1; float sc; };
+    static W load(const void* vbq, int kbx, int iqs) {
+        const block_mxfp4* bq4 = (const block_mxfp4*) vbq + kbx;
+        return {get_int_from_table_16(get_int_b1(bq4->qs, iqs + 0), kvalues_fp4),
+                get_int_from_table_16(get_int_b1(bq4->qs, iqs + 1), kvalues_fp4),
+                mxfp4::e8m0_half(bq4->e)};
+    }
+    static float apply(const W& r, const block_q8_1* bq8_1, int iqs) {
+        const int* q8 = (const int*) bq8_1->qs + iqs;
+        int sumi = dp4a(r.v0.x, q8[0], 0);
+        sumi = dp4a(r.v0.y, q8[4], sumi);
+        sumi = dp4a(r.v1.x, q8[1], sumi);
+        sumi = dp4a(r.v1.y, q8[5], sumi);
+        return r.sc * low_half(bq8_1->ds) * (float) sumi;
+    }
+};
 
 // ---------------------------------------------------------------- the formats
 // bsz = bytes per block, qk = values per block, ipb = dot calls per block (qi / vdr), step = the iqs stride between calls.
@@ -1004,6 +1024,7 @@ template<> struct Fmt<148> : FmtOf<148, (int) sizeof(block_tqp6), 128, 8, 4> {};
 template<> struct Fmt<149> : FmtOf<149, (int) sizeof(block_tqp7), 128, 8, 4> {};
 template<> struct Fmt<10> : FmtOf<10, (int) sizeof(block_q2_K), 256, QI2_K / 2, 2> {};   // two words a call
 template<> struct Fmt<11> : FmtOf<11, (int) sizeof(block_q3_K), 256, QI3_K / VDR_Q3_K, VDR_Q3_K> {};
+template<> struct Fmt<39> : FmtOf<39, (int) sizeof(block_mxfp4), 32, 2, 2> {};   // MXFP4: two calls of 16 values
 template<> struct Fmt<40> : FmtOf<40, (int) sizeof(block_nvfp4), 64, 2, 4> {};   // NVFP4: two calls of 32 values
 
 // A grid format's codebook, for a work-group's copy in local memory (the Volta experts below): its word, its length
@@ -1412,7 +1433,7 @@ void launch_gu_rows(sycl::queue& q, int ty, size_t cg, const unsigned long long*
         EDGE_GU_TYPE(29); EDGE_GU_TYPE(19); EDGE_GU_TYPE(42); EDGE_GU_TYPE(12); EDGE_GU_TYPE(13); EDGE_GU_TYPE(8);
         EDGE_GU_TYPE(6); EDGE_GU_TYPE(2); EDGE_GU_TYPE(3); EDGE_GU_TYPE(14); EDGE_GU_TYPE(10); EDGE_GU_TYPE(11);
         EDGE_GU_TYPE(144); EDGE_GU_TYPE(145); EDGE_GU_TYPE(146); EDGE_GU_TYPE(147); EDGE_GU_TYPE(148); EDGE_GU_TYPE(149);
-        EDGE_GU_TYPE(40);
+        EDGE_GU_TYPE(39); EDGE_GU_TYPE(40);
         default: throw core::DeviceError("native_expert_grouped: gate/up type " + std::to_string(ty));
     }
 #undef EDGE_GU_TYPE
@@ -2033,6 +2054,19 @@ void dq_q8_0(const void* vx, int64_t ibs, const Out& o, int tid) {
     o.template put<8>(32 * ib + 8 * il, v);
 }
 
+// MXFP4: a piece of 256 values is eight blocks of 32; work-item tid takes block tid / 4's
+// 8 low nibbles (tid % 4 in {0, 1}) or 8 high nibbles (tid % 4 in {2, 3}), one run of 8
+template<typename Out>
+void dq_mxfp4(const void* vx, int64_t ibs, const Out& o, int tid) {
+    const block_mxfp4* x = (const block_mxfp4*) vx + ibs * 8;
+    const int b = tid / 4, qpart = tid % 4, hi = qpart >= 2, half = qpart & 1;
+    const float d = mxfp4::e8m0_half(x[b].e);
+    const uint8_t* q = x[b].qs + (ptrdiff_t) 8 * half;
+    float v[8];
+    for (int j = 0; j < 8; ++j) v[j] = d * (float) kvalues_fp4[hi ? q[j] >> 4 : q[j] & 0x0F];
+    o.template put<8>(32 * b + 16 * hi + 8 * half, v);
+}
+
 // NVFP4: a piece of 256 values is four blocks of 64; work-item tid takes block tid / 8's sub-block (tid / 2) % 4, its
 // 8 low nibbles (values 0-7) or its 8 high ones (values 8-15), one run of 8
 template<typename Out>
@@ -2105,6 +2139,7 @@ inline void dq_dispatch(int ty, const void* vx, int64_t ibs, const Out& o, int t
         case 11: dq_q3_k(vx, ibs, o, tid); break;
         case 10: dq_q2_k(vx, ibs, o, tid); break;
         case 42: dq_q2_0(vx, ibs, o, tid); break;
+        case 39: dq_mxfp4(vx, ibs, o, tid); break;
         case 40: dq_nvfp4(vx, ibs, o, tid); break;
         case 30: dq_bf16(vx, ibs, o, tid); break;   // the token embedding only (embed_type_supported)
         case 12: dq_q4_k(vx, ibs, o, tid); break;
@@ -2538,7 +2573,7 @@ bool in_iq_wmma(int t) {
 }
 bool is_iq(int t) {
     return in_iq_gemm(t) || t == 10 || t == 11 || t == 12 || t == 13 || t == 14 || t == 6 || t == 7 || t == 8 || t == 2 ||
-           t == 3 || t == nvfp4::kType;
+           t == 3 || t == mxfp4::kType || t == nvfp4::kType;
 }
 
 void require(bool ok, const char* what) {
@@ -2564,6 +2599,7 @@ size_t iq_row_bytes(int t, int64_t n) noexcept {
         case 10: return (size_t) (n / 256) * sizeof(block_q2_K);
         case 11: return (size_t) (n / 256) * sizeof(block_q3_K);
         case 42: return (size_t) (n / 64) * sizeof(block_q2_0);
+        case 39: return (size_t) (n / 32) * sizeof(block_mxfp4);
         case 40: return (size_t) (n / 64) * sizeof(block_nvfp4);
         case 12: return (size_t) (n / 256) * sizeof(block_q4_K);
         case 13: return (size_t) (n / 256) * sizeof(block_q5_K);
@@ -3726,31 +3762,32 @@ bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_
     const bool gu = in_iq_gemm(gu_type) ? gu_type != 20
                                         : gu_type == 12 || gu_type == 13 || gu_type == 14 || gu_type == 8 ||
                                           gu_type == 6 || gu_type == 2 || gu_type == 3 || gu_type == 10 || gu_type == 11 ||
-                                          gu_type == nvfp4::kType;
+                                          gu_type == mxfp4::kType || gu_type == nvfp4::kType;
     const bool d = d_type == 20 || d_type == 23 || d_type == 42 || d_type == 6 || d_type == 7 || d_type == 8 ||
-                   d_type == nvfp4::kType ||
+                   d_type == mxfp4::kType || d_type == nvfp4::kType ||
                    d_type == 2 || d_type == 3 || d_type == 14 || d_type == 10 || d_type == 11 || d_type == 12 ||
                    d_type == 13 || d_type == 16 || d_type == 17 || d_type == 18 || d_type == 21 || d_type == 22 ||
                    is_tq(d_type);
     const auto qk = [](int t) {
-        return t == 20 || t == 6 || t == 7 || t == 8 || t == 2 || t == 3 ? 32
+        return t == 20 || t == 6 || t == 7 || t == 8 || t == 2 || t == 3 || t == mxfp4::kType ? 32
                : t == 42 || t == nvfp4::kType ? 64 : is_tq(t) ? 128 : 256;
     };
     return gu && d && n_embd > 0 && n_ff > 0 && n_embd % qk(gu_type) == 0 && n_ff % qk(d_type) == 0 &&
            n_embd % 256 == 0;   // the dequantizers write whole 256-value pieces of a gate/up row
 }
 
-NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, int up_type) {
+NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, int up_type, bool no_gate) {
     NativeExpertLayout L;
     L.gu_type = gu_type;
     L.d_type = d_type;
     L.up_type = up_type >= 0 ? up_type : gu_type;
     L.n_embd = n_embd;
     L.n_ff = n_ff;
+    L.no_gate = no_gate;
     L.gu_row = iq_row_bytes(gu_type, n_embd);
     L.up_row = iq_row_bytes(L.up_type, n_embd);
     L.d_row = iq_row_bytes(d_type, n_ff);
-    L.up_off = (size_t) n_ff * L.gu_row;
+    L.up_off = no_gate ? 0 : (size_t) n_ff * L.gu_row;
     L.down_off = L.up_off + (size_t) n_ff * L.up_row;
     L.bytes = L.down_off + (size_t) n_embd * L.d_row;
     if (gu_type == nvfp4::kType || L.up_type == nvfp4::kType || d_type == nvfp4::kType) {   // as cpu::native_fmt
@@ -3859,17 +3896,18 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     const size_t xbytes = (size_t) kEntriesPass * (size_t) (L.n_embd / 32) * sizeof(block_q8_1);
     const size_t grid_bytes = L.gu_type == 22 ? sizeof(iq2s_grid) : L.gu_type == 16 ? sizeof(iq2xxs_grid)
                               : L.gu_type == 18 ? sizeof(iq3xxs_grid) : L.gu_type == 21 ? sizeof(iq3s_grid) : 0;
-    const bool fused_gu = m8 && (L.up_type < 0 || L.up_type == L.gu_type) &&
+    const bool fused_gu = m8 && !L.no_gate && (L.up_type < 0 || L.up_type == L.gu_type) &&
                           (L.gu_type == 8 || (L.gu_type >= 10 && L.gu_type <= 14) ||
                            L.gu_type == 16 || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22 ||
-                           L.gu_type == 23 || L.gu_type == nvfp4::kType) &&
+                           L.gu_type == 23 || L.gu_type == mxfp4::kType || L.gu_type == nvfp4::kType) &&
                           grid_bytes + xbytes + (size_t) kEntriesPass * kM8Rows * sizeof(float) <= local_mem_bytes(q);
     const size_t hbytes = (size_t) kEntriesPass * (size_t) (L.n_ff / 32) * sizeof(block_q8_1);
     const bool lds_down = m8 &&
                           (L.d_type == 8 || (L.d_type >= 10 && L.d_type <= 14) ||
-                           L.d_type == 20 || L.d_type == 42 || L.d_type == nvfp4::kType) &&
+                           L.d_type == 20 || L.d_type == 42 || L.d_type == mxfp4::kType || L.d_type == nvfp4::kType) &&
                           hbytes <= local_mem_bytes(q);
-    const bool ws_down = lds_down && down_ws_on(q) && (L.d_type == 20 || L.d_type == 42 || L.d_type == nvfp4::kType) &&
+    const bool ws_down = lds_down && down_ws_on(q) &&
+                         (L.d_type == 20 || L.d_type == 42 || L.d_type == mxfp4::kType || L.d_type == nvfp4::kType) &&
                          hbytes + (size_t) kM8Rows * L.d_row + 32 <= local_mem_bytes(q);
     const bool nt512 = gu_nt512_on(q);
     if (fused_gu) {
@@ -3889,6 +3927,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
             case 18: launch_native_gu_fused<18, GU_LPR>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
             case 21: launch_native_gu_fused<21, GU_LPR>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
             case 22: launch_native_gu_fused<22, GU_LPR>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
+            case 39: launch_native_gu_fused<39, GU_LPR>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
             case 40: launch_native_gu_fused<40, GU_LPR>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
             default: launch_native_gu_fused<23, GU_LPR>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
         }
@@ -3898,14 +3937,34 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         const auto a_form = latent_a_choice(q, L); const int a_lpr = a_form.first, a_ne = a_form.second;
         launch_gu_rows(q, ty, cg, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, part, a_lpr, a_ne);
     };
-    if (L.up_type >= 0 && L.up_type != L.gu_type) {
+    if (L.no_gate) {
+        gu_rows(L.up_type >= 0 ? L.up_type : L.gu_type, 1);
+    } else if (L.up_type >= 0 && L.up_type != L.gu_type) {
         gu_rows(L.gu_type, 0);
         gu_rows(L.up_type, 1);
     } else {
         gu_rows(L.gu_type, -1);
     }
     const long long nh = (long long) cap_entries * L.n_ff;
-    if (had) {
+    const float rlim = expert_relu_clamp();
+    if (L.no_gate) {
+        const int64_t n_ff = L.n_ff;
+        q.parallel_for(sycl::nd_range<1>((size_t) ((nh + 255) / 256) * 256, 256),
+                       [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(kWarp)]] {
+            const long long i = (long long) it.get_global_linear_id();
+            if (i >= nh) return;
+            const long long e = i / n_ff;
+            if (e < grp_start[0] || e >= grp_start[*n_groups]) return;
+            const sycl::sub_group sg = it.get_sub_group();
+            float v = up[i];
+            if (v <= 0.0f) v = 0.0f;
+            else {
+                if (rlim > 0.0f) v = rlim * sycl::tanh(v / rlim);
+                v = v * v;
+            }
+            q8act::q8_1_block<q8act::Canon<32>>(sg, v, reinterpret_cast<uint8_t*>(hq + i / 32), (int) (i % 32));
+        });
+    } else if (had) {
         q.parallel_for(sycl::range<1>((size_t) nh), [=](sycl::id<1> i) {
             float g = gate[i], u = up[i];
             swiglu_clamp(g, u, lim);
@@ -3944,6 +4003,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         };
         if (ws_down) {
             if (L.d_type == 20) e = launch_native_down_lds<20, down_lpr<20>(), true>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+            else if (L.d_type == 39) e = launch_native_down_lds<39, down_lpr<39>(), true>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
             else if (L.d_type == 40) e = launch_native_down_lds<40, down_lpr<40>(), true>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
             else e = launch_native_down_lds<42, down_lpr<42>(), true>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
         } else switch (L.d_type) {
@@ -3954,6 +4014,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
             case 13: e = run_down_kq.template operator()<13>(); break;
             case 14: e = run_down_kq.template operator()<14>(); break;
             case 20: e = launch_native_down_lds<20, down_lpr<20>()>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+            case 39: e = launch_native_down_lds<39, down_lpr<39>()>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
             case 40: e = launch_native_down_lds<40, down_lpr<40>()>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
             default: e = launch_native_down_lds<42, down_lpr<42>()>(q, cgs, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
         }
@@ -3985,6 +4046,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
         case 147: e = launch_native_down<147, down_lpr<147>()>(q, cg, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
         case 148: e = launch_native_down<148, down_lpr<148>()>(q, cg, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
         case 149: e = launch_native_down<149, down_lpr<149>()>(q, cg, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+        case 39: e = launch_native_down<39, down_lpr<39>()>(q, cg, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;   // MXFP4
         case 40: e = launch_native_down<40, down_lpr<40>()>(q, cg, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;   // NVFP4
         default: throw core::DeviceError("native_expert_grouped: down type " + std::to_string(L.d_type));
     }
