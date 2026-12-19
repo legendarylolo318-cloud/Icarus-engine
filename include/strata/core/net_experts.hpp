@@ -248,6 +248,9 @@ struct WorkerConfig {
     /// Optional zero-copy 3-tensor view {gate, up, down} for a GGUF-backed worker (--hold-all), avoiding per-request
     /// staging copies.  When true, the pool reads the three tensors directly from the mapping.
     std::function<bool(int64_t layer, int64_t expert, const uint8_t** roles)> blob_roles;
+    /// Optional: the layout `blob` holds (layer, expert) in where it is not `fmt[layer]`'s (iq_pack.hpp), else null;
+    /// `expert` < 0: the layout most of the layer's experts will be in, for Bench.  The pointer outlives the request.
+    std::function<const kernels::cpu::NativeFmt*(int64_t layer, int64_t expert)> held_fmt;
     /// Whether the worker holds (layer, expert): what it announces.  Unset: `blob` is asked.
     std::function<bool(int64_t layer, int64_t expert)> holds;
     /// Called once per request, before the blobs are asked, with the request's experts (a file source ages the blobs it
@@ -256,6 +259,8 @@ struct WorkerConfig {
     /// Optional: the bytes of (layer, expert) as they are held, where `blob` is not what computes it (a GPU's copy), for
     /// Verify.  False: `blob`'s are taken.
     std::function<bool(int64_t layer, int64_t expert, std::vector<uint8_t>& bytes)> held_copy;
+    /// Optional: the hash of the bytes (layer, expert) was made from, where held_fmt holds it in another layout.
+    std::function<bool(int64_t layer, int64_t expert, platform::Sha256Digest& digest)> held_digest;
     /// Optional: a device that computes the experts it holds beside the CPU pool (the caller's; it outlives the worker).
     Accelerator* accel = nullptr;
     /// Optional: a host's Hold.  Loads `want` (most wanted first) as far as the machine holds it and drops what it held

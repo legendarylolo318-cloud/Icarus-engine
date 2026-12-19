@@ -468,6 +468,30 @@ public:
         }
         return {};
     }
+    /// The whole integer array `key` (a map with one entry per token), read from the header again; empty when there is
+    /// none or it holds something else.
+    std::vector<int64_t> int_array(const std::string& key) const {
+        Cursor c(base_, size_);
+        c.read<uint32_t>();
+        c.read<uint32_t>();
+        c.read<uint64_t>();
+        const uint64_t n_kv = c.read<uint64_t>();
+        for (uint64_t i = 0; i < n_kv; ++i) {
+            const std::string k = c.str();
+            const MetaType t = (MetaType)c.read<uint32_t>();
+            if (k != key || t != MetaType::ARRAY) {
+                read_value(c, t);
+                continue;
+            }
+            const MetaType e = (MetaType)c.read<uint32_t>();
+            const uint64_t n = c.read<uint64_t>();
+            if (e == MetaType::STRING || e == MetaType::ARRAY || e == MetaType::F32 || e == MetaType::F64) return {};
+            std::vector<int64_t> out;   // not reserved: a damaged count ends at the cursor's bounds check instead
+            for (uint64_t j = 0; j < n; ++j) out.push_back((int64_t)read_value(c, e).u);
+            return out;
+        }
+        return {};
+    }
     const uint8_t* tensor_data(const TensorInfo& t) const { return base_ + data_start_ + t.offset; }
 
 private:

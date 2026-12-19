@@ -10,6 +10,7 @@
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/cpu/iq_avx512.hpp"
 #include "strata/kernels/cpu/iq_avx2.hpp"
+#include "strata/kernels/cpu/iq_pack.hpp"
 #include "strata/kernels/cpu/kq_avx.hpp"
 #include "strata/kernels/cpu/nvfp4_avx2.hpp"
 #include "strata/kernels/cpu/nvfp4_avx512.hpp"
@@ -425,6 +426,17 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
         return;
     }
 
+    if (f.gu_packed) {
+        thread_local float ub[MAXT][kNativeMaxFF];
+        float* up[MAXT] = {};
+        for (int t = 0; t < nt; ++t) up[t] = ub[t];
+        iq_pack_rows(f.gu_type, blob, f.gu_row, (int) f.n_embd, act, nt, ff, r0, r1);
+        iq_pack_rows(f.gu_type, blob + f.up_off, f.gu_row, (int) f.n_embd, act, nt, up, r0, r1);
+        const float lim = expert_swiglu_limit();
+        for (int t = 0; t < nt; ++t)
+            for (int r = r0; r < r1; ++r) ff[t][r] = swiglu_host(ff[t][r], up[t][r], lim);
+        return;
+    }
     if (canon_layer(f)) {
         for (int base = 0; base < nt; base += 8)
             canon_gu_rows(f, blob, act + base, (nt - base) < 8 ? (nt - base) : 8, ff + base, r0, r1);
@@ -556,6 +568,10 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
         return;
     }
 
+    if (f.d_packed) {
+        iq_pack_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
+        return;
+    }
     if (canon_layer(f)) {
         for (int base = 0; base < nt; base += 8)
             canon_down_rows(f, blob, hq + base, (nt - base) < 8 ? (nt - base) : 8, out + base, r0, r1);

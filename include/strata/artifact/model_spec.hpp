@@ -21,6 +21,8 @@
 //   nemochonk  NemoChonk (Mistral 5): Gated DeltaProduct (rank-3 Householder) + NoPE sparse MQA with a per-token
 //              lightning indexer, 3-stream wide residual (static HC), dense / empty / latent ungated clamped-ReLU^2
 //              MoE layers with pre-attention shortcut readout.
+//   deepseek41 DeepSeek-V4.1-Flash: a 128-position window plus compressed, indexed latent K/V that a few source layers
+//              write and the others read, mHC, Engram n-gram tables at two layers, sqrt(softplus)-gated MoE
 //
 // `block_count` counts the MTP (NextN) layers too; `n_layer` here is the trunk, block_count minus
 // `nextn_predict_layers`, as llama.cpp's `n_layer()`.  A key a model does not carry reads as 0 (or false), and
@@ -39,10 +41,12 @@
 
 namespace strata {
 
-enum class ModelArch { Qwen4Exp, Qwen35Moe, Qwen3Moe, Glm5Next, Qwen35, Plamo3, Qwen3, Inkling2Loop, SenseNovaLoop, NemoChonk };
+enum class ModelArch { Qwen4Exp, Qwen35Moe, Qwen3Moe, Glm5Next, Qwen35, Plamo3, Qwen3, Inkling2Loop, SenseNovaLoop,
+                       NemoChonk, Deepseek41 };
 
-/// llama.cpp's `llama_expert_gating_func_type`
-enum class ExpertGating : uint32_t { None = 0, Softmax = 1, Sigmoid = 2 };
+/// llama.cpp's `llama_expert_gating_func_type`; SqrtSoftplus is the value DeepSeek-V4.1-Flash's GGUF writes: an
+/// expert's score is sqrt(log(1 + e^logit)), the bias added for the choice only, the chosen scores normalized
+enum class ExpertGating : uint32_t { None = 0, Softmax = 1, Sigmoid = 2, SqrtSoftplus = 4 };
 
 struct ModelSpec {
     ModelArch arch = ModelArch::Qwen4Exp;
@@ -171,6 +175,27 @@ struct ModelSpec {
     int64_t idx_n_head = 0, idx_key_length = 0, idx_top_k = 0, idx_kpool = 0;
     bool idx_kpool_select_tail = false;
 
+    // deepseek41 (DeepSeek-V4.1-Flash).  Every layer attends to the last `window` positions and, where its ratio is not
+    // 0, to positions its source layer keeps: one latent row per `ratio` positions (2: pairs merged by the compressor's
+    // gate, 1: every position), the top idx_top_k of them chosen by the indexer.  Each entry below has one per trunk
+    // layer; a source of -1 means the layer has none.
+    int64_t window = 0;                         ///< attention.sliding_window
+    int64_t o_groups = 0, o_lora_rank = 0;      ///< the output projection: groups, and each group's rank
+    double rope_base_compress = 0;              ///< the rotation of a layer whose ratio is not 0
+    std::vector<int64_t> compress_ratio;
+    std::vector<int64_t> kv_source;             ///< the layer whose compressed K/V layer l reads
+    std::vector<int64_t> idx_source;            ///< the layer whose index choice layer l uses
+    int64_t cand_source = -1, cand_top_k = 0, cand_block = 0;   ///< the block pre-selection later indexers reuse
+    // its Engram: n-grams of 2 .. engram_ngram tokens hashed into engram_heads rows each, per layer of engram_layers
+    std::vector<int64_t> engram_layers;
+    int64_t engram_ngram = 0, engram_heads = 0, engram_dim = 0;
+    int64_t engram_pad = 0;                     ///< the padding, as its number in the hashed vocabulary
+    std::vector<int64_t> engram_multipliers;    ///< engram_ngram per layer of engram_layers
+    std::vector<int64_t> engram_offsets, engram_sizes;   ///< per hashed row: its table's first row and row count
+    std::vector<int64_t> engram_token_map;      ///< a token's number in the hashed vocabulary
+    /// The table rows one position reads at one Engram layer.
+    int64_t engram_rows() const { return (engram_ngram - 1) * engram_heads; }
+
     /// True when trunk layer `l` routes experts (the MTP layers are not counted here).
     bool layer_routes(int64_t l) const {
         if (!moe_layer_idx.empty()) return l >= 0 && l < (int64_t) moe_layer_idx.size() && moe_layer_idx[(size_t) l] >= 0;
@@ -212,6 +237,101 @@ inline double spec_num(const GgufFile& g, const std::string& arch, const char* k
     const MetaValue* v = spec_get(g, arch, key);
     return v && v->is_num() ? v->num() : dflt;
 }
+/// An array of integers; false when it is absent or holds something else.
+inline bool spec_ints(const GgufFile& g, const std::string& arch, const char* key, std::vector<int64_t>& out) {
+    out.clear();
+    const MetaValue* v = spec_get(g, arch, key);
+    if (!v || v->type != MetaType::ARRAY) return false;
+    out = g.int_array(arch + "." + key);   // get() holds an array's first 64 items only
+    return out.size() == v->count;
+}
+/// For each of `n` layers the last of `sources` at or before it, -1 before the first and where `ratio` is 0.
+inline std::vector<int64_t> spec_sources(const std::vector<int64_t>& sources, const std::vector<int64_t>& ratio,
+                                         int64_t n) {
+    std::vector<int64_t> out((size_t) n, -1);
+    for (int64_t l = 0; l < n; ++l)
+        for (const int64_t src : sources)
+            if (src <= l && ratio[(size_t) l] > 0 && src > out[(size_t) l]) out[(size_t) l] = src;
+    return out;
+}
+/// DeepSeek-V4.1-Flash's own keys, after the shared ones.
+inline bool read_deepseek41(const GgufFile& g, ModelSpec& s, std::string& err) {
+    const std::string& A = s.arch_name;
+    auto bad = [&](const std::string& what) { err = A + ": " + what; return false; };
+    if (s.n_nextn != 0) return bad("MTP layers in the trunk's file are not supported");
+    if (s.hc != 4 || s.hc_sinkhorn_iters <= 0)
+        return bad("hyper_connection.count " + std::to_string(s.hc) + ", only 4 is supported");
+    if (s.gating != ExpertGating::SqrtSoftplus) return bad("expert_gating_func must be 4 (sqrt softplus)");
+
+    // the file gives the shared experts' count alone: each is as wide as a routed one
+    if (s.n_ff_shexp == 0) s.n_ff_shexp = s.n_ff_exp * s.n_expert_shared;
+    if (s.n_ff_shexp <= 0) return bad("needs a shared expert");
+    if (s.rope_scaling_type != "yarn" || s.rope_scaling_factor <= 0 || s.rope_scaling_orig_ctx <= 0 ||
+        s.yarn_beta_fast <= 0 || s.yarn_beta_slow <= 0)
+        return bad("needs the YaRN keys of rope.scaling for its compressed layers");
+
+    s.window = spec_int(g, A, "attention.sliding_window");
+    s.o_groups = spec_int(g, A, "attention.output_group_count");
+    s.o_lora_rank = spec_int(g, A, "attention.output_lora_rank");
+    s.rope_base_compress = spec_num(g, A, "attention.compress_rope_freq_base");
+    if (s.window <= 0 || s.q_lora_rank <= 0 || s.o_lora_rank <= 0 || s.o_groups <= 0 || s.n_head % s.o_groups != 0 ||
+        s.rope_base <= 0 || s.rope_base_compress <= 0 || s.rope_dims <= 0 || s.rope_dims > s.key_length)
+        return bad("invalid attention.sliding_window, q_lora_rank, output_lora_rank, output_group_count or rope keys");
+
+    // the file writes a ratio for the draft layers too, which are not in it
+    std::vector<int64_t> src, idx;
+    if (!spec_ints(g, A, "attention.compress_ratios", s.compress_ratio) ||
+        (int64_t) s.compress_ratio.size() < s.n_layer ||
+        !spec_ints(g, A, "attention.kv_source_layers", src) || !spec_ints(g, A, "attention.indexer.source_layers", idx))
+        return bad("needs attention.compress_ratios, kv_source_layers and indexer.source_layers");
+    s.compress_ratio.resize((size_t) s.n_layer);
+    for (const int64_t r : s.compress_ratio)
+        if (r < 0 || r > 2) return bad("a compress ratio of " + std::to_string(r) + ", only 0, 1 and 2 are supported");
+    for (const std::vector<int64_t>* v : {&src, &idx})
+        for (const int64_t l : *v)
+            if (l < 0 || l >= s.n_layer) return bad("source layer " + std::to_string(l) + " is not in the trunk");
+    s.kv_source = spec_sources(src, s.compress_ratio, s.n_layer);
+    s.idx_source = spec_sources(idx, s.compress_ratio, s.n_layer);
+    for (int64_t l = 0; l < s.n_layer; ++l) {
+        if (s.compress_ratio[(size_t) l] == 0) continue;
+        const int64_t k = s.kv_source[(size_t) l], i = s.idx_source[(size_t) l];
+        // an index choice names rows of the source it was made on: it serves only layers that read the same one
+        if (k < 0 || i < 0 || s.compress_ratio[(size_t) k] != s.compress_ratio[(size_t) l] ||
+            s.kv_source[(size_t) i] != k)
+            return bad("layer " + std::to_string(l) + " has no K/V and index source of its compress ratio");
+    }
+    s.cand_source = spec_int(g, A, "attention.indexer.candidate_source_layer", -1);
+    s.cand_top_k = spec_int(g, A, "attention.indexer.candidate_top_k_blocks");
+    s.cand_block = spec_int(g, A, "attention.indexer.candidate_block_size");
+    if (s.idx_n_head <= 0 || s.idx_key_length <= 0 || s.idx_top_k <= 0 || s.cand_source >= s.n_layer ||
+        (s.cand_source >= 0 && (s.cand_top_k <= 0 || s.cand_block <= 0)))
+        return bad("invalid attention.indexer keys");
+
+    s.engram_ngram = spec_int(g, A, "ple.ngram_size");
+    s.engram_heads = spec_int(g, A, "ple.heads_per_ngram");
+    s.engram_dim = spec_int(g, A, "embedding_length_per_layer_input");
+    if (s.engram_ngram < 2 || s.engram_heads <= 0 || s.engram_dim <= 0 ||
+        !spec_ints(g, A, "ple.layers", s.engram_layers) ||
+        !spec_ints(g, A, "ple.layer_multipliers", s.engram_multipliers) ||
+        !spec_ints(g, A, "ple.head_offsets", s.engram_offsets) ||
+        !spec_ints(g, A, "ple.head_vocab_sizes", s.engram_sizes) ||
+        !spec_ints(g, A, "engram.token_map", s.engram_token_map))
+        return bad("needs the ple and engram keys of its n-gram tables");
+    const size_t n_eg = s.engram_layers.size(), rows = n_eg * (size_t) s.engram_rows();
+    if (s.engram_multipliers.size() != n_eg * (size_t) s.engram_ngram || s.engram_offsets.size() != rows ||
+        s.engram_sizes.size() != rows || s.engram_token_map.empty())
+        return bad("the ple arrays do not fit " + std::to_string(n_eg) + " layers of " +
+                   std::to_string(s.engram_rows()) + " rows");
+    // the file names the padding as a token; the hash takes it through the map like every other one
+    const int64_t pad = spec_int(g, A, "engram.pad_token_id", -1);
+    if (pad < 0 || pad >= (int64_t) s.engram_token_map.size()) return bad("engram.pad_token_id is not in the token map");
+    s.engram_pad = s.engram_token_map[(size_t) pad];
+    for (const int64_t l : s.engram_layers)
+        if (l < 0 || l >= s.n_layer) return bad("Engram layer " + std::to_string(l) + " is not in the trunk");
+    for (const int64_t n : s.engram_sizes)
+        if (n <= 0) return bad("an empty n-gram table");
+    return true;
+}
 /// A key written either as one number or as one number per layer (llama.cpp's get_key_or_arr).
 inline bool spec_per_layer(const GgufFile& g, const std::string& arch, const char* key, int64_t n,
                            std::vector<double>& out) {
@@ -251,9 +371,10 @@ inline bool read_model_spec(const GgufFile& g, ModelSpec& s, std::string& err) {
     else if (A == "qwen3" || A == "qwen3vl") s.arch = ModelArch::Qwen3;
     else if (A == "inkling2_loop") s.arch = ModelArch::Inkling2Loop;
     else if (A == "nemochonk") s.arch = ModelArch::NemoChonk;
+    else if (A == "deepseek41") s.arch = ModelArch::Deepseek41;
     else {
         err = "architecture '" + A + "' is not supported (qwen4exp, qwen35moe, qwen35, qwen3moe, glm5-next, plamo3, "
-              "qwen3, qwen3vl, inkling2_loop, sensenova_loop, nemochonk)";
+              "qwen3, qwen3vl, inkling2_loop, sensenova_loop, nemochonk, deepseek41)";
         return false;
     }
 
@@ -441,6 +562,7 @@ inline bool read_model_spec(const GgufFile& g, ModelSpec& s, std::string& err) {
     case ModelArch::Plamo3:
     case ModelArch::Qwen3:
     case ModelArch::Inkling2Loop:
+    case ModelArch::Deepseek41:
         break;
     }
 
@@ -519,7 +641,8 @@ inline bool read_model_spec(const GgufFile& g, ModelSpec& s, std::string& err) {
     if (s.gating == ExpertGating::None)   // llama.cpp's defaults: GLM-5.3-Flash and inkling2 sigmoid, the Qwens softmax
         s.gating = (s.arch == ModelArch::Glm5Next || s.arch == ModelArch::Inkling2Loop) ? ExpertGating::Sigmoid
                                                                                        : ExpertGating::Softmax;
-    if (s.gating != ExpertGating::Softmax && s.gating != ExpertGating::Sigmoid) {
+    if (s.gating != ExpertGating::Softmax && s.gating != ExpertGating::Sigmoid &&
+        !(s.gating == ExpertGating::SqrtSoftplus && s.arch == ModelArch::Deepseek41)) {
         err = A + ".expert_gating_func " + std::to_string((uint32_t) s.gating) + " is not supported";
         return false;
     }
@@ -602,6 +725,7 @@ inline bool read_model_spec(const GgufFile& g, ModelSpec& s, std::string& err) {
             }
         }
     }
+    if (s.arch == ModelArch::Deepseek41) return read_deepseek41(g, s, err);
     return true;
 }
 

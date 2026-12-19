@@ -38,6 +38,7 @@
 #include "strata/core/device.hpp"
 #include "strata/core/machine_stats.hpp"
 #include "strata/core/net_experts.hpp"
+#include "strata/kernels/cpu/iq_pack.hpp"
 #include "strata/core/remote_experts.hpp"
 #include "strata/core/runtime.hpp"
 #include "strata/kernels/window_limits.hpp"
@@ -359,6 +360,8 @@ void usage() {
                  "--insecure: no encryption and no pairing (not recommended); without --model it needs --allow\n"
                  "--no-keep-awake: this machine may go to sleep while a host uses it\n"
                  "options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D[,D...]|auto] [--ram-gib G]\n"
+                 "--offer-gib G: of the RAM, what experts a host gives may take as they are stored; the rest goes to holding them\n"
+                 "in a layout this processor reads faster, 1.3 to 1.6 times the size (i-quants only)\n"
                  "Without --model this machine needs no model files: the paired host sends what it is to hold.\n");
 }
 
@@ -372,7 +375,7 @@ int main(int argc, char** argv) {
     std::string model, bind, allow, cache, gpu_device_arg;
     double cache_gib = 64;
     int port = 5555, from_layer = 0, workers = 0, gpu_experts = 0;
-    double ram_gib = -1;
+    double ram_gib = -1, offer_gib = -1;
     bool with_mtp = false, hold_all = false, pair = false, insecure = false, keep_awake = true;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -384,6 +387,7 @@ int main(int argc, char** argv) {
                       : a == "--gpu-experts" ? (i + 1 < argc && (gpu_experts = std::strcmp(argv[i + 1], "auto") == 0
                                                                       ? -1 : std::atoi(argv[i + 1])) != 0 && ++i)
                       : a == "--ram-gib" ? (i + 1 < argc && (ram_gib = std::atof(argv[++i])) >= 0)
+                      : a == "--offer-gib" ? (i + 1 < argc && (offer_gib = std::atof(argv[++i])) >= 0)
                       : a == "--pair" ? (pair = true) : a == "--insecure" ? (insecure = true)
                       : a == "--no-keep-awake" ? !(keep_awake = false)
                       : a == "--allow" ? next(allow) : a == "--cache" ? next(cache)
@@ -495,6 +499,17 @@ int main(int argc, char** argv) {
     std::vector<const uint8_t*> ram_ptr((size_t) (L * E), nullptr);
     std::unique_ptr<uint8_t[]> arena;
     uint64_t arena_bytes = 0;
+    // --offer-gib: the experts in RAM with their codebook entries written out (iq_pack.hpp), and the hash of each as sent
+    std::vector<cpu::NativeFmt> pack_fmt;   // a layer's, bytes 0 where it has none
+    std::vector<uint8_t> packed((size_t) (L * E), 0);
+    std::vector<strata::platform::Sha256Digest> packed_id((size_t) (L * E));
+    auto pack_formats = [&](const std::vector<cpu::NativeFmt>& fmt) {
+        pack_fmt.assign(fmt.size(), {});
+        if (offer_gib < 0) return;
+        for (size_t l = 0; l < fmt.size(); ++l)
+            if (cpu::NativeFmt p; cpu::iq_pack_fmt(fmt[l], p)) pack_fmt[l] = p;
+    };
+    if (!streams) pack_formats(lay.fmt);
     std::deque<std::vector<uint8_t>> from_gpu;   // a request's GPU-held experts copied back for the CPU (no model files)
 
     if (hold_all && gpu_experts != 0) {   // the earlier mode: experts of the held layers in VRAM, spread across them
@@ -535,6 +550,7 @@ int main(int argc, char** argv) {
         arena_bytes = 0;
         std::fill(on_gpu.begin(), on_gpu.end(), 0);
         std::fill(in_ram.begin(), in_ram.end(), 0);
+        std::fill(packed.begin(), packed.end(), 0);
         std::fill(ram_ptr.begin(), ram_ptr.end(), nullptr);
         std::vector<std::pair<int32_t, int32_t>> want;
         for (const auto& p : asked) if (p.first >= from_layer) want.push_back(p);
@@ -562,7 +578,8 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        const uint64_t budget = ram_budget();
+        const uint64_t ram = ram_budget();
+        const uint64_t budget = offer_gib < 0 ? ram : std::min<uint64_t>(ram, (uint64_t) (offer_gib * 1073741824.0));
         std::vector<std::pair<int32_t, int32_t>> to_ram;
         std::vector<uint64_t> at;
         uint64_t total = 0;
@@ -574,17 +591,45 @@ int main(int argc, char** argv) {
             at.push_back(total);
             total += b;
         }
+        // what the RAM has beyond the experts as sent: the most wanted written out, while it lasts
+        size_t n_packed = 0;
+        if (offer_gib >= 0) {
+            uint64_t spare = ram > total ? ram - total : 0;
+            spare -= std::min<uint64_t>(spare, (uint64_t) to_ram.size() * 32);   // the alignment below
+            total = 0;
+            for (size_t i = 0; i < to_ram.size(); ++i) {
+                const size_t l = (size_t) to_ram[i].first;
+                const uint64_t b = lay.blob_bytes(to_ram[i].first, to_ram[i].second), p = pack_fmt[l].bytes;
+                const bool take = p > 0 && p - std::min(p, b) <= spare;
+                if (take) { spare -= p - std::min(p, b); ++n_packed; packed[l * (size_t) E + (size_t) to_ram[i].second] = 1; }
+                total = (total + 31) / 32 * 32;
+                at[i] = total;
+                total += take ? p : b;
+            }
+        }
         if (total > 0) {
-            arena.reset(new (std::nothrow) uint8_t[total]);
+            arena.reset(new (std::nothrow) uint8_t[total + 31]);
             if (!arena) { why = "cannot allocate " + std::to_string(total >> 20) + " MiB for the RAM copy"; return false; }
+            uint8_t* const base = (uint8_t*) (((uintptr_t) arena.get() + 31) / 32 * 32);
             const unsigned nt = std::max(1u, std::min(8u, std::thread::hardware_concurrency() / 2));
             std::atomic<size_t> next{0};
             std::atomic<bool> bad{false};
             std::vector<std::thread> ts;
             for (unsigned t = 0; t < nt; ++t)
                 ts.emplace_back([&] {
-                    for (size_t i; (i = next.fetch_add(1)) < to_ram.size();)
-                        if (!src.copy_blob(to_ram[i].first, to_ram[i].second, arena.get() + at[i])) bad = true;
+                    std::vector<uint8_t> sent;
+                    for (size_t i; (i = next.fetch_add(1)) < to_ram.size();) {
+                        const auto [l, e] = to_ram[i];
+                        const size_t idx = (size_t) l * E + e;
+                        if (!packed[idx]) {
+                            if (!src.copy_blob(l, e, base + at[i])) bad = true;
+                            continue;
+                        }
+                        sent.resize((size_t) lay.blob_bytes(l, e));
+                        if (!src.copy_blob(l, e, sent.data())) { bad = true; continue; }
+                        packed_id[idx] = strata::platform::sha256(sent.data(), sent.size());
+                        cpu::iq_pack_expert(lay.fmt[(size_t) l], pack_fmt[(size_t) l], sent.data(), base + at[i]);
+                    }
                 });
             for (auto& t : ts) t.join();
             if (bad) { why = streams ? host.why() : "reading the experts from the model file failed"; return false; }
@@ -592,7 +637,7 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < to_ram.size(); ++i) {
                 const size_t idx = (size_t) to_ram[i].first * E + to_ram[i].second;
                 in_ram[idx] = 1;
-                ram_ptr[idx] = arena.get() + at[i];
+                ram_ptr[idx] = base + at[i];
             }
         }
         // the file's pages are a second copy now (the GPU's and the RAM copy's): given back, the GPU-held ones too
@@ -604,6 +649,7 @@ int main(int argc, char** argv) {
                     asked.size(), (long long) gpu.total_resident(), gpu.slots.size(), gpu.total_gib(), to_ram.size(),
                     (double) total / 1073741824.0, (long long) ((int64_t) asked.size() - held),
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        if (offer_gib >= 0) std::printf("icarus-net-worker: %zu of those in RAM in this processor's faster layout\n", n_packed);
         std::fflush(stdout);
         return true;
     };
@@ -613,6 +659,7 @@ int main(int argc, char** argv) {
         arena_bytes = 0;
         std::fill(on_gpu.begin(), on_gpu.end(), 0);
         std::fill(in_ram.begin(), in_ram.end(), 0);
+        std::fill(packed.begin(), packed.end(), 0);
         std::fill(ram_ptr.begin(), ram_ptr.end(), nullptr);
     };
     KeepAwake awake;
@@ -677,6 +724,9 @@ int main(int argc, char** argv) {
             on_gpu.assign((size_t) (L * E), 0);
             in_ram.assign((size_t) (L * E), 0);
             ram_ptr.assign((size_t) (L * E), nullptr);
+            packed.assign((size_t) (L * E), 0);
+            packed_id.assign((size_t) (L * E), {});
+            pack_formats(fmt);
             host.reset(L, E);
             return true;
         };
@@ -710,6 +760,17 @@ int main(int argc, char** argv) {
             if (gpu.copy_cached(l, e, dst, e2)) return dst;
             return host.copy_blob(l, e, dst) ? dst : nullptr;
         };
+        if (offer_gib >= 0) {
+            cfg.held_fmt = [&](int64_t l, int64_t e) -> const cpu::NativeFmt* {
+                if (e < 0 ? pack_fmt[(size_t) l].bytes == 0 : !packed[(size_t) (l * E + e)]) return nullptr;
+                return &pack_fmt[(size_t) l];
+            };
+            cfg.held_digest = [&](int64_t l, int64_t e, strata::platform::Sha256Digest& d) {
+                if (!packed[(size_t) (l * E + e)]) return false;
+                d = packed_id[(size_t) (l * E + e)];
+                return true;
+            };
+        }
         cfg.assign = assign;
         // the host went away: its slice goes back to this machine (a new host's Hold loads one again)
         cfg.on_disconnect = [&] {
@@ -737,6 +798,7 @@ int main(int argc, char** argv) {
         ram = m ? m->available : 0;
         // --ram-gib caps the slice: the host takes 2 GiB off what is reported, as the default budget does
         if (ram_gib >= 0) ram = std::min<uint64_t>(ram, (uint64_t) ((ram_gib + 2.0) * 1073741824.0));
+        if (offer_gib >= 0) ram = std::min<uint64_t>(ram, (uint64_t) ((offer_gib + 2.0) * 1073741824.0));
         vram = 0;
         if (gpu_experts != 0) {
             for (const int dev : gpu_devices) {

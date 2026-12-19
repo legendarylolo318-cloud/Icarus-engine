@@ -32,6 +32,7 @@
 
 namespace strata {
 class GgufFile;
+struct ModelSpec;
 }
 
 namespace strata::kernels {
@@ -122,6 +123,14 @@ uint64_t ngram_mixed(const int64_t* ctx, const uint64_t* mult, int n);
 /// The window is built once per token and then only its PREFIXES are used, which is what makes the bigram
 /// heads (0..7) and the trigram heads (8..15) agree about the recent history.
 void ngram_rows(const int32_t* tokens, const int32_t* prev, int n_tokens, const PleConsts& c, uint32_t* out);
+
+/// DeepSeek-V4.1-Flash's Engram: the `s.engram_rows()` table rows of the token at `p` for the `layer`-th entry of
+/// `s.engram_layers` (the 2-gram's heads first, then the 3-gram's, ..).  The hash is `ngram_mixed` as above; its context
+/// differs: tokens go through the file's token map first, and a predecessor before the start or with a negative id (a
+/// picture's) makes itself and every older one the padding; no token's value cuts the context.
+///
+///   tokens  the conversation's tokens from its start, at least p + 1 of them; tokens[p] >= 0
+void engram_rows(const strata::ModelSpec& s, size_t layer, const int32_t* tokens, int64_t p, int64_t* out);
 
 /// The IQ4_NL codebook: `{-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113}`,
 /// which is `kvalues_iq4nl` from `ggml-common.h` L1121 and also the manifest's `codebooks.IQ4NL`.

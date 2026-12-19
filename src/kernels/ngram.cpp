@@ -6,6 +6,7 @@
 // See include/strata/kernels/ngram.hpp for the semantics and the rival readings.
 #include "strata/kernels/ngram.hpp"
 #include "strata/artifact/gguf_reader.hpp"
+#include "strata/artifact/model_spec.hpp"
 #include "strata/artifact/dequant.hpp"
 #include "strata/kernels/f16_bits.hpp"
 #include "strata/ngram/ple_reader.hpp"
@@ -115,6 +116,28 @@ void ngram_rows(const int32_t* tokens, const int32_t* prev, int n_tokens, const 
                 const int h = base + g;
                 out[i * PLE_N_HEADS + h] = (uint32_t) (mixed % c.vocab[h] + c.offset[h]);
             }
+        }
+    }
+}
+
+void engram_rows(const strata::ModelSpec& s, size_t layer, const int32_t* tokens, int64_t p, int64_t* out) {
+    const int n = (int) s.engram_ngram, heads = (int) s.engram_heads;
+    std::vector<int64_t> ctx((size_t) n);
+    std::vector<uint64_t> mult((size_t) n);
+    bool cut = false;
+    for (int j = 0; j < n; ++j) {
+        cut = cut || p < j || tokens[p - j] < 0;
+        // a token past the map hashes as 0, as the reference has it
+        const size_t t = cut ? 0 : (size_t) tokens[p - j];
+        ctx[(size_t) j] = cut ? s.engram_pad : t < s.engram_token_map.size() ? s.engram_token_map[t] : 0;
+        mult[(size_t) j] = (uint64_t) s.engram_multipliers[layer * (size_t) n + (size_t) j];
+    }
+    const size_t base = layer * (size_t) s.engram_rows();
+    for (int g = 2; g <= n; ++g) {
+        const uint64_t mixed = ngram_mixed(ctx.data(), mult.data(), g);
+        for (int h = 0; h < heads; ++h) {
+            const size_t c = (size_t) (g - 2) * (size_t) heads + (size_t) h;
+            out[c] = (int64_t) (mixed % (uint64_t) s.engram_sizes[base + c]) + s.engram_offsets[base + c];
         }
     }
 }

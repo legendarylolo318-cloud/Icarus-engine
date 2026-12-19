@@ -934,7 +934,8 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
             begin_msg(out);
             put<uint32_t>(out, count);
             for (uint32_t l : blayers) {
-                const cpu::NativeFmt& f = cfg_.fmt[l];
+                const cpu::NativeFmt* const other = cfg_.held_fmt ? cfg_.held_fmt(l, -1) : nullptr;
+                const cpu::NativeFmt& f = other != nullptr ? *other : cfg_.fmt[l];
                 const int kN = std::clamp<int>((int) ((20ull << 20) / std::max<size_t>(1, f.bytes)), 4, 8);
                 std::vector<uint8_t> arena((size_t) kN * f.bytes, 1);
                 std::memset(arena.data(), 0, arena.size());
@@ -970,7 +971,8 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
                 if (!r.get(l) || !r.get(e) || l >= cfg_.n_layers || e >= cfg_.n_expert) { ok = false; break; }
                 const size_t bytes = cfg_.fmt[l].bytes;
                 platform::Sha256Digest d;
-                if (cfg_.held_copy && cfg_.held_copy(l, e, held) && held.size() == bytes) {
+                if (cfg_.held_digest && cfg_.held_digest(l, e, d)) {
+                } else if (cfg_.held_copy && cfg_.held_copy(l, e, held) && held.size() == bytes) {
                     d = platform::sha256(held.data(), bytes);
                 } else {
                     const int32_t id = e;
@@ -1163,7 +1165,7 @@ bool Worker::compute(uint32_t layer, int64_t n_tok, const float* x, const uint8_
             err = "layer " + std::to_string(layer) + " expert " + std::to_string(e) + " is not held by this worker";
             return false;
         }
-        const cpu::NativeFmt* job_fmt = nullptr;
+        const cpu::NativeFmt* job_fmt = !zc && cfg_.held_fmt ? cfg_.held_fmt(layer, e) : nullptr;
         if (zc) {
             cpu::NativeFmt& zf = zc_fmts_.emplace_back(f);
             zf.up_off = f.no_gate ? 0 : (size_t) ((uintptr_t) zp[1] - (uintptr_t) zbase);

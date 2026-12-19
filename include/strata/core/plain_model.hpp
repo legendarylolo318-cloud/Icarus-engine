@@ -177,6 +177,7 @@ struct PlainOptions {
     /// the RAM allows; 0: none beyond what the RAM's own shortage picks); `resident_pageable` (--resident-cpu-experts):
     /// the copy in ordinary RAM, not page-locked
     double resident_gib = 0;
+    int experts_used = 0;   ///< routed experts a token (--experts-used); 0: the model's own number
     bool resident_pageable = false;
     /// --shared-expert-arena FILE (Linux): the experts' RAM shared with the other engines that name it (the arena's
     /// first loader fills it, the rest map it), as Qwen3.8-Flash-Next's
@@ -547,7 +548,7 @@ public:
     /// The most drafts a window can check (spec_step's `ext`): the recurrent states' copies, else a window less one
     int window_drafts() const {
         const PlainModel& t = tail();
-        return recurrent() || t.glm_ || t.nemochonk_ ? t.n_snap_ : t.opt_.max_t - 1;
+        return (recurrent() && !t.ds_) || t.glm_ || t.nemochonk_ ? t.n_snap_ : t.opt_.max_t - 1;
     }
     /// The MTP layer's drafts after the pending token (spec_step checks them next)
     const std::vector<int32_t>& pending_drafts() const { return tail().drafts_; }
@@ -1180,6 +1181,44 @@ private:
     float *g_iq_ = nullptr, *g_ik_ = nullptr, *g_ig_ = nullptr, *g_iw_ = nullptr, *g_scores_ = nullptr;
     int32_t *g_ids_ = nullptr, *g_steps_ = nullptr;
     float *g_ffg_ = nullptr, *g_ffu_ = nullptr;
+
+    // DeepSeek-V4.1-Flash (deepseek41), plain_deepseek41.cpp; its window buffers are GLM's where they are the same
+    struct DBlock : GBlock {                  ///< (kv_a the K/V row's matrix, o the output's second)
+        const float *hc_attn = nullptr, *hc_ffn = nullptr;   ///< the mHC mixes (F32 [4 n_embd, 24])
+        const float* sinks = nullptr;         ///< each head's score of a row of zeros
+        W o_a;                                ///< the output's first matrix, o_groups of them one after the other
+        W c_kv, c_gate, idx_w;                ///< the compressor (K/V source layers); the indexer's head weights
+        const float* c_norm = nullptr;
+        W eg_kv;                              ///< the Engram's keys and value (its layers)
+        const float* eg_gate = nullptr;
+        int engram = -1;                      ///< among the Engram layers
+    };
+    /// A layer's K/V: the last positions' rows; a K/V source's latent rows, their index keys, its compressor's inputs
+    struct DState {
+        uint16_t *ring = nullptr, *latent = nullptr;
+        float *keys = nullptr, *raw = nullptr;
+        int64_t rows = 0;                     ///< latent rows for max_cells positions
+    };
+    bool ds_ = false;
+    std::vector<DBlock> dblocks_;
+    std::vector<DState> dstate_;
+    int64_t ds_ring_ = 0, ds_stride_ = 0;     ///< the rings' positions; the rows a token attends to, at most
+    int64_t ds_from_ = 0, ds_end_ = 0;        ///< the positions the rings hold
+    const uint8_t* eg_table_ = nullptr;       ///< the n-gram table in the mapping
+    int eg_type_ = 0;
+    size_t eg_row_ = 0;
+    float *h_eg_ = nullptr, *m_eg_ = nullptr;             ///< the window's n-gram rows, an Engram layer after the other
+    int32_t *h_tokens_ = nullptr, *m_tokens_ = nullptr;   ///< the sequence's tokens
+    int32_t *ds_select_ = nullptr, *ds_attend_ = nullptr;   ///< deepseek41_steps' records, a ratio after the other
+    float *ds_freqs_ = nullptr, *ds_pre_ = nullptr, *ds_eg_ = nullptr, *ds_egkv_ = nullptr, *ds_dump_ = nullptr;
+    uint16_t* ds_rows_ = nullptr;
+    std::string ds_dump_file_;                ///< XESTRATA_LAYER_DUMP
+    bool load_deepseek41(std::string& err);
+    bool load_deepseek41_block(const GgufModel& m, int64_t l, DBlock& b, std::string& err);
+    bool stage_engram(const int32_t* tokens, int T, int64_t pos, std::string& err);
+    bool record_window_deepseek41(int T, strata::gpu::Stream cs, std::string& err);
+    void record_deepseek41_attn(const DBlock& b, int64_t l, int T, strata::gpu::Stream cs);
+    bool dump_layers(int T, int64_t pos, std::string& err) const;
     /// The recurrent states' sizes in bytes (a GDN's or a KDA's; its convolution history), for reset and spec_step.
     size_t state_bytes_ = 0, conv_bytes_ = 0;
 
@@ -1275,6 +1314,7 @@ private:
     struct StatePart { void* dev; size_t bytes; int typesize = 0; };   ///< typesize: as Snapshot's
     /// The device buffers a snapshot of `tokens` tokens copies (state_bytes, save_state, restore_state)
     /// `slot`: batch slot slot's copy (-1: the live session)
+    void deepseek41_state(int64_t tokens, bool recurrent_only, std::vector<StatePart>& parts) const;
     std::vector<StatePart> state_parts(int64_t tokens, bool recurrent_only = false, int slot = -1) const;
     bool save_parts(int64_t tokens, bool recurrent_only, Snapshot& snap, std::string& err, int slot = -1);
     /// One attention block's K/V buffers in a session (-1: the live one, else a batch slot), as the format has them

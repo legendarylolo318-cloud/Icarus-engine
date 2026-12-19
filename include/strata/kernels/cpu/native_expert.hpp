@@ -62,6 +62,8 @@ struct NativeFmt {
     bool r1q2 = false;
     /// Ungated expert (NemoChonk): blob holds [up rows | down rows] only (up_off == 0), activated with clamped ReLU^2.
     bool no_gate = false;
+    /// The gate/up rows, the down rows, with their codebook entries written out (iq_pack.hpp), gu_row / d_row apart.
+    bool gu_packed = false, d_packed = false;
     size_t sc_off = 0;
     float p2[3][4] = {};
 };

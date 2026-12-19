@@ -95,6 +95,21 @@
 
 namespace strata::core {
 namespace {
+// --experts-used: the router takes its best N, and where the model divides their weights by their sum, by theirs
+bool use_fewer_experts(ModelSpec& s, const PlainOptions& o, std::string& err) {
+    if (o.experts_used <= 0 || o.experts_used == s.n_expert_used) return true;
+    if (o.experts_used > s.n_expert_used) {
+        err = "--experts-used " + std::to_string(o.experts_used) + ": the model uses " + std::to_string(s.n_expert_used);
+        return false;
+    }
+    std::fprintf(stderr, "icarus plain: %d of the model's %lld experts a token (faster, a little less exact)\n",
+                 o.experts_used, (long long) s.n_expert_used);
+    s.n_expert_used = o.experts_used;
+    return true;
+}
+}  // namespace
+
+namespace {
 
 namespace k = strata::kernels;
 
@@ -514,7 +529,7 @@ bool PlainModel::load(const PlainOptions& opt, std::string& err) {
         err = std::string("plain model: ") + e.what();
         return false;
     }
-    if (!read_model_spec(model_->meta(), spec_, err)) return false;
+    if (!read_model_spec(model_->meta(), spec_, err) || !use_fewer_experts(spec_, opt_, err)) return false;
     if (spec_.arch == ModelArch::SenseNovaLoop) {
         if (opt_.cpu || opt_.encoder || opt_.stream_blocks || !tap_req_.empty() ||
             (opt_.gpu_layers >= 0 && opt_.gpu_layers < spec_.n_layer)) {
@@ -653,13 +668,14 @@ bool PlainModel::load_stage(const PlainOptions& opt, PlainModel* root, int64_t l
         err = std::string("plain model: ") + e.what();
         return false;
     }
-    if (!read_model_spec(model_->meta(), spec_, err)) return false;
+    if (!read_model_spec(model_->meta(), spec_, err) || !use_fewer_experts(spec_, opt_, err)) return false;
     return load_arch(err);
 }
 
 bool PlainModel::load_arch(std::string& err) {
     if (spec_.arch == ModelArch::Glm5Next) return load_glm5(err);
     if (spec_.arch == ModelArch::NemoChonk) return load_nemochonk(err);
+    if (spec_.arch == ModelArch::Deepseek41) return load_deepseek41(err);
     return load_qwen(err);
 }
 
@@ -2425,9 +2441,10 @@ bool PlainModel::open_experts(std::string& err) {
         for (int64_t l = lb_; l < le_ && ok; ++l) {
             if (!s.layer_routes(l)) continue;
             const int64_t ml = s.moe_index(l);
-            const Block& b = blocks_[(size_t) (l - lb_)];
-            if (ml < 0 || ml >= moe_trunk_ || b.router == nullptr) { ok = false; break; }
-            ok = strata::gpu::copy(tmp.data(), b.router, tmp.size() * sizeof(float));
+            const float* router = ds_ ? dblocks_[(size_t) l].router : glm_ ? gblocks_[(size_t) l].router
+                                                                           : blocks_[(size_t) (l - lb_)].router;
+            if (ml < 0 || ml >= moe_trunk_ || router == nullptr) { ok = false; break; }
+            ok = strata::gpu::copy(tmp.data(), router, tmp.size() * sizeof(float));
             if (!ok) break;
             auto& dst = routers[(size_t) ml];
             dst.resize(tmp.size());
@@ -3167,10 +3184,11 @@ bool PlainModel::kv_resident_fits_vram() const {
 
 bool PlainModel::resolve_kv_resident(std::string& err) {
     kv_resident_cells_ = 0;
-    if (glm_ || nemochonk_ || opt_.cpu || cpu_tail_ != nullptr || opt_.encoder || opt_.batch_slots > 0) {
+    if (glm_ || nemochonk_ || ds_ || opt_.cpu || cpu_tail_ != nullptr || opt_.encoder || opt_.batch_slots > 0) {
         if (opt_.kv_resident > 0 && first())
             std::fprintf(stderr, "icarus plain: --kv-resident is off: %s\n",
-                         glm_ ? "GLM-5.3-Flash's DSA caches stream with --kv-ram"
+                         ds_ ? "DeepSeek-V4.1-Flash keeps its K/V in VRAM"
+                         : glm_ ? "GLM-5.3-Flash's DSA caches stream with --kv-ram"
                               : nemochonk_ ? "NemoChonk's MQA/indexer caches stay resident in VRAM"
                               : opt_.encoder ? "an encoder reads no decode context"
                               : opt_.batch_slots > 0 ? "--batch" : "the CPU's forward");
@@ -3650,7 +3668,7 @@ bool PlainModel::cpu_load(std::string& err) {
         err = std::string("plain model: ") + e.what();
         return false;
     }
-    if (!read_model_spec(model_->meta(), spec_, err)) return false;
+    if (!read_model_spec(model_->meta(), spec_, err) || !use_fewer_experts(spec_, opt_, err)) return false;
     if (opt_.vision || opt_.encoder || opt_.batch_slots > 0 || !opt_.split_at.empty() || opt_.split_auto) {
         err = "plain model: --device cpu runs one conversation of text: no pictures, batches or layer split";
         return false;
@@ -3873,6 +3891,10 @@ std::vector<PlainModel::StatePart> PlainModel::state_parts(int64_t tokens, bool 
         parts.push_back({ib.pooled, (size_t) (tokens / 4 + 1) * 128 * 4, 4});
         parts.push_back({ib.block_pos, 4, 4});
     }
+    if (ds_) {
+        deepseek41_state(tokens, recurrent_only, parts);
+        return parts;
+    }
     if (recurrent_only && ring_pages_ == 0) return parts;
     if (glm_) {   // per DSA block: its latent and indexer rows a cell, the pools that the cells close
         const int64_t KVR = s.kv_lora_rank, ID = s.idx_key_length;
@@ -3954,7 +3976,7 @@ static void cpu_snapshot(const PlainCpu& c, int64_t tokens, bool kv, PlainModel:
 bool PlainModel::recurrent() const {
     if (cpu_ != nullptr || (cpu_tail_ != nullptr && cpu_tail_->recurrent())) return true;
     for (const PlainModel* st : const_cast<PlainModel*>(this)->chain())
-        if (!st->gdn_state_.empty() || st->ring_pages_ > 0) return true;
+        if (!st->gdn_state_.empty() || st->ring_pages_ > 0 || st->ds_) return true;
     return false;
 }
 
@@ -3963,6 +3985,11 @@ bool PlainModel::can_rewind(int64_t to, int64_t end) const {
     if (cpu_tail_ != nullptr && cpu_tail_->recurrent()) return false;
     for (const PlainModel* st : const_cast<PlainModel*>(this)->chain()) {
         if (!st->gdn_state_.empty()) return false;
+        if (st->ds_) {   // the window's rows before `to`, and the pair's first half
+            const int64_t e = end < 0 ? st->ds_end_ : end, from = end < 0 ? st->ds_from_ : std::max<int64_t>(0, end - spec_.window);
+            if (to > e || std::max<int64_t>(0, to - spec_.window) < from) return false;
+            continue;
+        }
         if (st->ring_pages_ == 0) continue;
         const int64_t e = end < 0 ? st->ring_end_ : end;
         const int64_t from = end < 0 ? st->ring_from_ : std::max<int64_t>(0, end - spec_.swa_window);
@@ -4213,7 +4240,7 @@ bool PlainModel::reset(std::string& err) {
         const OnDevice on(st->dev_);
         if (!st->reset(err)) return false;
     }
-    if (glm_) return reset_glm5(err);
+    if (glm_ || ds_) return reset_glm5(err);
     if (nemochonk_) return reset_nemochonk(err);
     if (cpu_tail_ != nullptr) cpu_tail_->reset();
     bool ok = true;
@@ -4822,6 +4849,7 @@ bool PlainModel::record_window(int T, strata::gpu::Stream cs, std::string& err,
                                std::vector<strata::gpu::Graph*>* segs) {
     if (glm_) return record_window_glm5(T, cs, err);
     if (nemochonk_) return record_window_nemochonk(T, cs, err);
+    if (ds_) return record_window_deepseek41(T, cs, err);
     const ModelSpec& s = spec_;
     const int64_t N = s.n_embd, NH = s.n_head;
     const float eps = (float) s.rms_eps;
@@ -5060,6 +5088,7 @@ bool PlainModel::stage(const int32_t* tokens, int T, int64_t pos, std::string& e
         int32_t* pk = h_pos_ + (size_t) opt_.max_t * NH;
         for (int64_t h = 0; h < qs.n_head_kv; ++h) pk[(size_t) (t * qs.n_head_kv + h)] = (int32_t) p;
     }
+    if (ds_ && !stage_engram(tokens, T, pos, err)) return false;
     return true;
 }
 
@@ -5169,7 +5198,7 @@ bool PlainModel::forward(const int32_t* tokens, int T, int64_t pos, int32_t* out
     }
     t.last_T_ = T;
     t.mtp_h_set_ = false;
-    return true;
+    return t.dump_layers(T, pos, err);
 }
 
 bool PlainModel::forward_run(const int32_t* tokens, int64_t n, int64_t pos, int32_t* out, float* logits,

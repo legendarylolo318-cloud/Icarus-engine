@@ -2644,6 +2644,8 @@ static void plain_usage(const std::string& arch) {
                  "  --resident-experts   read them in place, and copy those no VRAM tier holds into RAM as far as it\n"
                  "                       allows (the profile's order); --resident-budget-gib N: at most N GiB of them;\n"
                  "                       --resident-cpu-experts: the copy in ordinary RAM, not page-locked\n"
+                 "  --experts-used N     the router's best N experts a token instead of the model's number: faster, and not\n"
+                 "                       the model's exact output\n"
                  "  --no-pcie-split      the CPU computes every expert the VRAM tier misses\n"
                  "  --pcie-frac F        that share of the missed experts over PCIe, not the measured split (0 .. 1)\n"
                  "  --deterministic      (or XESTRATA_DETERMINISTIC=1; off by default) the same prompt and settings give\n"
@@ -3022,6 +3024,7 @@ int plain_main(int argc, char** argv) {
             max_t_given = true;
         }
         else if (a == "--resident-experts") opt.resident_gib = -1;
+        else if (a == "--experts-used") opt.experts_used = (int) std::max(1L, std::strtol(next("--experts-used"), nullptr, 10));
         else if (a == "--resident-cpu-experts") {
             opt.resident_gib = -1;
             opt.resident_pageable = true;

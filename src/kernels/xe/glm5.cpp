@@ -39,8 +39,10 @@ inline float sigmoid(float x) { return 1.0f / (1.0f + sycl::exp(-x)); }
 
 void glm5_hc_pre(const float* x, const float* mixes, const float* scale, const float* base, float rms_eps, float hc_eps,
                  int iters, float* y, float* post, float* comb, int64_t n_embd, int64_t n_tokens, void* stream,
-                 int streams, float pre_scale) {
+                 int streams, float pre_scale, const float* read_pre, float* next_pre) {
     if (n_tokens <= 0) return;
+    if ((read_pre == nullptr) != (next_pre == nullptr) || (read_pre != nullptr && (streams != 4 || read_pre == next_pre)))
+        throw core::DeviceError("glm5_hc_pre: read_pre and next_pre are two buffers, for 4 streams");
     if (streams != 2 && streams != 4) throw core::DeviceError("glm5_hc_pre: unsupported stream count");
     if (n_embd <= 0 || iters < 1) throw core::DeviceError("glm5_hc_pre: n_embd " + std::to_string(n_embd) + ", iters " +
                                                           std::to_string(iters));
@@ -142,6 +144,11 @@ void glm5_hc_pre(const float* x, const float* mixes, const float* scale, const f
                 }
                 for (int i = 0; i < HC * HC; ++i) comb[t * HC * HC + i] = c[i];
             }
+            if (next_pre != nullptr && lid == 0)
+                for (int s = 0; s < HC; ++s) {
+                    next_pre[t * HC + s] = pre_l[s];
+                    pre_l[s] = read_pre[t * HC + s];
+                }
             sycl::group_barrier(it.get_group());
             const float p0 = pre_l[0], p1 = pre_l[1], p2 = pre_l[2], p3 = pre_l[3];
             for (int64_t n = lid; n < N; n += WG)   // ggml: x0 p0, then + x1 p1, + x2 p2, + x3 p3
@@ -216,7 +223,8 @@ void glm5_hc_mean(const float* x, float* y, int64_t n_embd, int64_t n_tokens, vo
 }
 
 void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, int n_expert, int k, bool norm,
-                         float scale, int32_t* ids, float* weights, void* stream, bool bias_on_logits) {
+                         float scale, int32_t* ids, float* weights, void* stream, bool bias_on_logits,
+                         bool sqrt_softplus) {
     if (n_tokens <= 0) return;
     if (n_expert <= 0 || k <= 0 || k > WARP || k > n_expert)
         throw core::DeviceError("glm5_router_sigmoid: " + std::to_string(k) + " of " + std::to_string(n_expert) +
@@ -226,6 +234,10 @@ void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, i
             const sycl::sub_group sg = it.get_sub_group();
             const int t = (int) it.get_group(0), lane = (int) sg.get_local_linear_id();
             const float* l = logits + (size_t) t * n_expert;
+            auto score = [=](float v) {
+                if (!sqrt_softplus) return sigmoid(v);
+                return sycl::sqrt(v > 20.0f ? v : sycl::log1p(sycl::exp(v)));
+            };
             // pass i: the best below pass i - 1's pick in the order (larger biased score, then lower index)
             float pv = INFINITY, mine = 0.0f;
             int pi = -1;
@@ -233,7 +245,7 @@ void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, i
                 float bv = -INFINITY;
                 int bi = n_expert;
                 for (int e = lane; e < n_expert; e += WARP) {
-                    const float v = (bias_on_logits ? l[e] : sigmoid(l[e])) + bias[e];
+                    const float v = (bias_on_logits ? l[e] : score(l[e])) + bias[e];
                     if ((v < pv || (v == pv && e > pi)) && (v > bv || (v == bv && e < bi))) { bv = v; bi = e; }
                 }
                 for (int off = WARP / 2; off > 0; off >>= 1) {
@@ -242,7 +254,7 @@ void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, i
                     if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
                 }
                 if (lane == i) {
-                    mine = sigmoid(l[bi]);
+                    mine = score(l[bi]);
                     ids[(size_t) t * k + i] = bi;
                 }
                 pv = bv;
@@ -546,7 +558,8 @@ void glm5_latent_store(const float* kv, const int32_t* steps, int64_t n_tokens, 
 }
 
 void glm5_mla_attn(const float* q, const uint16_t* latent, const int32_t* ids, int64_t cap, const int32_t* steps,
-                   int n_heads, float scale, int64_t n_tokens, float* out, void* stream, int tail_kpool, int64_t compact) {
+                   int n_heads, float scale, int64_t n_tokens, float* out, void* stream, int tail_kpool, int64_t compact,
+                   const float* sink) {
     constexpr int L = 512, WG = 256, NSG = WG / WARP, PER = L / WARP;
     if (n_tokens <= 0) return;
     if (n_heads <= 0 || cap <= 0 || n_tokens * n_heads > 0x7fffffff || tail_kpool < 0 || tail_kpool == 1)
@@ -589,7 +602,8 @@ void glm5_mla_attn(const float* q, const uint16_t* latent, const int32_t* ids, i
             float mx = -INFINITY;
             for (int64_t j = lid; j < width; j += WG) mx = sycl::fmax(mx, sc[j]);
             mx = sycl::reduce_over_group(it.get_group(), mx, sycl::maximum<float>());
-            float sum = 0.0f;
+            if (sink != nullptr) mx = sycl::fmax(mx, sink[th % H]);
+            float sum = sink != nullptr && lid == 0 ? sycl::exp(sink[th % H] - mx) : 0.0f;
             for (int64_t j = lid; j < width; j += WG) sum += sycl::exp(sc[j] - mx);
             sum = sycl::reduce_over_group(it.get_group(), sum, sycl::plus<float>());
             const float inv = 1.0f / sum;

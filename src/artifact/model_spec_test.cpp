@@ -7,9 +7,14 @@
 //   2. glm5next (Project Maya's spelling of glm5-next, GLM-5.3-Flash's shape): a layer without K/V heads is
 //      recurrent, the three dense layers do not route and the MoE index starts after them, the per-layer clamp;
 //   3. qwen3moe (llm-jp-4.1's shape): nothing recurrent, no shared expert;
-//   4. refusals, each naming what is wrong: an unknown architecture, a missing required key, an mHC of 3 streams.
+//   4. deepseek41 (DeepSeek-V4.1-Flash's shape): each layer's K/V and index source, the Engram tables' numbers, the
+//      sqrt(softplus) gating, the draft layers' ratios left out;
+//   5. refusals, each naming what is wrong: an unknown architecture, a missing required key, an mHC of 3 streams, the
+//      sqrt(softplus) gating on another architecture, an index source of another K/V source, n-gram arrays that do not
+//      fit.
 //
 // The fixtures carry only the metadata the reader looks at, and one F32[8] tensor so the file has a data section.
+// With a GGUF's path as its argument the test reads that file instead and prints what it found.
 #include "strata/artifact/model_spec.hpp"
 
 #include <cstdint>
@@ -151,6 +156,75 @@ std::vector<Kv> glm5next(uint32_t hc) {
             boolean(a + "attention.indexer.kpool_select_tail", true)};
 }
 
+Kv u64s(const std::string& k, const std::vector<uint64_t>& v) {
+    Kv e{k, {}};
+    put<uint32_t>(e.val, 9);   // ARRAY
+    put<uint32_t>(e.val, 10);  // of U64
+    put<uint64_t>(e.val, v.size());
+    for (uint64_t x : v) put<uint64_t>(e.val, x);
+    return e;
+}
+
+std::vector<Kv> deepseek41() {
+    const std::string a = "deepseek41.";
+    std::vector<uint32_t> ratio(43, 0);   // 40 trunk layers and 3 draft layers
+    for (size_t i = 2; i < 40; ++i) ratio[i] = i < 20 ? 2 : 1;
+    std::vector<uint32_t> token_map(1000);   // longer than the 64 items GgufFile::get keeps
+    for (size_t i = 0; i < token_map.size(); ++i) token_map[i] = (uint32_t) (i / 2);
+    std::vector<uint64_t> offsets(48);
+    for (size_t i = 0; i < offsets.size(); ++i) offsets[i] = i * 16000057;
+    return {str("general.architecture", "deepseek41"), u32(a + "block_count", 40), u32(a + "embedding_length", 5120),
+            u32(a + "attention.head_count", 64), u32(a + "attention.head_count_kv", 1),
+            u32(a + "attention.key_length", 512), u32(a + "attention.value_length", 512),
+            f32(a + "attention.layer_norm_rms_epsilon", 1e-20f), u32(a + "rope.dimension_count", 64),
+            f32(a + "rope.freq_base", 1e4f), f32(a + "attention.compress_rope_freq_base", 1.6e5f),
+            str(a + "rope.scaling.type", "yarn"), f32(a + "rope.scaling.factor", 16.0f),
+            u32(a + "rope.scaling.original_context_length", 65536), f32(a + "rope.scaling.yarn_beta_fast", 32.0f),
+            f32(a + "rope.scaling.yarn_beta_slow", 1.0f),
+            u32(a + "expert_count", 384), u32(a + "expert_used_count", 6), u32(a + "expert_feed_forward_length", 2304),
+            u32(a + "expert_shared_count", 1), u32(a + "expert_gating_func", 4), boolean(a + "expert_weights_norm", true),
+            f32(a + "expert_weights_scale", 1.5f), u32(a + "attention.q_lora_rank", 1280),
+            u32(a + "attention.output_group_count", 8), u32(a + "attention.output_lora_rank", 1024),
+            u32(a + "attention.sliding_window", 128), u32s(a + "attention.compress_ratios", ratio),
+            u32s(a + "attention.kv_source_layers", {2, 8, 14, 20}),
+            u32s(a + "attention.indexer.source_layers", {2, 8, 14, 20, 24, 28, 32, 36}),
+            u32(a + "attention.indexer.head_count", 32), u32(a + "attention.indexer.key_length", 128),
+            u32(a + "attention.indexer.top_k", 512), u32(a + "attention.indexer.candidate_source_layer", 20),
+            u32(a + "attention.indexer.candidate_top_k_blocks", 2048),
+            u32(a + "attention.indexer.candidate_block_size", 8), u32(a + "hyper_connection.count", 4),
+            u32(a + "hyper_connection.sinkhorn_iterations", 20), f32(a + "hyper_connection.epsilon", 1e-6f),
+            u32s(a + "ple.layers", {1, 14}), u32(a + "ple.ngram_size", 4), u32(a + "ple.heads_per_ngram", 8),
+            u32(a + "embedding_length_per_layer_input", 256), u32(a + "engram.pad_token_id", 2),
+            u64s(a + "ple.layer_multipliers", {76632096046245, 3, 5, 7, 11, 13, 17, 82619226485591}),
+            u64s(a + "ple.head_offsets", offsets), u32s(a + "ple.head_vocab_sizes", std::vector<uint32_t>(48, 16000057)),
+            u32s(a + "engram.token_map", token_map)};
+}
+/// `kvs` with the entry of e's key replaced by e.
+std::vector<Kv> with(std::vector<Kv> kvs, const Kv& e) {
+    for (Kv& k : kvs)
+        if (k.key == e.key) k = e;
+    return kvs;
+}
+
+/// What the reader finds in a real file (the argument).
+int show(const char* path) {
+    strata::ModelSpec s;
+    std::string err;
+    const strata::GgufFile g(path);
+    if (!strata::read_model_spec(g, s, err)) { std::printf("%s\n", err.c_str()); return 1; }
+    std::printf("%s: %lld layers, width %lld, %lld experts (%lld used, width %lld), gating %u, mHC %lld\n",
+                s.arch_name.c_str(), (long long) s.n_layer, (long long) s.n_embd, (long long) s.n_expert,
+                (long long) s.n_expert_used, (long long) s.n_ff_exp, (unsigned) s.gating, (long long) s.hc);
+    for (size_t l = 0; l < s.compress_ratio.size(); ++l)
+        std::printf("  layer %2zu: ratio %lld, K/V from %lld, index from %lld\n", l, (long long) s.compress_ratio[l],
+                    (long long) s.kv_source[l], (long long) s.idx_source[l]);
+    if (!s.engram_layers.empty())
+        std::printf("  Engram: %zu layers, %lld rows of %lld each, last table ends at row %lld, %zu tokens mapped\n",
+                    s.engram_layers.size(), (long long) s.engram_rows(), (long long) s.engram_dim,
+                    (long long) (s.engram_offsets.back() + s.engram_sizes.back()), s.engram_token_map.size());
+    return 0;
+}
+
 std::vector<Kv> qwen3moe() {
     const std::string a = "qwen3moe.";
     return {str("general.architecture", "qwen3moe"), u32(a + "block_count", 32), u32(a + "embedding_length", 2560),
@@ -248,6 +322,28 @@ static int run() {
                   s.idx_n_head == 4 && s.idx_top_k == 2048,
               "GDP rank-3, decay_min, relu_clamp and Lightning Indexer keys");
     }
+    std::printf("deepseek41 (DeepSeek-V4.1-Flash)\n");
+    {
+        strata::ModelSpec s;
+        const bool ok = read(deepseek41(), s, err);
+        check(ok, ("reads: " + err).c_str());
+        if (ok) {
+            check(s.arch == strata::ModelArch::Deepseek41 && s.n_layer == 40 && s.compress_ratio.size() == 40,
+                  "40 trunk layers, the draft layers' ratios left out");
+            check(s.kv_source[0] == -1 && s.kv_source[1] == -1 && s.kv_source[2] == 2 && s.kv_source[7] == 2 &&
+                      s.kv_source[8] == 8 && s.kv_source[19] == 14 && s.kv_source[39] == 20, "each layer's K/V source");
+            check(s.idx_source[1] == -1 && s.idx_source[23] == 20 && s.idx_source[24] == 24 && s.idx_source[39] == 36,
+                  "each layer's index source");
+            check(s.gating == strata::ExpertGating::SqrtSoftplus && s.expert_weights_norm && s.expert_weights_scale == 1.5,
+                  "sqrt(softplus) gating, normalised, x1.5");
+            check(s.engram_rows() == 24 && s.engram_multipliers[0] == 76632096046245 &&
+                      s.engram_multipliers[7] == 82619226485591 && s.engram_offsets[47] == 47LL * 16000057,
+                  "Engram: 24 rows a position, the 64-bit multipliers whole");
+            check(s.engram_token_map.size() == 1000 && s.engram_token_map[999] == 499, "the token map whole");
+            check(s.n_ff_shexp == 2304, "the shared expert as wide as a routed one");
+            check(s.o_groups == 8 && s.o_lora_rank == 1024 && s.window == 128 && s.cand_source == 20, "attention keys");
+        }
+    }
 
     std::printf("refusals\n");
     {
@@ -259,15 +355,21 @@ static int run() {
         kvs.erase(kvs.begin() + 8);   // expert_count
         check(!read(kvs, s, err) && err.find("qwen3moe.expert_count") != std::string::npos, "a missing key, named");
         check(!read(glm5next(3), s, err) && err.find("hyper_connection.count") != std::string::npos, "an mHC of 3 streams");
+        check(!read(with(glm5next(4), u32("glm5next.expert_gating_func", 4)), s, err) &&
+                  err.find("expert_gating_func 4") != std::string::npos, "sqrt(softplus) on another architecture");
+        check(!read(with(deepseek41(), u32s("deepseek41.attention.indexer.source_layers", {2, 14, 20})), s, err) &&
+                  err.find("layer 8") != std::string::npos, "an index made on another K/V source, its layer named");
+        check(!read(with(deepseek41(), u32s("deepseek41.ple.head_vocab_sizes", {1, 2})), s, err) &&
+                  err.find("ple arrays") != std::string::npos, "n-gram arrays that do not fit");
     }
 
     std::printf("%s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
-        return run();
+        return argc > 1 ? show(argv[1]) : run();
     } catch (const std::exception& e) {
         std::printf("model_spec_test: %s\n", e.what());
         return 1;

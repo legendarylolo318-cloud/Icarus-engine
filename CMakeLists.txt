@@ -307,6 +307,10 @@ set_tests_properties(platform_memory_test PROPERTIES SKIP_RETURN_CODE 77)   # ul
 add_executable(ple_reader_test src/ngram/ple_reader_test.cpp)
 target_link_libraries(ple_reader_test PRIVATE strata_ngram)
 add_test(NAME ple_reader_selftest COMMAND ple_reader_test --selftest)
+# DeepSeek-V4.1-Flash's n-gram hash on a small made-up model: no GPU
+add_executable(engram_rows_test src/ngram/engram_rows_test.cpp)
+target_link_libraries(engram_rows_test PRIVATE strata_ngram)
+add_test(NAME engram_rows_test COMMAND engram_rows_test)
 # its keep-alive checks time a thread by sleeps, which other tests' load delays: alone under `ctest -j`
 set_tests_properties(ple_reader_selftest PROPERTIES RUN_SERIAL ON)
 
@@ -503,6 +507,7 @@ if(STRATA_ENABLE_XE)
                                     src/kernels/xe/i8_gemm.cpp src/kernels/xe/rows_i8.cpp
                                     src/kernels/xe/sdpa_aotriton.cpp
                                     src/kernels/xe/matrix_report.cpp src/kernels/xe/glm5.cpp src/kernels/xe/nemochonk.cpp
+                                    src/kernels/xe/deepseek41.cpp
                                     src/kernels/xe/draft_head.cpp src/kernels/xe/dflash2.cpp)
   target_link_libraries(strata_kernels PUBLIC strata_core strata_ngram)
   # plan v0.3 P6: llama.cpp's block layouts and codebook grids for the i-quant formats (MIT, third_party/main/ggml)
@@ -625,7 +630,8 @@ if(STRATA_ENABLE_XE)
                                    src/core/remote_experts.cpp src/core/net_machine.cpp src/core/expert_cache.cpp src/core/native_head.cpp
                                    src/core/native_dense.cpp src/core/verify.cpp src/core/moe_window.cpp
                                    src/core/latent.cpp
-                                   src/core/plain_model.cpp src/core/plain_glm5.cpp src/core/plain_nemochonk.cpp src/core/pcie_split.cpp
+                                   src/core/plain_model.cpp src/core/plain_glm5.cpp src/core/plain_nemochonk.cpp
+                                   src/core/plain_deepseek41.cpp src/core/pcie_split.cpp
                                    src/core/mtp.cpp src/core/dflash2.cpp src/core/conversation_snapshot.cpp
                                    src/core/conversation_state.cpp
                                    src/core/draft_ring_log.cpp
@@ -1662,6 +1668,10 @@ if(STRATA_ENABLE_XE)
     target_link_libraries(glm5_parity PRIVATE strata_kernels)
     target_include_directories(glm5_parity PRIVATE third_party/main/ggml)   # IQ1_S's block and grid (ggml-common.h)
     add_test(NAME glm5_parity COMMAND glm5_parity --selftest)
+    # DeepSeek-V4.1-Flash's kernels against host references
+    add_executable(deepseek41_parity src/kernels/deepseek41_parity.cpp)
+    target_link_libraries(deepseek41_parity PRIVATE strata_kernels)
+    add_test(NAME deepseek41_parity COMMAND deepseek41_parity)
     # the reads IGC 2.27 to 2.30 miscompile for Xe2 GPUs, through the runtime's workaround (AGENTS.md)
     add_executable(igc_gep_probe src/kernels/igc_gep_probe.cpp)
     target_link_libraries(igc_gep_probe PRIVATE strata_kernels)
@@ -2024,7 +2034,8 @@ if(STRATA_NATIVE_EXPERTS)
   # one-pass static linking has no cycle to resolve)
   target_sources(strata_kernels_cpu PRIVATE src/kernels/cpu/native_expert.cpp src/kernels/cpu/iq_avx512.cpp
                                            src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/kq_avx.cpp
-                                           src/kernels/cpu/kq_avx_f16c.cpp
+                                           src/kernels/cpu/kq_avx_f16c.cpp src/kernels/cpu/iq_pack.cpp
+                                           src/kernels/cpu/iq_pack_avx.cpp src/kernels/cpu/iq_pack_avx2.cpp
                                            src/kernels/cpu/canon_expert.cpp
                                            src/kernels/cpu/tq_cpu.cpp src/kernels/cpu/tq_avx2.cpp
                                            src/kernels/cpu/tq_avx512.cpp src/kernels/cpu/nvfp4_avx2.cpp
@@ -2041,6 +2052,9 @@ if(STRATA_NATIVE_EXPERTS)
                               PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
   # AVX1 + SSE4.1 Q8_K quantizer and multi-token rows for CPUs without AVX2 (Sandy Bridge, Ivy Bridge)
   set_source_files_properties(src/kernels/cpu/kq_avx.cpp PROPERTIES COMPILE_OPTIONS "-msse4.2;-mavx")
+  # the i-quant rows written out (iq_pack.hpp): a copy for each of the two, chosen at run time
+  set_source_files_properties(src/kernels/cpu/iq_pack_avx.cpp PROPERTIES COMPILE_OPTIONS "-msse4.2;-mavx")
+  set_source_files_properties(src/kernels/cpu/iq_pack_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
   set_source_files_properties(src/kernels/cpu/kq_avx_f16c.cpp PROPERTIES COMPILE_OPTIONS "-msse4.2;-mavx;-mf16c")
   set_property(SOURCE src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/tq_avx2.cpp
                APPEND PROPERTY COMPILE_DEFINITIONS ${_strata_avxvnni})
@@ -2168,6 +2182,11 @@ endif()
     endif()
     add_test(NAME kq_avx_parity COMMAND kq_avx_parity)
     set_tests_properties(kq_avx_parity PROPERTIES SKIP_RETURN_CODE 77)
+    # the written-out i-quant rows (iq_pack.hpp) against ggml-cpu's dot; --bench: ms per expert, as stored and written out
+    add_executable(iq_pack_parity src/kernels/cpu/iq_pack_parity.cpp)
+    target_link_libraries(iq_pack_parity PRIVATE strata_kernels_cpu)
+    add_test(NAME iq_pack_parity COMMAND iq_pack_parity)
+    set_tests_properties(iq_pack_parity PROPERTIES SKIP_RETURN_CODE 77)
     # the AVX-2 Q2_0 bit-plane kernel (the default; upstream 2467bb68: opt-in) against the plain one
     add_executable(q2_bitplane_parity src/kernels/cpu/q2_bitplane_parity.cpp)
     target_link_libraries(q2_bitplane_parity PRIVATE strata_kernels_cpu)

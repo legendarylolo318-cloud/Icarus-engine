@@ -415,6 +415,10 @@ bool PlainModel::reset_glm5(std::string& err) {
 }
 
 void PlainModel::gproj(const W& w, const float* x, float* y, int T, bool quantized, strata::gpu::Stream cs) {
+    if (w.type == kBF16) {   // the row itself
+        k::bf16_gemv_fp32_mmvf_multi(x, w.n_in, (const uint16_t*) w.data, y, w.n_out, w.n_in, w.n_out, T, cs);
+        return;
+    }
     if (!quantized) k::native_quantize_q8_1(x, g_xq_, w.n_in, T, cs);
     k::native_mmvq(w.type, w.data, g_xq_, y, w.n_in, w.n_out, T, cs);
 }
@@ -564,7 +568,8 @@ bool PlainModel::record_moe(const GBlock& b, int64_t ml, int T, uint32_t& ring, 
     const int64_t N = s.n_embd, E = s.n_expert, K = s.n_expert_used;
     k::f32_gemv_fp32_mmvf_multi(hn_, N, b.router, rlog_, E, N, E, T, cs);
     const float scale = s.expert_weights_scale > 0 ? (float) s.expert_weights_scale : 1.0f;
-    k::glm5_router_sigmoid(rlog_, b.router_b, T, (int) E, (int) K, s.expert_weights_norm, scale, ids_, w_, cs);
+    k::glm5_router_sigmoid(rlog_, b.router_b, T, (int) E, (int) K, s.expert_weights_norm, scale, ids_, w_, cs,
+                           false, s.gating == ExpertGating::SqrtSoftplus);
     moe_ring(ml, T, ring, nullptr, cs);
     {   // the shared expert while the host serves: gate / up from hn_'s q8_1, the clamp, down
         const int FW = b.ffn_gate.n_out;

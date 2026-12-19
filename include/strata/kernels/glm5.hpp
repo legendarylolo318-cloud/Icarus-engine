@@ -27,9 +27,11 @@ namespace strata::kernels {
 /// With streams = 2 (SenseNova-Loop), mixes [T][8] are pre[2], post[2], row-major comb[2][2]; base [8] is
 /// added after RMS normalization, scale and hc_eps are unused, and pre is sigmoid times pre_scale. The comb is
 /// normalized in log space, rows then columns for each iteration, and exponentiated at the end.
+/// With `read_pre` and `next_pre` [T][4] (DeepSeek-V4.1-Flash, 4 streams) y is read with `read_pre`, the weights the
+/// sublayer before computed, and this one's pre goes to `next_pre` for the sublayer after it.
 void glm5_hc_pre(const float* x, const float* mixes, const float* scale, const float* base, float rms_eps, float hc_eps,
                  int iters, float* y, float* post, float* comb, int64_t n_embd, int64_t n_tokens, void* stream,
-                 int streams = 4, float pre_scale = 1.0f);
+                 int streams = 4, float pre_scale = 1.0f, const float* read_pre = nullptr, float* next_pre = nullptr);
 
 /// The streams before the first block: every stream the token's embedding, hs[t][s] = x[t] (llama.cpp's hc_init).
 void glm5_hc_init(const float* x, float* hs, int64_t n_embd, int64_t n_tokens, void* stream, int streams = 4);
@@ -49,9 +51,10 @@ void glm5_hc_mean(const float* x, float* y, int64_t n_embd, int64_t n_tokens, vo
 /// The sigmoid router (llama.cpp's build_moe_ffn with gating SIGMOID and exp_probs_b): p = sigmoid(logits); the k
 /// experts with the largest (bias_on_logits ? logits : p) + bias (ties to the lower index), weights p of those,
 /// divided by their sum (clamped below at 2**-14) when `norm`, times `scale`.  logits [T][E], bias [E]; ids,
-/// weights [T][k].  k <= 32.
+/// weights [T][k].  k <= 32.  `sqrt_softplus` (DeepSeek-V4.1-Flash): p = sqrt(log(1 + e^logit)) instead.
 void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, int n_expert, int k, bool norm,
-                         float scale, int32_t* ids, float* weights, void* stream, bool bias_on_logits = false);
+                         float scale, int32_t* ids, float* weights, void* stream, bool bias_on_logits = false,
+                         bool sqrt_softplus = false);
 
 /// KDA's per-channel decay (llama.cpp's build_kda_layer with a gate lower bound): g = lb sigmoid(-(f + dt_bias) a),
 /// a = ssm_a (it holds -exp(A_log)) per head.  f, g [T][H][S]; dt_bias [H S]; ssm_a [H].  lb finite and below 0.
@@ -126,9 +129,10 @@ void glm5_latent_store(const float* kv, const int32_t* steps, int64_t n_tokens, 
 /// apart) and, with `tail_kpool` (the pool size; 0 for none), the token's unfinished pool's cells up to it.  A token
 /// with no cell gets zeros.  q, out [T][H][L] (q already through wk_b); latent [cells][L] FP16.  L = 512.
 /// `compact` > 0: `latent` is glm5_latent_gather's [T][compact][L] rows instead, token t's cell j at row t compact + j.
+/// `sink` [H] (DeepSeek-V4.1-Flash): one more score in each head's softmax, of a row of zeros.
 void glm5_mla_attn(const float* q, const uint16_t* latent, const int32_t* ids, int64_t cap, const int32_t* steps,
                    int n_heads, float scale, int64_t n_tokens, float* out, void* stream, int tail_kpool = 0,
-                   int64_t compact = 0);
+                   int64_t compact = 0, const float* sink = nullptr);
 
 /// The cells glm5_mla_attn reads for each token (its selection, then its unfinished pool's cells up to it) copied
 /// from `latent` [cells][L] into out [T][stride][L], in that order: one read of each over PCIe when the latent lives
