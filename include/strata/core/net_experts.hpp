@@ -299,7 +299,7 @@ private:
     void serve_one(platform::TcpSocket& s, const std::atomic<bool>& stop);
     void serve_tls(const std::atomic<bool>& stop);
     /// Hello's layout (a worker without model files): checked, and given to cfg_.configure.
-    bool take_layout(const uint8_t* p, size_t n, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert,
+    bool take_layout(const uint8_t* p, size_t n, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert, uint32_t flags,
                      const uint8_t* fingerprint, std::string& err);
     /// `act`: n_tok rows in the layer's activation format (Elem::Act), else null (the rows are quantized from `x`).
     bool compute(uint32_t layer, int64_t n_tok, const float* x, const uint8_t* act, const std::vector<Entry>& entries,

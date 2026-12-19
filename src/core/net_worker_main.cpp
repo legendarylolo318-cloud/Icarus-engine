@@ -33,6 +33,7 @@
 #include "strata/core/blob_store.hpp"
 #include "strata/core/conversation_memory.hpp"
 #include "strata/core/expert_source.hpp"
+#include "strata/kernels/swiglu_clamp.hpp"
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/device.hpp"
 #include "strata/core/machine_stats.hpp"
@@ -439,6 +440,12 @@ int main(int argc, char** argv) {
                                                    false, spec.expert_no_gate())) {
             std::fprintf(stderr, "%s\n", err.c_str());
             return 1;
+        }
+        if (spec.relu_clamp > 0.0) strata::kernels::expert_relu_set_clamp((float) spec.relu_clamp);
+        if (!spec.swiglu_clamp_exp.empty()) {
+            float lim = 0.0f;
+            for (double v : spec.swiglu_clamp_exp) if (v > 0.0) { lim = (float) v; break; }
+            strata::kernels::expert_swiglu_set_limit(lim);
         }
         const cpu::ExpertLayout& lay = cpu::expert_layout();
         if (lay.mixed()) { std::fprintf(stderr, "this model's experts differ from expert to expert: not served yet\n"); return 1; }

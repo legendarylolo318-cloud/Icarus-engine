@@ -44,6 +44,7 @@
 #include "strata/kernels/cpu/expert_layout.hpp"
 #include "strata/kernels/cpu/canon_expert.hpp"
 #include "strata/kernels/cpu/tq_cpu.hpp"
+#include "strata/kernels/swiglu_clamp.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -227,15 +228,22 @@ bool Client::connect(const std::string& host, uint16_t port, uint32_t n_embd, ui
     put<uint32_t>(tx_, n_layers);
     put<uint32_t>(tx_, n_expert);
     const bool layers = fmt != nullptr && layout != nullptr && fmt->size() == n_layers;
-    put<uint32_t>(tx_, layers ? 1 : 0);
+    const float swiglu_lim = strata::kernels::expert_swiglu_limit();
+    const float relu_lim = strata::kernels::expert_relu_clamp();
+    const bool clamps = layers && (swiglu_lim > 0.0f || relu_lim > 0.0f);
+    put<uint32_t>(tx_, (layers ? 1u : 0u) | (clamps ? 2u : 0u));
     const platform::Sha256Digest none{};
     for (const uint8_t b : layout != nullptr ? *layout : none) put<uint8_t>(tx_, b);
     for (size_t l = 0; layers && l < fmt->size(); ++l) {
         const cpu::NativeFmt& f = (*fmt)[l];
-        put<int32_t>(tx_, f.gu_type);
+        put<int32_t>(tx_, f.no_gate ? -1 : f.gu_type);
         put<int32_t>(tx_, f.up_type);
         put<int32_t>(tx_, f.d_type);
         put<uint32_t>(tx_, (uint32_t) f.n_ff);
+    }
+    if (clamps) {
+        put<float>(tx_, swiglu_lim);
+        put<float>(tx_, relu_lim);
     }
     Header h;
     if (!send_msg(sock_, tx_, Msg::Hello, 0, err) || !recv_msg(sock_, h, rx_, err)) {
@@ -737,10 +745,12 @@ private:
 }  // namespace
 
 bool Worker::take_layout(const uint8_t* p, size_t n, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert,
-                         const uint8_t* fingerprint, std::string& err) {
+                         uint32_t flags, const uint8_t* fingerprint, std::string& err) {
+    const bool has_clamps = (flags & 2u) != 0;
+    const size_t want_n = (size_t) n_layers * 16 + (has_clamps ? 8u : 0u);
     // the numbers come from the network: each one in its range before anything is sized by it
     if (n_embd == 0 || n_embd > 65536 || n_layers == 0 || n_layers > 4096 || n_expert == 0 || n_expert > 65535 ||
-        n != (size_t) n_layers * 16) {
+        n != want_n) {
         err = "this worker has no model files, and the host's layout is missing or malformed";
         return false;
     }
@@ -753,26 +763,35 @@ bool Worker::take_layout(const uint8_t* p, size_t n, uint32_t n_embd, uint32_t n
         r.get(up);
         r.get(down);
         r.get(ff);
+        const bool no_gate = gate < 0;
+        const int32_t gt = no_gate ? up : gate;
         // a type outside ggml's table, or one it has removed (a block of no size), would be read past or divided by
         const auto known = [](int32_t t) {
             return cpu::tq_supported(t) || (t >= 0 && t < GGML_TYPE_COUNT && ggml_blck_size((ggml_type) t) > 0 &&
                                             ggml_type_size((ggml_type) t) > 0);
         };
-        if (!known(gate) || !known(up) || !known(down) || ff == 0 || ff > cpu::kNativeMaxFF) {
+        if (!known(gt) || !known(up) || !known(down) || ff == 0 || ff > cpu::kNativeMaxFF) {
             err = "the host's layout is out of range";
             return false;
         }
-        if (!cpu::native_fmt(gate, down, n_embd, ff, f, err, up)) return false;
+        if (!cpu::native_fmt(gt, down, n_embd, ff, f, err, up, no_gate)) return false;
         if (f.act_bytes > cpu::kNativeActBytes || f.h_bytes > cpu::kNativeHBytes || f.bytes + 64 > kMaxPayload) {
             err = "the host's experts are larger than this worker takes";
             return false;
         }
+    }
+    float swiglu_lim = 0.0f, relu_lim = 0.0f;
+    if (has_clamps) {
+        r.get(swiglu_lim);
+        r.get(relu_lim);
     }
     const platform::Sha256Digest mine = layout_fingerprint(fmt);
     if (std::memcmp(mine.data(), fingerprint, 32) != 0) {
         err = "this worker lays the host's expert formats out differently (another build?)";
         return false;
     }
+    strata::kernels::expert_swiglu_set_limit(swiglu_lim);
+    strata::kernels::expert_relu_set_clamp(relu_lim);
     if (!cfg_.configure(fmt, n_expert, err)) return false;
     cfg_.fmt = std::move(fmt);
     cfg_.n_layers = (int) n_layers;
@@ -839,7 +858,7 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
             }
             if (cfg_.configure) {
                 if (greeted) { err = "a second Hello"; send_error(s, h.window, err); return false; }
-                if ((flags & 1u) == 0 || !take_layout(r.p + r.o, r.n - r.o, n_embd, n_layers, n_expert, lp, err)) {
+                if ((flags & 1u) == 0 || !take_layout(r.p + r.o, r.n - r.o, n_embd, n_layers, n_expert, flags, lp, err)) {
                     if (err.empty()) err = "this worker has no model files, and the host's experts cannot be sent to it";
                     send_error(s, h.window, err);
                     return false;
@@ -1138,7 +1157,8 @@ bool Worker::compute(uint32_t layer, int64_t n_tok, const float* x, const uint8_
         const uint16_t e = entries[(size_t) order[(size_t) i]].expert;
         const uint8_t* zp[3] = {nullptr, nullptr, nullptr};
         const bool zc = f.tail_off == 0 && cfg_.blob_roles && cfg_.blob_roles(layer, e, zp);
-        const uint8_t* blob = zc ? zp[0] : cfg_.blob(layer, e);
+        const uint8_t* zbase = f.no_gate ? zp[1] : zp[0];
+        const uint8_t* blob = zc ? zbase : cfg_.blob(layer, e);
         if (blob == nullptr) {
             err = "layer " + std::to_string(layer) + " expert " + std::to_string(e) + " is not held by this worker";
             return false;
@@ -1146,8 +1166,8 @@ bool Worker::compute(uint32_t layer, int64_t n_tok, const float* x, const uint8_
         const cpu::NativeFmt* job_fmt = nullptr;
         if (zc) {
             cpu::NativeFmt& zf = zc_fmts_.emplace_back(f);
-            zf.up_off = (size_t) ((uintptr_t) zp[1] - (uintptr_t) zp[0]);
-            zf.down_off = (size_t) ((uintptr_t) zp[2] - (uintptr_t) zp[0]);
+            zf.up_off = f.no_gate ? 0 : (size_t) ((uintptr_t) zp[1] - (uintptr_t) zbase);
+            zf.down_off = (size_t) ((uintptr_t) zp[2] - (uintptr_t) zbase);
             job_fmt = &zf;
         }
         int64_t j = i;

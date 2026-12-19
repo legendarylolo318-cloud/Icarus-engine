@@ -2787,7 +2787,7 @@ bool PlainModel::connect_net_experts(std::string& err) {
     if (dense_) { err = "plain model: --net-experts: this model has no routed experts"; return false; }
     auto net = std::make_shared<NetGroup>();
     std::string why;
-    if (!net->open(opt_.net_experts, (uint32_t) spec_.n_embd, (uint32_t) n_moe_, (uint32_t) spec_.n_expert,
+    if (!net->open(opt_.net_experts, (uint32_t) spec_.moe_embd(), (uint32_t) n_moe_, (uint32_t) spec_.n_expert,
                    !opt_.net_experts_fp32, why, opt_.net_experts_insecure)) {
         err = "plain model: --net-experts: " + why;
         return false;

@@ -1608,6 +1608,7 @@ bool FileExpertSource::mapped_roles(int64_t layer, int64_t expert, const uint8_t
         return false;
     for (int r = 0; r < 3; ++r) {
         const size_t i = (size_t) (3 * layer + r);
+        if (role_bytes_[i] == 0) { p[r] = nullptr; continue; }
         if (role_ptr_[i] == nullptr) return false;
         p[r] = role_ptr_[i] + (size_t) ((uint64_t) expert * role_bytes_[i]);
     }
