@@ -2116,6 +2116,27 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
             std::iota(remaining.begin(), remaining.end(), 0);
             std::vector<std::vector<std::pair<int32_t, int32_t>>> plan;
             build_plan(0, remaining, plan);
+            if (!spares_.empty()) {   // the second copies, each to the worker with the most room left
+                constexpr int64_t kSlack = 512ll << 20;
+                std::vector<int64_t> left(w_.size(), 0);
+                for (size_t i = 0; i < w_.size(); ++i) {
+                    if (!w_[i]->online()) continue;
+                    left[i] = (int64_t) w_[i]->room() - kSlack;
+                    for (const auto& [l, e] : plan[i]) left[i] -= (int64_t) lay.blob_bytes(l, e);
+                }
+                int64_t n = 0, bytes = 0;
+                for (const auto& [l, e] : spares_) {
+                    const size_t i = (size_t) (std::max_element(left.begin(), left.end()) - left.begin());
+                    const int64_t b = (int64_t) lay.blob_bytes(l, e);
+                    if (left[i] < b) break;
+                    plan[i].emplace_back(l, e);
+                    left[i] -= b;
+                    bytes += b;
+                    ++n;
+                }
+                std::fprintf(stderr, "icarus: second copies of %lld of this machine's experts on the workers (%.2f GiB)\n",
+                             (long long) n, (double) bytes / 1073741824.0);
+            }
 
             std::string summary;
             for (size_t i = 0; i < w_.size(); ++i) {
@@ -2354,49 +2375,46 @@ bool NetGroup::run_prefill(int64_t layer, const float* x, int64_t n_tok, const s
         const int64_t t = items[i].tok;
         if (t >= 0 && t < n_tok) by_chunk[(size_t) (t / chunk)].push_back(i);
     }
+    // Each worker goes through the chunks at its own pace, on a thread of its own: with every chunk awaited from all of
+    // them, each one cost its slowest worker's time, and the slowest changes from chunk to chunk.
     const size_t W = w_.size();
-    std::vector<std::vector<net::Entry>> w_entries(W);
-    std::vector<std::vector<float*>> w_outs(W);
-    std::vector<std::vector<size_t>> w_idx(W);
-    std::vector<uint8_t> started(W, 0);
-    for (size_t c = 0; c < n_chunks; ++c) {
-        if (by_chunk[c].empty()) continue;
-        const int64_t t0 = (int64_t) c * chunk;
-        const int64_t nt = std::min(chunk, n_tok - t0);
-        for (size_t wi = 0; wi < W; ++wi) {
-            w_entries[wi].clear();
-            w_outs[wi].clear();
-            w_idx[wi].clear();
-            started[wi] = 0;
-        }
-        // Sort chunk indices by (expert, tok) for deterministic FP32 accumulation order in Reply::Sum.
-        auto& ci = by_chunk[c];
+    for (auto& ci : by_chunk)   // by (expert, tok), for a deterministic FP32 accumulation order in Reply::Sum
         std::stable_sort(ci.begin(), ci.end(), [&](size_t a, size_t b) {
             if (items[a].expert != items[b].expert) return items[a].expert < items[b].expert;
             return items[a].tok < items[b].tok;
         });
-        for (size_t idx : ci) {
-            const PrefillItem& it = items[idx];
-            for (size_t wi = 0; wi < W; ++wi) {
-                if (w_[wi]->holds(layer, it.expert)) {
-                    w_entries[wi].push_back({(uint16_t) (it.tok - t0), (uint16_t) it.expert, it.weight});
-                    w_outs[wi].push_back(it.out);
-                    w_idx[wi].push_back(idx);
-                    break;
-                }
-            }
-        }
+    std::vector<int32_t> owner(items.size(), -1);   // the first worker that holds the expert, as ever
+    for (size_t i = 0; i < items.size(); ++i)
+        for (size_t wi = 0; wi < W && owner[i] < 0; ++wi)
+            if (w_[wi]->holds(layer, items[i].expert)) owner[i] = (int32_t) wi;
+    auto run = [&](size_t wi) {
+        std::vector<net::Entry> entries;
+        std::vector<float*> outs;
+        std::vector<size_t> idx;
         std::string werr;
-        for (size_t wi = 0; wi < W; ++wi)
-            if (!w_entries[wi].empty() &&
-                w_[wi]->begin_prefill(layer, x + t0 * H, nt, w_entries[wi], w_outs[wi], use_sum, werr))
-                started[wi] = 1;
-        for (size_t wi = 0; wi < W; ++wi) {
-            if (!started[wi]) continue;
-            if (w_[wi]->finish_prefill(werr)) {
-                for (size_t idx : w_idx[wi]) done[idx] = 1;
+        for (size_t c = 0; c < n_chunks; ++c) {
+            const int64_t t0 = (int64_t) c * chunk, nt = std::min(chunk, n_tok - t0);
+            entries.clear();
+            outs.clear();
+            idx.clear();
+            for (size_t i : by_chunk[c]) {
+                if (owner[i] != (int32_t) wi) continue;
+                const PrefillItem& it = items[i];
+                entries.push_back({(uint16_t) (it.tok - t0), (uint16_t) it.expert, it.weight});
+                outs.push_back(it.out);
+                idx.push_back(i);
             }
+            if (entries.empty() || !w_[wi]->begin_prefill(layer, x + t0 * H, nt, entries, outs, use_sum, werr) ||
+                !w_[wi]->finish_prefill(werr))
+                continue;
+            for (size_t i : idx) done[i] = 1;
         }
+    };
+    {
+        std::vector<std::thread> threads;
+        for (size_t wi = 1; wi < W; ++wi) threads.emplace_back(run, wi);
+        run(0);
+        for (std::thread& t : threads) t.join();
     }
     if (timing) {
         const double wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_all).count();

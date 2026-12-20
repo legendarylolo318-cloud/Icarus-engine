@@ -24,11 +24,12 @@ inline constexpr size_t kNativeActBytes = 8192;
 struct alignas(64) NativeAct {
     uint8_t bytes[kNativeActBytes];
 };
-/// Bytes of the largest quantized down activation (NemoChonk: 4096 as Q8_0: 128 x 34 = 4352, Q8_K: 16 x 292 = 4672,
-/// BF16: 8192).
-inline constexpr size_t kNativeHBytes = 8192;
-/// The widest expert intermediate a native layer may have (NemoChonk: 4096); the pool's row buffers are this wide.
-inline constexpr int64_t kNativeMaxFF = 4096;
+/// The widest expert intermediate a native layer may have (NemoChonk-Nano: 4096, NemoChonk-Flash: 7168); the pool's row
+/// buffers are this wide.
+inline constexpr int64_t kNativeMaxFF = 8192;
+/// Bytes of the largest quantized down activation, kNativeMaxFF values as BF16 (as Q8_0: 256 x 34 = 8704, Q8_K:
+/// 32 x 292 = 9344).
+inline constexpr size_t kNativeHBytes = (size_t) kNativeMaxFF * 2;
 
 /// One layer's native expert geometry.
 struct NativeFmt {
@@ -64,6 +65,9 @@ struct NativeFmt {
     bool no_gate = false;
     /// The gate/up rows, the down rows, with their codebook entries written out (iq_pack.hpp), gu_row / d_row apart.
     bool gu_packed = false, d_packed = false;
+    /// The down matrix of an ungated expert by columns, in tiles of 64 rows (iq_pack_down_sparse): d_row is a row's
+    /// share of its tile, and the rows are computed a whole tile at a time.
+    bool d_sparse = false;
     size_t sc_off = 0;
     float p2[3][4] = {};
 };

@@ -27,6 +27,7 @@
 #include "ggml-cpu.h"
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <mutex>
@@ -188,6 +189,10 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     f.act_bytes = gu_type == 42 ? sizeof(ActQ) : ggml_row_size(vdt_g, n_embd);
     if (gu_type == 42 && n_embd > H) {
         err = "native experts: a Q2_0 layer wider than the ActQ";
+        return false;
+    }
+    if (d_type == 42 && n_ff > H && !canon_layer(f)) {   // the pool quantizes the down activation into an ActQ too
+        err = "native experts: Q2_0 down rows wider than the ActQ";
         return false;
     }
     f.h_bytes = ggml_row_size(vdt_d, n_ff);
@@ -436,6 +441,13 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
         return;
     }
 
+    if (f.gu_packed && f.no_gate) {
+        iq_pack_rows(f.up_type < 0 ? f.gu_type : f.up_type, blob + f.up_off, f.up_row, (int) f.n_embd, act, nt, ff, r0, r1);
+        const float rlim = expert_relu_clamp();
+        for (int t = 0; t < nt; ++t)
+            for (int r = r0; r < r1; ++r) ff[t][r] = relu_clamp_sqr_host(ff[t][r], rlim);
+        return;
+    }
     if (f.gu_packed) {
         thread_local float ub[MAXT][kNativeMaxFF];
         float* up[MAXT] = {};
@@ -594,6 +606,10 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
         return;
     }
 
+    if (f.d_sparse) {
+        iq_pack_down_sparse(blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
+        return;
+    }
     if (f.d_packed) {
         iq_pack_rows(f.d_type, blob + f.down_off, f.d_row, (int) f.n_ff, hq, nt, out, r0, r1);
         return;

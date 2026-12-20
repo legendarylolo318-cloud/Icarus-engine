@@ -4237,7 +4237,26 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     const bool stats = ts.on && n_tok == 1;
     if (stats) {
         if (d.net != nullptr) ts.before = d.net->stats();
-        if (ts.last_layer + 1 == d.layers || (d.layers == 0 && ts.last_layer > 0)) ts.gap += ms_between(ts.last, c0);
+        if (ts.last_layer + 1 == d.layers || (d.layers == 0 && ts.last_layer > 0)) {
+            const double gap = ms_between(ts.last, c0);
+            ts.gap += gap;
+            // XESTRATA_TIER_TRACE=1: each token's own gaps and its longest one
+            static const bool trace = strata::env_get("TIER_TRACE") != nullptr;
+            if (trace) {
+                static double sum = 0, longest = 0, net0 = 0, run0 = 0;
+                static int64_t at = 0, token = 0;
+                if (d.layers == 0) {
+                    std::fprintf(stderr, "icarus tier trace: token %lld: gaps %.1f ms, the longest %.1f before layer %lld; "
+                                 "CPU experts %.1f, workers %.1f\n", (long long) token++, sum, longest, (long long) at,
+                                 ts.run - run0, ts.net - net0);
+                    sum = longest = 0;
+                    net0 = ts.net;
+                    run0 = ts.run;
+                }
+                sum += gap;
+                if (gap > longest) { longest = gap; at = d.layers; }
+            }
+        }
     }
     pt("begun");
     expert_pool_count(d, ids, n_tok, k);

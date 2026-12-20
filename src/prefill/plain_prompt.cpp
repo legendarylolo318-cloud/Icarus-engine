@@ -575,6 +575,66 @@ bool tables_up(std::initializer_list<k::MappedCopy> cs, strata::gpu::Stream s) {
 }
 }  // namespace
 
+// A prompt's experts that only the network workers hold: a worker computes every row of one, the GPU reads it from the
+// files once for all of them.  So the experts with the most rows of the worker that would end last are read here
+// instead, one at a time, until the reads would end after the workers.  By the times of the layers before, and typical
+// ones for the first.  XESTRATA_PROMPT_STREAM=0: the workers compute all they hold.
+// (NemoChonk-Flash-422B IQ2_XXS over five machines: a 2,645-token prompt's layers have about 50 rows an expert.)
+std::vector<int32_t> PlainModel::prompt_stream_pick(int64_t ml, const std::vector<int32_t>& count,
+                                                    const std::vector<int32_t>& held, int64_t here_n) const {
+    static const bool on = [] {
+        const char* v = strata::env_get("PROMPT_STREAM");
+        return v == nullptr || std::strtol(v, nullptr, 10) != 0;
+    }();
+    std::vector<int32_t> out;
+    if (!on || held.empty()) return out;
+    const auto row_ms = [&](size_t i) { return i < net_row_ms_.size() && net_row_ms_[i] > 0 ? net_row_ms_[i] : 0.3; };
+    const double read = prompt_read_ms_ > 0 ? prompt_read_ms_
+                                            : (double) k::cpu::expert_layout().blob_bytes(ml) / 2.0e6;   // 2 GB/s
+    struct Worker { double ms = 0; std::vector<int32_t> experts; };
+    std::vector<Worker> w(net_->size());
+    for (int32_t e : held)
+        for (size_t i = 0; i < w.size(); ++i)
+            if (net_->at(i).holds(ml, e)) {
+                w[i].ms += count[(size_t) e] * row_ms(i);
+                if (src_->transient(ml, e)) w[i].experts.push_back(e);
+                break;
+            }
+    for (Worker& x : w)
+        std::stable_sort(x.experts.begin(), x.experts.end(),
+                         [&](int32_t a, int32_t b) { return count[(size_t) a] < count[(size_t) b]; });
+    double here = (double) here_n * prompt_local_ms_;
+    for (;;) {
+        const size_t i = (size_t) (std::max_element(w.begin(), w.end(), [](const Worker& a, const Worker& b) {
+                                       return a.ms < b.ms;
+                                   }) - w.begin());
+        if (w[i].experts.empty() || here + read >= w[i].ms) return out;
+        const int32_t e = w[i].experts.back();
+        w[i].experts.pop_back();
+        w[i].ms -= count[(size_t) e] * row_ms(i);
+        here += read;
+        out.push_back(e);
+    }
+}
+
+PlainModel::PromptNetTimes PlainModel::prompt_net_times() const {
+    PromptNetTimes t;
+    for (const NetExperts::Stats& s : net_->stats()) t.emplace_back(s.entries, s.worker_ms);
+    return t;
+}
+
+void PlainModel::prompt_stream_times(const PromptNetTimes& before, double ms, int64_t here_n, int64_t streamed) {
+    const auto follow = [](double& v, double x) { v = v > 0 ? 0.6 * v + 0.4 * x : x; };
+    const PromptNetTimes now = prompt_net_times();
+    net_row_ms_.resize(now.size(), 0.0);
+    for (size_t i = 0; i < now.size() && i < before.size(); ++i)
+        if (now[i].first > before[i].first && now[i].second > before[i].second)
+            follow(net_row_ms_[i], (now[i].second - before[i].second) / (double) (now[i].first - before[i].first));
+    const double here = (double) here_n * prompt_local_ms_;
+    if (streamed == 0 && here_n > 0) follow(prompt_local_ms_, ms / (double) here_n);
+    else if (streamed > 0 && ms > here) follow(prompt_read_ms_, (ms - here) / (double) streamed);
+}
+
 bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large_share, int64_t max_cpu, int32_t* routes,
                                 const std::function<void(int)>& mark, PromptRouted& st, std::string& err) {
     PromptBufs& P = pb_;
@@ -626,12 +686,24 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
     // of at most MAXT rows each.
     std::vector<char> on_cpu((size_t) E, 0);
     std::vector<int32_t> cpu_experts, net_experts;
+    std::vector<char> streamed((size_t) E, 0);   // experts a worker holds, read from the files for the GPU
+    int64_t n_streamed = 0, missed_here = 0;
     if (net_on) {
         for (int64_t e = 0; e < E; ++e)
-            if (count[(size_t) e] > 0 && res_[(size_t) (ml * E + e)] < 0 && net_->holds(ml, (int32_t) e)) {
+            if (count[(size_t) e] > 0 && res_[(size_t) (ml * E + e)] < 0 && !src_->has_resident(ml, e) &&
+                net_->holds(ml, (int32_t) e)) {
                 on_cpu[(size_t) e] = 1;
                 net_experts.push_back((int32_t) e);
             }
+        if (!k::exact_sums()) {   // which of them this GPU reads from the drive instead depends on times
+            missed_here = routed - (int64_t) net_experts.size();
+            for (int32_t e : prompt_stream_pick(ml, count, net_experts, missed_here)) {
+                on_cpu[(size_t) e] = 0;
+                streamed[(size_t) e] = 1;
+                ++n_streamed;
+            }
+            std::erase_if(net_experts, [&](int32_t e) { return streamed[(size_t) e] != 0; });
+        }
     }
     if (cpu_share && f.gu_type != 42) {
         int64_t hits = 0;
@@ -677,13 +749,16 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
     size_t nf = 0;   // experts' first nf: the fusable
     {
         int32_t at = 0;
-        for (int pass = 0; pass < 3; ++pass)
+        // (the streamed ones the GPU's last: they are read while it computes the others)
+        auto pass_of = [&](int64_t e) {
+            return on_cpu[(size_t) e] != 0 ? 3 : streamed[(size_t) e] != 0 ? 2 : fusable(e) ? 0 : 1;
+        };
+        for (int pass = 0; pass < 4; ++pass)
             for (int64_t e = 0; e < E; ++e)
-                if (count[(size_t) e] > 0 && (pass == 2 ? on_cpu[(size_t) e] != 0
-                                                        : on_cpu[(size_t) e] == 0 && fusable(e) == (pass == 0))) {
+                if (count[(size_t) e] > 0 && pass_of(e) == pass) {
                     start[(size_t) e] = at;
                     at += count[(size_t) e];
-                    if (pass < 2) experts.push_back((int32_t) e);
+                    if (pass < 3) experts.push_back((int32_t) e);
                     if (pass == 0) ++nf;
                 }
         for (int32_t e : experts) gpu_rows += count[(size_t) e];
@@ -701,8 +776,30 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
     int64_t nb = 0;
     for (int32_t e : experts) P.h_bounds[nb++] = start[(size_t) e];
     P.h_bounds[nb] = (int32_t) gpu_rows;
+    // the FP16 path's groups (the fusable experts', then the others'): at most kIqGemmGroup or kGroup experts and
+    // P.group_rows rows (an expert has at most T), with each group's bounds from its first row, as the intermediates
+    // hold one group's rows
+    struct Group { size_t at; int n; int64_t r0, rows, maxr; int32_t tab; };
+    std::vector<Group> groups;
+    int32_t ntab = 0;
+    for (size_t g0 = 0; !use_mmq && g0 < experts.size();) {
+        const size_t end = g0 < nf ? nf : experts.size(), most = g0 < nf ? (size_t) k::kIqGemmGroup
+                                                                        : (size_t) PromptBufs::kGroup;
+        Group g{g0, 0, P.h_bounds[g0], 0, 0, ntab};
+        P.h_rbounds[ntab++] = 0;
+        while (g0 < end && (size_t) g.n < most) {
+            const int64_t c = count[(size_t) experts[g0]];
+            if (g.n > 0 && g.rows + c > P.group_rows) break;
+            g.rows += c;
+            g.maxr = std::max(g.maxr, c);
+            P.h_rbounds[ntab++] = (int32_t) g.rows;
+            ++g.n;
+            ++g0;
+        }
+        groups.push_back(g);
+    }
     if (!tables_up({{P.src, P.h_src, T * K}, {use_mmq ? P.entry : P.slot, use_mmq ? P.h_entry : P.h_slot, T * K},
-                    {P.bounds, P.h_bounds, nb + 1}}, cs)) {
+                    {P.bounds, P.h_bounds, nb + 1}, {P.rbounds, P.h_rbounds, use_mmq ? 1 : std::max<int64_t>(ntab, 1)}}, cs)) {
         err = std::string("plain prompt: the groups: ") + strata::gpu::last_error();
         return false;
     }
@@ -713,6 +810,8 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
     std::vector<uint8_t> net_done;
     std::string net_err;
     std::future<bool> net_fut;
+    const PromptNetTimes net_before = net_on ? prompt_net_times() : PromptNetTimes();
+    const auto t_products = std::chrono::steady_clock::now();
     if (!net_experts.empty()) {
         int64_t total_net_rows = 0;
         for (int32_t e : net_experts) total_net_rows += count[(size_t) e];
@@ -770,7 +869,25 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
                 if (missed++ % PromptBufs::kGroup == 0) ahead.emplace_back();
                 if (src_->transient(ml, e)) ahead.back().push_back(e);
             }
+    } else if (net_on) {   // the FP16 path's groups, those with experts to read one after another
+        for (const Group& g : groups) {
+            std::vector<int64_t> read;
+            for (size_t j = g.at; j < g.at + (size_t) g.n; ++j)
+                if (res_[(size_t) (ml * E + experts[j])] < 0 && src_->transient(ml, experts[j])) read.push_back(experts[j]);
+            if (!read.empty()) ahead.push_back(std::move(read));
+        }
     }
+    // the FP16 path's reads: up to kReads groups beside each other, so that the drive is not left idle at a group's end
+    constexpr size_t kReads = 3;
+    std::vector<std::future<void>> reads;
+    size_t next_read = 0;
+    auto read_to = [&](size_t end) {
+        while (reads.size() < std::min(end, ahead.size()))
+            reads.push_back(std::async(std::launch::async, [this, ml, &ahead, i = reads.size()] {
+                src_->prefetch(ml, ahead[i].data(), (int64_t) ahead[i].size());
+            }));
+    };
+    if (!use_mmq) read_to(kReads);
     std::future<void> fetch;
     auto fetch_group = [&](size_t i) {
         if (i < ahead.size() && !ahead[i].empty())
@@ -778,7 +895,7 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
                 src_->prefetch(ml, ahead[i].data(), (int64_t) ahead[i].size());
             });
     };
-    fetch_group(0);
+    if (use_mmq) fetch_group(0);
     // int8: as many experts a launch as the staging lets (those in VRAM read where they lie, kGroup from
     // RAM at most), gate/up, the SwiGLU, its rows to int8, down
     // a transient source's blobs through pinned host memory (h_stage's halves, as the device staging's) with the copies
@@ -889,28 +1006,32 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
     const bool il = P.int8 && !no_gate && !k::cpu::native_mixed_gu(f) && N % 256 == 0;
     // the fusable experts, kIqGemmGroup a launch, from their cache slots
     std::vector<const void*> fgu, fd;
-    for (size_t j0 = 0; !use_mmq && j0 < nf; j0 += (size_t) k::kIqGemmGroup) {
-        const size_t j1 = std::min(nf, j0 + (size_t) k::kIqGemmGroup);
+    for (const Group& g : groups) {
+        if (g.at >= nf) break;
         fgu.clear();
         fd.clear();
-        int64_t maxr = 0;
-        for (size_t j = j0; j < j1; ++j) {
-            const int32_t e = experts[j];
-            const uint8_t* blob = cache_.device_slot(res_[(size_t) (ml * E + e)]);
+        for (size_t j = g.at; j < g.at + (size_t) g.n; ++j) {
+            const uint8_t* blob = cache_.device_slot(res_[(size_t) (ml * E + experts[j])]);
             fgu.push_back(blob);
             fd.push_back(blob + f.down_off);
-            maxr = std::max<int64_t>(maxr, count[(size_t) e]);
         }
-        const int G = (int) (j1 - j0);
-        const int64_t r0 = P.h_bounds[j0], r1 = P.h_bounds[j1];
-        k::iq_gemm_grouped_f16(f.gu_type, P.xs16, fgu.data(), il ? FF : 0, P.gu, 2 * FF, P.bounds + j0, G, maxr, 2 * FF,
-                               N, cs);
-        prefill::mmq::swiglu(P.gu + r0 * 2 * FF, P.hh + r0 * FF, r1 - r0, FF, il, cs);
-        kernels::f32_to_f16_bulk(P.hh + r0 * FF, P.h16 + r0 * FF, (r1 - r0) * FF, cs);
-        k::iq_gemm_grouped_f16(f.d_type, P.h16, fd.data(), 0, P.dm, N, P.bounds + j0, G, maxr, N, FF, cs);
+        const int32_t* bnd = P.rbounds + g.tab;
+        k::iq_gemm_grouped_f16(f.gu_type, P.xs16 + g.r0 * N, fgu.data(), il ? FF : 0, P.gu, 2 * FF, bnd, g.n, g.maxr,
+                               2 * FF, N, cs);
+        prefill::mmq::swiglu(P.gu, P.hh, g.rows, FF, il, cs);
+        kernels::f32_to_f16_bulk(P.hh, P.h16, g.rows * FF, cs);
+        k::iq_gemm_grouped_f16(f.d_type, P.h16, fd.data(), 0, P.dm + g.r0 * N, N, bnd, g.n, g.maxr, N, FF, cs);
     }
-    for (size_t g0 = nf; !use_mmq && g0 < experts.size(); g0 += PromptBufs::kGroup) {
-        const int G = (int) std::min<size_t>(PromptBufs::kGroup, experts.size() - g0);
+    for (const Group& g : groups) {
+        if (g.at < nf) continue;
+        const size_t g0 = g.at;
+        const int G = g.n;
+        if (next_read < ahead.size() && std::any_of(experts.begin() + (std::ptrdiff_t) g0,
+                                                    experts.begin() + (std::ptrdiff_t) g0 + G,
+                                                    [&](int32_t e) { return e == (int32_t) ahead[next_read][0]; })) {
+            reads[next_read].wait();   // this group's experts are assembled
+            read_to(++next_read + kReads);
+        }
         if (transient && !strata::gpu::stream_sync(cs)) {   // the staging's last readers are done
             err = std::string("plain prompt: ") + strata::gpu::last_error();
             return false;
@@ -946,21 +1067,20 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
             }
             k::dequant_f16(f.d_type, blob + f.down_off, 0, N, FF, dqd, cs);
         }
-        const int32_t* hbnd = P.h_bounds + g0;
-        const int32_t* dbnd = P.bounds + g0;
-        const int64_t r0 = hbnd[0], r1 = hbnd[G];
+        const int32_t* hbnd = P.h_rbounds + g.tab;
+        const int32_t* dbnd = P.rbounds + g.tab;
+        const uint16_t* xs = P.xs16 + g.r0 * N;
+        float* dm = P.dm + g.r0 * N;
         // the launch for the group's own largest expert (Qwen3.8-Flash-Next's): the layer's largest padded every group
-        int64_t maxr = 0;
-        for (int q = 0; q < G; ++q) maxr = std::max<int64_t>(maxr, count[(size_t) experts[g0 + (size_t) q]]);
         const int64_t up_w = no_gate ? FF : 2 * FF;
-        if (!prefill::Gemm::f16_groups(P.xs16, P.dq_gu, P.gu_elems, P.gu, hbnd, G, up_w, N, cs))
-            k::xmx_gemm_grouped(P.xs16, P.dq_gu, P.gu_elems, P.gu, dbnd, G, maxr, up_w, N, cs);
+        if (!prefill::Gemm::f16_groups(xs, P.dq_gu, P.gu_elems, P.gu, hbnd, G, up_w, N, cs))
+            k::xmx_gemm_grouped(xs, P.dq_gu, P.gu_elems, P.gu, dbnd, G, g.maxr, up_w, N, cs);
         // h = silu(gate) * up (or clamped ReLU^2 for ungated), then FP16 for the down product
-        if (no_gate) prefill::mmq::relu_clamp_sqr(P.gu + r0 * FF, P.hh + r0 * FF, r1 - r0, FF, k::expert_relu_clamp(), cs);
-        else prefill::mmq::swiglu(P.gu + r0 * 2 * FF, P.hh + r0 * FF, r1 - r0, FF, il, cs);
-        kernels::f32_to_f16_bulk(P.hh + r0 * FF, P.h16 + r0 * FF, (r1 - r0) * FF, cs);
-        if (!prefill::Gemm::f16_groups(P.h16, P.dq_d, P.d_elems, P.dm, hbnd, G, N, FF, cs))
-            k::xmx_gemm_grouped(P.h16, P.dq_d, P.d_elems, P.dm, dbnd, G, maxr, N, FF, cs);
+        if (no_gate) prefill::mmq::relu_clamp_sqr(P.gu, P.hh, g.rows, FF, k::expert_relu_clamp(), cs);
+        else prefill::mmq::swiglu(P.gu, P.hh, g.rows, FF, il, cs);
+        kernels::f32_to_f16_bulk(P.hh, P.h16, g.rows * FF, cs);
+        if (!prefill::Gemm::f16_groups(P.h16, P.dq_d, P.d_elems, dm, hbnd, G, N, FF, cs))
+            k::xmx_gemm_grouped(P.h16, P.dq_d, P.d_elems, dm, dbnd, G, g.maxr, N, FF, cs);
     }
     mark(2);
     // routing entry i's output into row i, then the weighted sum (and the gated shared expert)
@@ -969,6 +1089,19 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
                        reinterpret_cast<uint8_t*>(P.parts), cs);
     if (!use_mmq && !cpu_experts.empty() && !prompt_cpu_experts(ml, cpu_experts, count, start, err))
         return false;
+    if (net_on) {   // the times prompt_stream_pick shares the next layer out by
+        if (!strata::gpu::stream_sync(cs)) {
+            err = std::string("plain prompt: ") + strata::gpu::last_error();
+            return false;
+        }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_products).count();
+        if (net_fut.valid()) net_fut.wait();
+        prompt_stream_times(net_before, ms, missed_here, n_streamed);
+        static const bool timing = strata::env_get("NET_PREFILL_TIMING") != nullptr;
+        if (timing)
+            std::fprintf(stderr, "icarus plain: layer %lld: %lld experts streamed, the GPU's done in %.1f ms (an expert read "
+                         "%.2f)\n", (long long) ml, (long long) n_streamed, ms, prompt_read_ms_);
+    }
     if (net_fut.valid()) {
         net_fut.get();
         // Fallback on local CPU pool for any rows whose network worker dropped mid-prompt.

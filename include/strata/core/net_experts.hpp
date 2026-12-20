@@ -532,6 +532,9 @@ public:
     bool configured() const { return !w_.empty(); }
     bool online() const;   ///< one of them at least
     bool holds(int64_t layer, int32_t expert) const;
+    /// Experts of this machine the workers hold a second copy of, in this order, in the RAM the others leave free: one
+    /// can then give its place here to another without having to be read from the files afterwards.  Before assign.
+    void set_spares(std::vector<std::pair<int32_t, int32_t>> spares) { spares_ = std::move(spares); }
     /// As NetExperts::assign, worker by worker, each what the ones before it do not hold.  `change` gets whether any is online.
     bool assign(const std::vector<std::pair<int32_t, int32_t>>& ranked, const std::function<bool(int64_t, int64_t)>& local,
                 int64_t& held, std::string& err, NetExperts::BlobFn blob = {}, NetExperts::ChangeFn change = {});
@@ -570,6 +573,7 @@ private:
     std::string combined() const;
     std::vector<std::unique_ptr<NetExperts>> w_;
     std::vector<std::string> address_;
+    std::vector<std::pair<int32_t, int32_t>> spares_;
     std::vector<uint8_t> failed_;
     std::vector<int32_t> kind_;
     std::mutex say_mu_;                       ///< the watchers' threads, one a worker

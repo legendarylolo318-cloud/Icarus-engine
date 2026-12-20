@@ -16,6 +16,7 @@
 #include "ggml.h"
 #include "ggml-cpu.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -33,7 +34,7 @@ struct Pair { int gu, down; };
 // every type written out, and a down part that stays as it is
 constexpr Pair kPairs[] = {{GGML_TYPE_IQ1_S, GGML_TYPE_IQ2_XXS}, {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS},
                            {GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS}, {GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S},
-                           {GGML_TYPE_IQ2_XXS, GGML_TYPE_Q2_K}};
+                           {GGML_TYPE_IQ2_XXS, GGML_TYPE_Q2_K}, {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XXS}};
 
 // random codes with scales that are numbers: ggml's first two bytes of each of these blocks are the FP16 scale (Q2_K:
 // its last four, two scales)
@@ -65,11 +66,15 @@ double worst(const std::vector<float>& a, const std::vector<float>& b) {
     return std::isfinite(d2) && std::isfinite(r2) && r2 > 0 ? std::sqrt(d2 / r2) : 1e9;
 }
 
-int pool_bench(int workers, double gap_ms) {
+// `ungated`: NemoChonk's experts (up and down, clamped squared ReLU) instead of a gated layer's; `nt` tokens each
+int pool_bench(int workers, double gap_ms, bool ungated, int n_exp) {
     cpu::NativeFmt f, p;
     std::string err;
-    if (!cpu::native_fmt(GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, 5120, 2304, f, err) || !cpu::iq_pack_fmt(f, p)) return 1;
-    constexpr size_t kBlobs = 12;
+    const int N = ungated ? 1536 : 5120, FF = ungated ? 7168 : 2304;
+    if (!(ungated ? cpu::native_fmt(GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XXS, N, FF, f, err, -1, true)
+                  : cpu::native_fmt(GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, N, FF, f, err)) || !cpu::iq_pack_fmt(f, p))
+        return 1;
+    constexpr size_t kBlobs = 48;   // past any cache
     const std::vector<uint8_t> blob = random_blob(f, 1);
     std::vector<uint8_t> raw, own(p.bytes * kBlobs + 31);
     uint8_t* const pb = (uint8_t*) (((uintptr_t) own.data() + 31) / 32 * 32);
@@ -78,7 +83,7 @@ int pool_bench(int workers, double gap_ms) {
         cpu::iq_pack_expert(f, p, blob.data(), pb + i * p.bytes);
     }
     cpu::ExpertPool pool(workers, /*pin=*/true);
-    std::vector<float> x(5120, 0.25f), out(5120);
+    std::vector<float> x((size_t) N, 0.25f), out((size_t) (N * n_exp));
     x[7] = 1.0f;
     cpu::NativeAct act;
     cpu::native_quant_act(f, x.data(), act.bytes);
@@ -86,18 +91,23 @@ int pool_bench(int workers, double gap_ms) {
         double sum = 0;
         constexpr int kCalls = 60;
         for (int i = 0; i < kCalls; ++i) {
-            cpu::ExpertJobMulti job;
-            job.blob = written ? pb + ((size_t) i % kBlobs) * p.bytes : raw.data() + ((size_t) i % kBlobs) * f.bytes;
-            job.fmt = written ? &p : nullptr;
-            job.nt = 1;
-            job.nact[0] = act.bytes;
-            job.out[0] = out.data();
+            std::vector<cpu::ExpertJobMulti> jobs((size_t) n_exp);
+            for (int e = 0; e < n_exp; ++e) {
+                cpu::ExpertJobMulti& job = jobs[(size_t) e];
+                const size_t at = (size_t) (i * n_exp + e) % kBlobs;
+                job.blob = written ? pb + at * p.bytes : raw.data() + at * f.bytes;
+                job.fmt = written ? &p : nullptr;
+                job.nt = 1;
+                job.nact[0] = act.bytes;
+                job.out[0] = out.data() + (size_t) (e * N);
+            }
             if (gap_ms > 0) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(gap_ms));
             const auto t0 = std::chrono::steady_clock::now();
-            pool.run_split_multi_native(f, &job, 1);
+            pool.run_split_multi_native(f, jobs.data(), n_exp);
             sum += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         }
-        std::printf("workers %d, gap %.1f ms, %s: %.2f ms an expert\n", workers, gap_ms, written ? "written out" : "as stored", sum / kCalls);
+        std::printf("workers %d, gap %.1f ms, %d experts a call, %s: %.3f ms an expert\n", workers, gap_ms, n_exp,
+                    written ? "written out" : "as stored", sum / kCalls / n_exp);
     }
     return 0;
 }
@@ -106,14 +116,17 @@ int pool_bench(int workers, double gap_ms) {
 int main(int argc, char** argv) {
     if (!cpu::cpu_avx_ok()) { std::printf("iq_pack_parity: no AVX, skipped\n"); return 77; }
     ggml_cpu_init();
-    if (argc > 3 && std::string(argv[1]) == "--pool") return pool_bench(std::atoi(argv[2]), std::atof(argv[3]));
+    if (argc > 3 && std::string(argv[1]) == "--pool")
+        return pool_bench(std::atoi(argv[2]), std::atof(argv[3]), argc > 4 && std::string(argv[4]) == "ungated",
+                          argc > 5 ? std::atoi(argv[5]) : 1);
     const bool bench = argc > 1 && std::string(argv[1]) == "--bench";
-    const int N = bench ? 5120 : 1024, FF = bench ? 2304 : 768;
     bool good = true;
+    for (const bool ungated : {false, true})
     for (const Pair& q : kPairs) {
+        const int N = !bench ? 1024 : ungated ? 1536 : 5120, FF = !bench ? 768 : ungated ? 7168 : 2304;
         cpu::NativeFmt f, p;
         std::string err;
-        if (!cpu::native_fmt(q.gu, q.down, N, FF, f, err) || !cpu::iq_pack_fmt(f, p)) {
+        if (!cpu::native_fmt(q.gu, q.down, N, FF, f, err, -1, ungated) || !cpu::iq_pack_fmt(f, p)) {
             std::printf("FAIL %d/%d: %s\n", q.gu, q.down, err.c_str());
             return 1;
         }
@@ -130,7 +143,7 @@ int main(int argc, char** argv) {
         std::vector<float> x((size_t) N), y((size_t) FF);
         for (int t = 0; t < T; ++t) {
             for (float& v : x) v = nd(rng);
-            for (float& v : y) v = nd(rng);
+            for (float& v : y) v = ungated ? std::max(0.f, nd(rng) - 0.88f) : nd(rng);   // (81% of them zero)
             cpu::native_quant_act(f, x.data(), act[(size_t) t].bytes);
             cpu::native_quant_h(f, y.data(), h[(size_t) t].bytes);
             ap[t] = act[(size_t) t].bytes;
@@ -143,9 +156,10 @@ int main(int argc, char** argv) {
         for (int t = 0; t < T; ++t) {
             for (int r = 0; r < FF; ++r) {
                 float a = 0, b = 0;
-                gdot(N, &a, 0, blob.data() + (size_t) r * f.gu_row, 0, ap[t], 0, 1);
+                if (!ungated) gdot(N, &a, 0, blob.data() + (size_t) r * f.gu_row, 0, ap[t], 0, 1);
                 gdot(N, &b, 0, blob.data() + f.up_off + (size_t) r * f.gu_row, 0, ap[t], 0, 1);
-                rg[(size_t) (t * FF + r)] = strata::kernels::swiglu_host(a, b, lim);
+                rg[(size_t) (t * FF + r)] = ungated ? strata::kernels::relu_clamp_sqr_host(b, strata::kernels::expert_relu_clamp())
+                                                      : strata::kernels::swiglu_host(a, b, lim);
             }
             for (int r = 0; r < N; ++r) ddot(FF, &rd[(size_t) (t * N + r)], 0, blob.data() + f.down_off + (size_t) r * f.d_row, 0, hp[t], 0, 1);
         }
@@ -159,7 +173,7 @@ int main(int argc, char** argv) {
             const double eg = worst(g, rg), ed = worst(d, rd);
             const bool ok = eg < 1e-5 && ed < 1e-5;
             good = good && ok;
-            std::printf("%s %-8s / %-8s nt %d: gate/up %.1e, down %.1e, %.2f times the bytes\n", ok ? "PASS" : "FAIL",
+            std::printf("%s%s %-8s / %-8s nt %d: gate/up %.1e, down %.1e, %.2f times the bytes\n", ok ? "PASS" : "FAIL", ungated ? " ungated" : "",
                         ggml_type_name((ggml_type) q.gu), ggml_type_name((ggml_type) q.down), nt, eg, ed,
                         (double) p.bytes / (double) f.bytes);
         }

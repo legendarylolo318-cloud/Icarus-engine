@@ -1938,7 +1938,9 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
                                                                 NH * HD, ZV, (uint64_t) s.moe_latent_size})
                                           : 0;
     const uint64_t max_in = std::max<uint64_t>({N, ZV, NH * HD, FS, FF, has_mtp_ ? 2 * N : 0, gw});
-    const uint64_t ME = (uint64_t) s.moe_embd();
+    const uint64_t ME = (uint64_t) s.moe_embd();   // the routed rows' width (a latent MoE's is below N)
+    // NemoChonk's blocks read none of the other plain models' attention and recurrence buffers (its own: nc_*)
+    const uint64_t pl = nemochonk_ ? 0 : 1;
     b.T = T;
     b.gu_elems = (int64_t) ((s.expert_no_gate() ? 1 : 2) * FF * ME);
     b.d_elems = (int64_t) (ME * FF);
@@ -1997,11 +1999,12 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
         at += n;
     };
     take(b.x, U * N * 4); take(b.hn, U * N * 4); take(b.mix, U * N * 4); take(b.x16, U * max_in * 2);
-    take(b.qkv, U * C * 4); take(b.z, U * ZV * 4); take(b.ab, U * 2 * HV * 4); take(b.gate, U * HV * 4);
-    take(b.beta, U * HV * 4); take(b.h, U * C * 4); take(b.y, U * ZV * 4); take(b.y16, U * ZV * 2);
-    take(b.qfull, U * QW * 4); take(b.qcur, U * NH * HD * 4); take(b.kraw, U * NKV * HD * 4);
-    take(b.kcur, U * NKV * HD * 4); take(b.vcur, U * NKV * HD * 4); take(b.attn, U * NH * HD * 4);
-    take(b.attn32, U * NH * HD * 4); take(b.ogate, muse_ ? U * NH * HD * 4 : 0);
+    take(b.qkv, pl * U * C * 4); take(b.z, pl * U * ZV * 4); take(b.ab, pl * U * 2 * HV * 4);
+    take(b.gate, pl * U * HV * 4); take(b.beta, pl * U * HV * 4); take(b.h, pl * U * C * 4);
+    take(b.y, pl * U * ZV * 4); take(b.y16, pl * U * ZV * 2);
+    take(b.qfull, pl * U * QW * 4); take(b.qcur, pl * U * NH * HD * 4); take(b.kraw, pl * U * NKV * HD * 4);
+    take(b.kcur, pl * U * NKV * HD * 4); take(b.vcur, pl * U * NKV * HD * 4); take(b.attn, pl * U * NH * HD * 4);
+    take(b.attn32, pl * U * NH * HD * 4); take(b.ogate, muse_ ? U * NH * HD * 4 : 0);
     take(b.steps, U * k::kStepCount * 4); take(b.pos_q, U * NH * 4); take(b.pos_k, U * NKV * 4);
     if (sparse_qsa_) {
         const uint64_t rows = std::min<uint64_t>(U, 64);
@@ -2010,7 +2013,7 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
         take(b.qsa_ids, rows * 2052 * 4);
     }
     take(b.rlog, U * E * 4); take(b.ids, TK * 4); take(b.w, TK * 4); take(b.shared, U * N * 4);
-    take(b.sh_g, (U + 4) * 4); take(b.sh_gate, U * FS * 4); take(b.sh_up, U * FS * 4);
+    take(b.sh_g, (U + 4) * 4); take(b.sh_gate, pl * U * FS * 4); take(b.sh_up, pl * U * FS * 4);
     // the FP16 path's: the routed rows and the SwiGLU in FP16, kGroup experts' FP16 weights, the down product's rows
     // in grouped order (the int8 one writes them in routing order, straight into parts); beside the int8 products'
     // where a chunk of T tokens reaches int8_below rows an expert spread over every expert.  They are 0.9 GB at 8192
@@ -2023,8 +2026,12 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
     b.f16 = !b.int8 ||
             (tier_whole_ && b.int8_below != INT64_MAX && (int64_t) TK >= b.int8_below * (int64_t) E);
     const uint64_t f16 = b.f16 ? 1 : 0;
-    const uint64_t gu_mult = s.expert_no_gate() ? 1 : 2;
-    take(b.xs16, f16 * TK * ME * 2); take(b.gu, TK * gu_mult * FF * 4); take(b.hh, TK * FF * 4); take(b.h16, f16 * TK * FF * 2);
+    // the experts' intermediates: the FP16 path's are one group's rows (group_rows: the groups are cut to it; an
+    // expert has at most U), the int8 path's every routed row
+    b.group_rows = (int64_t) (b.int8 ? TK : std::min<uint64_t>(TK, 2 * U));
+    const uint64_t GR = (uint64_t) b.group_rows, gates = s.expert_no_gate() ? 1 : 2;
+    take(b.xs16, f16 * TK * ME * 2); take(b.gu, GR * gates * FF * 4); take(b.hh, GR * FF * 4);
+    take(b.h16, f16 * GR * FF * 2);
     take(b.dm, f16 * TK * ME * 4); take(b.parts, TK * ME * 4); take(b.moe_out, U * N * 4);
     take(b.src, TK * 4); take(b.slot, TK * 4); take(b.bounds, (E + 1) * 4); take(b.entry, TK * 4);
     take(b.dq_gu, f16 * (uint64_t) PromptBufs::kGroup * (uint64_t) b.gu_elems * 2);
@@ -2051,8 +2058,8 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
             dup = dup || k::iq_mmq_type_dup(w->type);
     dup = dup || (has_mtp_ && k::iq_mmq_type_dup(mtp_eh_.type));
     const uint64_t rep = dup ? 2 : 1;
-    const uint64_t xq_cols = rep * std::max<uint64_t>(TK * ME, U * max_in);   // the routed rows', or a dense input's
-    take(b.xq, xq_cols + 2 * (xq_cols / 32) * 4); take(b.hq, rep * (TK * FF + 2 * TK * (FF / 32) * 4));
+    const uint64_t xq_cols = rep * std::max<uint64_t>(b.int8 ? TK * ME : 0, U * max_in);   // the routed rows', or a dense input's
+    take(b.xq, xq_cols + 2 * (xq_cols / 32) * 4); take(b.hq, b.int8 ? rep * (TK * FF + 2 * TK * (FF / 32) * 4) : 0);
     take(b.xq2, dup_mixed && b.int8 ? rep * (TK * ME + 2 * TK * (ME / 32) * 4) : 0);
     if (!(dup_mixed && b.int8) && (dev != nullptr || (pieces != nullptr && !sizing))) b.xq2 = nullptr;
     take(b.identity, std::max(TK, U) * 4);   // a dense product's T rows too (a dense model routes none)
@@ -2132,7 +2139,7 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
         take(b.nc_iw, U * IH * 4);
         take(b.nc_scores, score_rows * (uint64_t) opt_.max_cells * 4);
         take(b.nc_ids, U * (uint64_t) s.idx_top_k * 4);
-        take(b.nc_ffu, U * FW * 4);
+        take(b.nc_ffu, U * std::max<uint64_t>(FW, has_mtp_ ? 2 * N : 0) * 4);   // (the MTP layer's input too)
     }
     dev_bytes = at;
     at = 0;
@@ -2144,7 +2151,7 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
     hold(b.h_ids, TK * 4); hold(b.h_src, TK * 4); hold(b.h_slot, TK * 4); hold(b.h_bounds, (E + 1) * 4);
     hold(b.h_entry, TK * 4);
     hold(b.h_wtab, E * sizeof(void*)); hold(b.h_rbounds, (2 * E + 2) * 4);
-    hold(b.h_hn, U * N * 4); hold(b.h_cpu, (uint64_t) b.cpu_cap * N * 4); hold(b.h_cpu_row, (uint64_t) b.cpu_cap * 4);
+    hold(b.h_hn, U * N * 4); hold(b.h_cpu, (uint64_t) b.cpu_cap * ME * 4); hold(b.h_cpu_row, (uint64_t) b.cpu_cap * 4);
     hold(b.h_nact, U * k::cpu::kNativeActBytes); hold(b.h_dense_bounds, 2 * sizeof(int32_t));
     hold(b.h_stage, 2 * (uint64_t) PromptBufs::kGroup * lay.max_blob);
     host_bytes = at;
@@ -2644,6 +2651,16 @@ bool PlainModel::open_experts(std::string& err) {
         const int64_t lowest = lend_lowest(n_slots_);
         lend_from_ = n_slots_;
         while (off != nullptr && lend_from_ > lowest && off[n_slots_] - off[lend_from_] < db) --lend_from_;
+        if (strata::env_get("PROMPT_PROFILE") != nullptr) {
+            uint64_t d1 = 0, d2 = 0;
+            PromptBufs sized = pb_;
+            prompt_carve(256, sized, nullptr, nullptr, d1, hb);
+            prompt_carve(512, sized, nullptr, nullptr, d2, hb);
+            std::fprintf(stderr, "icarus plain: the prompt's buffers: %.2f MiB a token and %.0f MiB; the tier lends %.0f "
+                         "MiB of %.0f, the largest allocation %.0f\n", (double) (d2 - d1) / 256 / (1 << 20),
+                         (double) (2 * d1 - d2) / (1 << 20), off != nullptr ? (double) (off[n_slots_] - off[lowest]) / (1 << 20) : 0.0,
+                         (double) cache_.bytes() / (1 << 20), (double) max_alloc_bytes() / (1 << 20));
+        }
     }
     if (!prompt_dev_.at.empty())
         std::fprintf(stderr, "icarus plain: the prompt's buffers beside the tier, chunks of up to %lld tokens\n",
@@ -2957,7 +2974,20 @@ bool PlainModel::open_net_experts(std::string& err) {
     if (net_hot_map_.empty()) name_net_hot();   // every expert in RAM: no copy was sized before
     int64_t held = 0;
     const auto t0 = std::chrono::steady_clock::now();
-    if (!net->assign(remote_ranking(prior_, n_moe_, E),
+    const std::vector<std::pair<int32_t, int32_t>> ranked = remote_ranking(prior_, n_moe_, E);
+    if (file != nullptr && !in_ram_ && file->complement_ready() && ram_adapt_reads() > 0) {
+        // what the RAM copy would give up first: its least used
+        std::vector<std::pair<int32_t, int32_t>> spares;
+        std::vector<uint8_t> named((size_t) (n_moe_ * E), 0);
+        for (const auto& [l, e] : ranked) named[(size_t) (l * E + e)] = 1;
+        for (int64_t l = 0; l < n_moe_; ++l)
+            for (int64_t e = 0; e < E; ++e)
+                if (named[(size_t) (l * E + e)] == 0 && file->has_resident(l, e)) spares.emplace_back((int32_t) l, (int32_t) e);
+        for (auto it = ranked.rbegin(); it != ranked.rend(); ++it)
+            if (file->has_resident(it->first, it->second)) spares.push_back(*it);
+        net->set_spares(std::move(spares));
+    }
+    if (!net->assign(ranked,
                      [&](int64_t l, int64_t e) {
                          if (net_hot_map_[(size_t) (l * E + e)] != 0) return false;
                          return in_ram_ || file == nullptr || res_[(size_t) (l * E + e)] >= 0 ||
@@ -5964,11 +5994,16 @@ void PlainModel::set_adapt_period(int64_t period) {
 // of experts of their layer that are not routed to (below 0.5), up to 4 pairs per layer, the largest difference first;
 // out of a stage buffer when the incoming one is still there, else up to n of them with one blob read each, on this
 // thread (ram_adapt_round).  One GPU only: a layer split's stages share the copy.
-void PlainModel::ram_adapt() {
+int PlainModel::ram_adapt_reads() {
     static const int n = [] {
         const char* e = strata::env_get("RAM_ADAPT");
         return e != nullptr ? std::max(0, (int) std::strtol(e, nullptr, 10)) : 0;
     }();
+    return n;
+}
+
+void PlainModel::ram_adapt() {
+    const int n = ram_adapt_reads();
     if (n <= 0 || complement_ == nullptr || !complement_->complement_ready() || disp_.usage.empty() ||
         !next_.empty() || root_ != this || windows_ < 2)
         return;
@@ -6630,6 +6665,10 @@ bool PlainModel::adapt(std::string& err, int64_t max_swaps, int64_t max_evict) {
                         if (w.out < 0 || complement_->has_resident(w.layer, w.in) || complement_->has_resident(w.layer, w.out))
                             return false;
                         const size_t at = (size_t) (w.layer * E);
+                        // the last copy in any RAM is not given up for one a worker computes: that one comes to this
+                        // machine's RAM first (ram_adapt), and takes the place from there
+                        if (ram_adapt_reads() > 0 && worth_[at + (size_t) w.in] < 1.0f && worth_[at + (size_t) w.out] >= 1.0f)
+                            return true;
                         return disp_.usage[at + (size_t) w.in] * worth_[at + (size_t) w.in] <
                                disp_.usage[at + (size_t) w.out] * worth_[at + (size_t) w.out];
                     }),

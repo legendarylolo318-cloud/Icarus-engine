@@ -727,7 +727,11 @@ With every expert in RAM, the move into the GPU driver's memory (host USM) for t
   `XESTRATA_ADAPT_ELSEWHERE=<0..1>` counts the use of an expert that a helper holds as this share, so VRAM prefers those that only the drive has (1: no difference, the default).
   `XESTRATA_RAM_ADAPT_LEAD=<n>` lets `XESTRATA_RAM_ADAPT` also replace an expert that is still used, by one used n more.
   `XESTRATA_RAM_HEADROOM_GIB=<n>` sets the RAM left free beside the copy.
+  With `XESTRATA_RAM_ADAPT` and helpers, the RAM the helpers have left takes second copies of this machine's least used experts, so that the RAM copy can give those up for others without a read from the drive.
+- A long prompt with helpers: the GPU reads the experts with the most rows of the busiest helper from the drive and computes them itself, as long as that ends sooner. `XESTRATA_PROMPT_STREAM=0` leaves them to the helpers.
+- NemoChonk's MTP layer is loaded by default only where the experts fit in VRAM. `--spec N`, `--draft mtp` or `--mtp <file>` loads it anyway; each window is then sized by the measured costs (`--spec-window auto`) unless another rule is given.
 - To measure: `XESTRATA_TIER_STATS=1` prints where the experts of the generated tokens were computed and where the time went, and `XESTRATA_ROUTE_DUMP=<file>` writes every window's picks.
+  `XESTRATA_TIER_TRACE=1` (with `XESTRATA_TIER_STATS=1`) prints each token's waits, `XESTRATA_NET_PREFILL_TIMING=1` each prompt layer's.
 - Otherwise they are read through the OS file cache (`--mmap-experts`), which re-reads them from the SSD as it runs: slower.
   Reading from the GGUF files, the prefill copies the experts with the SSD profile (many threads, a deep ring). When
   90% or more of the experts' pages are already in the page cache at the first prefill (Linux: a sample checked with

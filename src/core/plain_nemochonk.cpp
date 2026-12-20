@@ -223,12 +223,10 @@ bool PlainModel::load_ncblock(const GgufModel& m, int64_t l, NcBlock& b, std::st
     } else {
         const int64_t FW = s.n_ff_exp;
         if (!mtp && !upload_f32(m, p + "hc_moe_read.weight", kHC, b.hc_moe_read, err)) return false;
-        if (m.find(p + "ffn_pre_exp_norm.weight") != nullptr) {
-            if (!upload_f32(m, p + "ffn_pre_exp_norm.weight", N, b.ffn_pre_exp_norm, err)) return false;
-        } else if (!mtp) {
-            err = "plain model: NemoChonk block " + std::to_string(l) + " is missing ffn_pre_exp_norm.weight";
+        // (an MTP layer may come without it: its router and latent then read the FFN's input)
+        if ((!mtp || m.find(p + "ffn_pre_exp_norm.weight") != nullptr) &&
+            !upload_f32(m, p + "ffn_pre_exp_norm.weight", N, b.ffn_pre_exp_norm, err))
             return false;
-        }
         if (!upload_f32(m, p + "ffn_gate_inp.weight", N * E, b.router, err) ||
             !upload_f32(m, p + "exp_probs_b.bias", E, b.router_b, err) ||
             !upload(m, p + "ffn_latent_down.weight", b.latent_down, err) ||
@@ -258,6 +256,31 @@ bool PlainModel::load_nemochonk(std::string& err) {
         err = "plain model: a NemoChonk shape this engine's kernels are not built for";
         return false;
     }
+    // the MTP layer (blk.<n_layer>, nextn.*): drafts for speculative windows, the last stage's
+    model_mtp_ = opt_.spec >= 2 && s.n_nextn == 1 &&
+                 model_->find("blk." + std::to_string(s.n_layer) + ".nextn.eh_proj.weight") != nullptr;
+    // Where the experts do not all fit in VRAM, a window's time grows with its rows' experts, and the layer's own
+    // weights take slots from the trunk's: its drafts lost there (11.0 tok/s at the best window rule against 13.0
+    // without them, four fifths of the experts on other machines, 2026-12-19).  So there it is asked for (--spec,
+    // --draft mtp), and then each window is sized by the measured costs unless another rule was given
+    if (model_mtp_) {
+        uint64_t experts = 0;
+        for (size_t i = 0; i < model_->size(); ++i)
+            for (const TensorInfo& ti : model_->shard(i).tensors())
+                if (ti.name.find("_exps.") != std::string::npos) experts += tensor_payload_bytes(ti);
+        size_t f = 0, t = 0;
+        if (strata::gpu::mem_info(&f, &t) && experts > (uint64_t) t) {
+            if (!opt_.spec_given) {
+                model_mtp_ = false;
+                if (root_ == this)
+                    std::fprintf(stderr, "icarus plain: the MTP layer is not loaded: the experts do not fit in VRAM, "
+                                         "where its drafts cost more than they bring (--spec N loads it)\n");
+            } else if (!opt_.spec_window_given) {
+                opt_.spec_window = "auto";
+            }
+        }
+    }
+    has_mtp_ = model_mtp_ && last();
     step_form_.fix(0);
     cs_ = strata::gpu::stream_create();
     if (cs_ == nullptr) { err = "plain model: stream create failed"; return false; }
@@ -406,7 +429,7 @@ bool PlainModel::load_nemochonk(std::string& err) {
         err = "plain model: mapped staging allocation failed";
         return false;
     }
-    const size_t xq = std::max({k::native_q8_1_bytes((int) N, (int) T),
+    const size_t xq = std::max({k::native_q8_1_bytes((int) (has_mtp_ ? 2 * N : N), (int) T),
                                 k::native_q8_1_bytes((int) FW, (int) T),
                                 k::native_q8_1_bytes((int) (NH * (uint64_t) HD), (int) T),
                                 k::native_q8_1_bytes((int) GV, (int) T),
@@ -473,6 +496,7 @@ bool PlainModel::reset_nemochonk(std::string& err) {
     for (float* p : gdn_conv_) ok = ok && (p == nullptr || strata::gpu::memset(p, 0, conv_bytes_));
     cur_ = -1;
     drafts_.clear();
+    dprob_.clear();
     if (!ok) err = "plain model: resetting the NemoChonk state failed";
     return ok;
 }
@@ -490,16 +514,79 @@ void PlainModel::ncproj(const W& w, const float* x, float* y, int T, bool quanti
     k::native_mmvq(w.type, w.data, g_xq_, y, w.n_in, w.n_out, T, cs);
 }
 
+void PlainModel::record_ncmqa(const NcBlock& b, int T, bool short_rows, strata::gpu::Stream cs) {
+    const ModelSpec& s = spec_;
+    const int64_t N = s.n_embd, NH = s.n_head, HD = s.key_length, IH = s.idx_n_head, ID = s.idx_key_length;
+    const float ln_eps = s.norm_eps > 0 ? (float) s.norm_eps : 1e-6f;
+    const size_t d = (size_t) b.idx;
+    k::native_quantize_q8_1(hn_, g_xq_, (int) N, T, cs);
+    float *mqp = nc_mq_, *mkp = nc_mk_, *mvp = nc_mv_, *ikp = g_ik_;
+    int64_t stride = 0;   // of the fused product's rows: queries, key, value and the indexer's key side by side
+    if (b.mqa_all.data != nullptr) {
+        stride = NH * HD + 2 * HD + ID;
+        ncproj(b.mqa_all, hn_, nc_mqa_proj_, T, true, cs);
+        mqp = nc_mqa_proj_;
+        mkp = mqp + NH * HD;
+        mvp = mkp + HD;
+        ikp = mvp + HD;
+    } else {
+        ncproj(b.mq, hn_, nc_mq_, T, true, cs);
+        ncproj(b.mk, hn_, nc_mk_, T, true, cs);
+        ncproj(b.mv, hn_, nc_mv_, T, true, cs);
+        ncproj(b.idx_k, hn_, g_ik_, T, true, cs);
+    }
+    k::nemochonk_kv_store(mkp, mvp, step_, T, HD, nc_k_cache_[d], nc_v_cache_[d], cs, stride);
+    k::nemochonk_idx_append(ikp, b.idx_k_norm, b.idx_k_norm_b, ln_eps, step_, T, nc_idx_cache_[d], cs, stride);
+    if (!short_rows) {
+        k::f32_gemv_fp32_mmvf_multi(hn_, N, b.idx_proj, g_iw_, IH, N, IH, T, cs);
+        k::scale_inplace(g_iw_, (int64_t) T * IH, 1.0f / std::sqrt((float) (ID * IH)), cs);
+        k::nemochonk_layer_norm(hn_, b.idx_q_norm, b.idx_q_norm_b, ln_eps, nc_iq_in_, N, T, cs);
+        ncproj(b.idx_q_b, nc_iq_in_, g_iq_, T, false, cs);
+        k::nemochonk_idx_scores(nc_idx_cache_[d], g_iq_, g_iw_, (int) IH, step_, T, opt_.max_cells, opt_.max_cells,
+                                (int) s.idx_top_k, g_scores_, cs);
+        k::nemochonk_idx_topk(g_scores_, step_, T, opt_.max_cells, (int) s.idx_top_k, g_ids_, cs);
+    }
+    k::nemochonk_mqa_attn(mqp, nc_k_cache_[d], nc_v_cache_[d], g_ids_, (int) s.idx_top_k, step_, (int) NH, HD,
+                          1.0f / std::sqrt((float) HD), T, nc_mqa_out_, cs, stride);
+    ncproj(b.mo, nc_mqa_out_, mix_, T, false, cs);
+}
+
+void PlainModel::record_ncroute(const NcBlock& b, int64_t ml, const float* routed, int T, uint32_t& ring,
+                                strata::gpu::Stream cs) {
+    const ModelSpec& s = spec_;
+    const int64_t N = s.n_embd, E = s.n_expert, K = s.n_expert_used;
+    k::f32_gemv_fp32_mmvf_multi(routed, N, b.router, rlog_, E, N, E, T, cs);
+    const float scale = s.expert_weights_scale > 0 ? (float) s.expert_weights_scale : 1.0f;
+    k::glm5_router_sigmoid(rlog_, b.router_b, T, (int) E, (int) K, s.expert_weights_norm, scale, ids_, w_, cs,
+                           s.router_bias_on_logits);
+    ncproj(b.latent_down, routed, nc_lat_in_, T, false, cs);
+    moe_ring(ml, T, ring, nullptr, cs, nc_lat_in_);
+}
+
+bool PlainModel::record_ncmoe(const NcBlock& b, int64_t ml, int T, uint32_t& ring,
+                              std::vector<strata::gpu::Graph*>& segs, strata::gpu::Stream cs, std::string& err) {
+    const ModelSpec& s = spec_;
+    const int64_t N = s.n_embd, ME = s.moe_latent_size, FW = b.ffn_up.n_out;
+    const float eps = (float) s.rms_eps, rlim = (float) s.relu_clamp;
+    // Shared expert runs on GPU while the CPU/helpers finish the routed misses (record_ncroute)
+    ncproj(b.ffn_up, hn_, g_ffu_, T, false, cs);
+    k::nemochonk_relu_clamp_sqr(g_ffu_, g_ffu_, (int64_t) T * FW, rlim, cs);
+    ncproj(b.ffn_down, g_ffu_, shared_, T, false, cs);
+    if (!moe_experts(ml, T, ring, segs, cs, err)) return false;
+    win_.combine(0, 0, T, w_, nullptr, nc_lat_out_, nullptr, cs);
+    k::native_qsa_rms_norm_weighted(nc_lat_out_, b.routed_norm, nc_lat_in_, (int) ME, T, eps, cs);
+    ncproj(b.latent_up, nc_lat_in_, moe_out_, T, false, cs);
+    k::add_inplace(moe_out_, shared_, (int64_t) T * N, cs);
+    return true;
+}
+
 bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ring,
                                 std::vector<strata::gpu::Graph*>& segs, strata::gpu::Stream cs, std::string& err) {
     const ModelSpec& s = spec_;
-    const int64_t N = s.n_embd, NH = s.n_head, HD = s.key_length;
+    const int64_t N = s.n_embd;
     const int64_t GH = s.ssm_n_group, GD = s.ssm_d_state, GV = s.ssm_d_inner, V = GV / GH;
     const int64_t R = s.ssm_householder_count;
-    const int64_t IH = s.idx_n_head, ID = s.idx_key_length;
-    const int64_t E = s.n_expert, K = s.n_expert_used, ME = s.moe_latent_size;
     const float eps = (float) s.rms_eps;
-    const float ln_eps = s.norm_eps > 0 ? (float) s.norm_eps : 1e-6f;
     const float rlim = (float) s.relu_clamp;
 
     // Pre-attention MoE shortcut: route and ring the expert doorbell BEFORE the mixer so CPU workers and
@@ -507,12 +594,7 @@ bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ri
     if (b.has_moe) {
         const int64_t ml = s.moe_index(l);
         k::nemochonk_hc_read_rms(g_hs_, b.hc_moe_read, b.ffn_pre_exp_norm, nc_shortcut_, N, T, eps, cs);
-        k::f32_gemv_fp32_mmvf_multi(nc_shortcut_, N, b.router, rlog_, E, N, E, T, cs);
-        const float scale = s.expert_weights_scale > 0 ? (float) s.expert_weights_scale : 1.0f;
-        k::glm5_router_sigmoid(rlog_, b.router_b, T, (int) E, (int) K, s.expert_weights_norm, scale, ids_, w_, cs,
-                               s.router_bias_on_logits);
-        ncproj(b.latent_down, nc_shortcut_, nc_lat_in_, T, false, cs);
-        moe_ring(ml, T, ring, nullptr, cs, nc_lat_in_);
+        record_ncroute(b, ml, nc_shortcut_, T, ring, cs);
     }
     k::nemochonk_hc_read_rms(g_hs_, b.hc_attn_read, b.attn_norm, hn_, N, T, eps, cs);
 
@@ -568,38 +650,7 @@ bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ri
         }
         ncproj(b.o, g_oy_, mix_, T, false, cs);
     } else {
-        const size_t d = (size_t) b.idx;
-        k::native_quantize_q8_1(hn_, g_xq_, (int) N, T, cs);
-        const int64_t mqa_tot = NH * HD + 2 * HD + ID;
-        float *mqp = nc_mq_, *mkp = nc_mk_, *mvp = nc_mv_, *ikp = g_ik_;
-        int64_t mqa_str = 0;
-        if (b.mqa_all.data != nullptr) {
-            ncproj(b.mqa_all, hn_, nc_mqa_proj_, T, true, cs);
-            mqp = nc_mqa_proj_;
-            mkp = mqp + NH * HD;
-            mvp = mkp + HD;
-            ikp = mvp + HD;
-            mqa_str = mqa_tot;
-        } else {
-            ncproj(b.mq, hn_, nc_mq_, T, true, cs);
-            ncproj(b.mk, hn_, nc_mk_, T, true, cs);
-            ncproj(b.mv, hn_, nc_mv_, T, true, cs);
-            ncproj(b.idx_k, hn_, g_ik_, T, true, cs);
-        }
-        k::nemochonk_kv_store(mkp, mvp, step_, T, HD, nc_k_cache_[d], nc_v_cache_[d], cs, mqa_str);
-        k::nemochonk_idx_append(ikp, b.idx_k_norm, b.idx_k_norm_b, ln_eps, step_, T, nc_idx_cache_[d], cs, mqa_str);
-        if (!qsa_short_) {
-            k::f32_gemv_fp32_mmvf_multi(hn_, N, b.idx_proj, g_iw_, IH, N, IH, T, cs);
-            k::scale_inplace(g_iw_, (int64_t) T * IH, 1.0f / std::sqrt((float) (ID * IH)), cs);
-            k::nemochonk_layer_norm(hn_, b.idx_q_norm, b.idx_q_norm_b, ln_eps, nc_iq_in_, N, T, cs);
-            ncproj(b.idx_q_b, nc_iq_in_, g_iq_, T, false, cs);
-            k::nemochonk_idx_scores(nc_idx_cache_[d], g_iq_, g_iw_, (int) IH, step_, T, opt_.max_cells, opt_.max_cells,
-                                    (int) s.idx_top_k, g_scores_, cs);
-            k::nemochonk_idx_topk(g_scores_, step_, T, opt_.max_cells, (int) s.idx_top_k, g_ids_, cs);
-        }
-        k::nemochonk_mqa_attn(mqp, nc_k_cache_[d], nc_v_cache_[d], g_ids_, (int) s.idx_top_k, step_, (int) NH, HD,
-                              1.0f / std::sqrt((float) HD), T, nc_mqa_out_, cs, mqa_str);
-        ncproj(b.mo, nc_mqa_out_, mix_, T, false, cs);
+        record_ncmqa(b, T, qsa_short_, cs);
     }
     k::nemochonk_hc_write(g_hs_, b.hc_attn_mix, b.hc_attn_write, mix_, N, T, cs);
 
@@ -613,17 +664,9 @@ bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ri
         k::nemochonk_hc_write(g_hs_, b.hc_ffn_mix, b.hc_ffn_write, mix_, N, T, cs);
     } else if (b.has_moe) {
         const int64_t ml = s.moe_index(l);
-        const int64_t FW = b.ffn_up.n_out;
         k::nemochonk_hc_read_rms(g_hs_, b.hc_ffn_read, b.ffn_norm, hn_, N, T, eps, cs);
-        // Shared expert runs on GPU while the CPU/helpers finish the routed misses started before the mixer
-        ncproj(b.ffn_up, hn_, g_ffu_, T, false, cs);
-        k::nemochonk_relu_clamp_sqr(g_ffu_, g_ffu_, (int64_t) T * FW, rlim, cs);
-        ncproj(b.ffn_down, g_ffu_, shared_, T, false, cs);
-        if (!moe_experts(ml, T, ring, segs, cs, err)) return false;
-        win_.combine(0, 0, T, w_, nullptr, nc_lat_out_, nullptr, cs);
-        k::native_qsa_rms_norm_weighted(nc_lat_out_, b.routed_norm, nc_lat_in_, (int) ME, T, eps, cs);
-        ncproj(b.latent_up, nc_lat_in_, moe_out_, T, false, cs);
-        k::add_inplace(moe_out_, shared_, (int64_t) T * N, cs);
+        // the routed experts were started before the mixer
+        if (!record_ncmoe(b, ml, T, ring, segs, cs, err)) return false;
         k::nemochonk_hc_write(g_hs_, b.hc_ffn_mix, b.hc_ffn_write, moe_out_, N, T, cs);
     }
     tap_rows(l, g_hs_, kHC, T, 0, true, cs);
@@ -632,90 +675,32 @@ bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ri
 
 bool PlainModel::record_mtp_nemochonk(int T, strata::gpu::Stream cs, std::string& err) {
     const ModelSpec& s = spec_;
-    const int64_t N = s.n_embd, NH = s.n_head, HD = s.key_length;
-    const int64_t IH = s.idx_n_head, ID = s.idx_key_length;
-    const int64_t E = s.n_expert, K = s.n_expert_used, ME = s.moe_latent_size;
+    const int64_t N = s.n_embd, ml = n_moe_ - 1;
     const float eps = (float) s.rms_eps;
-    const float ln_eps = s.norm_eps > 0 ? (float) s.norm_eps : 1e-6f;
-    const float rlim = (float) s.relu_clamp;
     const NcBlock& b = ncmtp_;
-    const int64_t ml = n_moe_ - 1;
-    const int64_t FW = b.ffn_up.n_out;
-    const size_t d = (size_t) b.idx;
-
     k::copy_from_mapped(x_, m_emb_, (int64_t) T * N, cs);
     k::copy_i32_from_mapped(step_, m_step_, (int64_t) T * k::kStepCount, cs);
-    // llama.cpp nemochonk build_mtp: x = eh_proj([rms_norm(e) * enorm | rms_norm(h) * hnorm])
+    // llama.cpp nemochonk build_mtp: x = eh_proj([rms_norm(e) * enorm | rms_norm(h) * hnorm]), h the trunk's row after
+    // its final norm, then the block with plain residuals, and the shared head's norm
     k::native_qsa_rms_norm_weighted(x_, mtp_enorm_, hn_, (int) N, T, eps, cs);
     k::native_qsa_rms_norm_weighted(mtp_h_, mtp_hnorm_, mix_, (int) N, T, eps, cs);
     k::concat_rows(nc_eh_, hn_, mix_, N, T, cs);
     ncproj(mtp_eh_, nc_eh_, x_, T, false, cs);
 
-    // Pre-attention MoE shortcut (when present): route and ring doorbell BEFORE MQA so CPU/helpers overlap
+    // with a norm of its own for the routed input (the trunk's shortcut), the experts start before the attention
     uint32_t ring = 0;
-    const float scale = s.expert_weights_scale > 0 ? (float) s.expert_weights_scale : 1.0f;
     if (b.ffn_pre_exp_norm != nullptr) {
         k::native_qsa_rms_norm_weighted(x_, b.ffn_pre_exp_norm, nc_shortcut_, (int) N, T, eps, cs);
-        k::f32_gemv_fp32_mmvf_multi(nc_shortcut_, N, b.router, rlog_, E, N, E, T, cs);
-        k::glm5_router_sigmoid(rlog_, b.router_b, T, (int) E, (int) K, s.expert_weights_norm, scale, ids_, w_, cs,
-                               s.router_bias_on_logits);
-        ncproj(b.latent_down, nc_shortcut_, nc_lat_in_, T, false, cs);
-        moe_ring(ml, T, ring, nullptr, cs, nc_lat_in_);
+        record_ncroute(b, ml, nc_shortcut_, T, ring, cs);
     }
-
-    // MQA + lightning indexer on plain 1-stream residual
     k::native_qsa_rms_norm_weighted(x_, b.attn_norm, hn_, (int) N, T, eps, cs);
-    k::native_quantize_q8_1(hn_, g_xq_, (int) N, T, cs);
-    const int64_t mqa_tot = NH * HD + 2 * HD + ID;
-    float *mqp = nc_mq_, *mkp = nc_mk_, *mvp = nc_mv_, *ikp = g_ik_;
-    int64_t mqa_str = 0;
-    if (b.mqa_all.data != nullptr) {
-        ncproj(b.mqa_all, hn_, nc_mqa_proj_, T, true, cs);
-        mqp = nc_mqa_proj_;
-        mkp = mqp + NH * HD;
-        mvp = mkp + HD;
-        ikp = mvp + HD;
-        mqa_str = mqa_tot;
-    } else {
-        ncproj(b.mq, hn_, nc_mq_, T, true, cs);
-        ncproj(b.mk, hn_, nc_mk_, T, true, cs);
-        ncproj(b.mv, hn_, nc_mv_, T, true, cs);
-        ncproj(b.idx_k, hn_, g_ik_, T, true, cs);
-    }
-    k::nemochonk_kv_store(mkp, mvp, step_, T, HD, nc_k_cache_[d], nc_v_cache_[d], cs, mqa_str);
-    k::nemochonk_idx_append(ikp, b.idx_k_norm, b.idx_k_norm_b, ln_eps, step_, T, nc_idx_cache_[d], cs, mqa_str);
-    k::f32_gemv_fp32_mmvf_multi(hn_, N, b.idx_proj, g_iw_, IH, N, IH, T, cs);
-    k::scale_inplace(g_iw_, (int64_t) T * IH, 1.0f / std::sqrt((float) (ID * IH)), cs);
-    k::nemochonk_layer_norm(hn_, b.idx_q_norm, b.idx_q_norm_b, ln_eps, nc_iq_in_, N, T, cs);
-    ncproj(b.idx_q_b, nc_iq_in_, g_iq_, T, false, cs);
-    k::nemochonk_idx_scores(nc_idx_cache_[d], g_iq_, g_iw_, (int) IH, step_, T, opt_.max_cells, opt_.max_cells,
-                            (int) s.idx_top_k, g_scores_, cs);
-    k::nemochonk_idx_topk(g_scores_, step_, T, opt_.max_cells, (int) s.idx_top_k, g_ids_, cs);
-    k::nemochonk_mqa_attn(mqp, nc_k_cache_[d], nc_v_cache_[d], g_ids_, (int) s.idx_top_k, step_, (int) NH, HD,
-                          1.0f / std::sqrt((float) HD), T, nc_mqa_out_, cs, mqa_str);
-    ncproj(b.mo, nc_mqa_out_, mix_, T, false, cs);
+    record_ncmqa(b, T, false, cs);   // (its graph is one for every position: the indexer always runs)
     k::add_inplace(x_, mix_, (int64_t) T * N, cs);
-
-    // Shared FFN + routed MoE on plain 1-stream residual
     k::native_qsa_rms_norm_weighted(x_, b.ffn_norm, hn_, (int) N, T, eps, cs);
-    if (b.ffn_pre_exp_norm == nullptr) {
-        k::f32_gemv_fp32_mmvf_multi(hn_, N, b.router, rlog_, E, N, E, T, cs);
-        k::glm5_router_sigmoid(rlog_, b.router_b, T, (int) E, (int) K, s.expert_weights_norm, scale, ids_, w_, cs,
-                               s.router_bias_on_logits);
-        ncproj(b.latent_down, hn_, nc_lat_in_, T, false, cs);
-        moe_ring(ml, T, ring, nullptr, cs, nc_lat_in_);
-    }
-    ncproj(b.ffn_up, hn_, g_ffu_, T, false, cs);
-    k::nemochonk_relu_clamp_sqr(g_ffu_, g_ffu_, (int64_t) T * FW, rlim, cs);
-    ncproj(b.ffn_down, g_ffu_, shared_, T, false, cs);
-    if (!moe_experts(ml, T, ring, msegs_[(size_t) T], cs, err)) return false;
-    win_.combine(0, 0, T, w_, nullptr, nc_lat_out_, nullptr, cs);
-    k::native_qsa_rms_norm_weighted(nc_lat_out_, b.routed_norm, nc_lat_in_, (int) ME, T, eps, cs);
-    ncproj(b.latent_up, nc_lat_in_, moe_out_, T, false, cs);
-    k::add_inplace(moe_out_, shared_, (int64_t) T * N, cs);
+    if (b.ffn_pre_exp_norm == nullptr) record_ncroute(b, ml, hn_, T, ring, cs);
+    if (!record_ncmoe(b, ml, T, ring, msegs_[(size_t) T], cs, err)) return false;
     k::add_inplace(x_, moe_out_, (int64_t) T * N, cs);
-
-    // Last row: shared_head_norm feeds both the next chained draft's mtp_h_ and draft_logits
+    // the last row only: its norm is the next step's trunk row, and its logits pick the draft
     k::native_qsa_rms_norm_weighted(x_ + (size_t) (T - 1) * N, mtp_head_norm_, hn_, (int) N, 1, eps, cs);
     k::copy_from_mapped(mtp_h_, hn_, N, cs);
     draft_logits(step_ + (size_t) (T - 1) * k::kStepCount + k::kStepPos, cs);

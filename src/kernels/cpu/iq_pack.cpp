@@ -10,6 +10,7 @@
 #define GGML_COMMON_IMPL_CPP
 #include "ggml-common.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace strata::kernels::cpu {
@@ -97,20 +98,61 @@ void pack_row(int t, int n, int W, const void* src, void* dst) {
         sc += kd == 2 ? 8 : 4;
     }
 }
+
+size_t sparse_tile_bytes(int n) { return (size_t) n * 24 + (size_t) (n / 32) * 32 + (size_t) (n / 256) * kSparseTile * 4; }
+// 64 IQ2_XXS rows to a tile (iq_sparse_avx.cpp)
+void pack_tile(int n, const uint8_t* src, size_t srow, uint8_t* dst) {
+    std::memset(dst, 0, sparse_tile_bytes(n));
+    uint8_t* sc = dst + (size_t) n * 24;
+    float* d = (float*) (sc + (size_t) (n / 32) * 32);
+    for (int r = 0; r < kSparseTile; ++r) {
+        const block_iq2_xxs* x = (const block_iq2_xxs*) (src + (size_t) r * srow);
+        for (int i = 0; i < n / 256; ++i) {
+            d[i * kSparseTile + r] = ggml_fp16_to_fp32(x[i].d);
+            for (int b = 0; b < 8; ++b) {
+                const uint8_t* q = (const uint8_t*) x[i].qs + (size_t) b * 8;
+                uint32_t m;
+                std::memcpy(&m, q + 4, 4);
+                // rows 0-15 in the low nibbles of 16 bytes, 16-31 in the high ones, and so on
+                sc[(size_t) (i * 8 + b) * 32 + (size_t) (r / 32 * 16 + r % 16)] |= (uint8_t) ((m >> 28) << (r / 16 % 2 * 4));
+                for (int o = 0; o < 4; ++o) {
+                    uint8_t g[8];
+                    std::memcpy(g, &iq2xxs_grid[q[o]], 8);
+                    const uint8_t signs = ksigns_iq2xs[m >> 7 * o & 127];
+                    for (int j = 0; j < 8; ++j) {
+                        uint8_t* c = dst + (size_t) (i * 256 + b * 32 + o * 8 + j) * 24;
+                        const int v = mag2(g[j]) | (signs >> j & 1) << 2, k = r % 16;
+                        if (r < 32) c[k] |= (uint8_t) (v << (r / 16 * 4));
+                        else if (r < 48) c[16 + k / 2] |= (uint8_t) (v << (k % 2 * 4));
+                        else {
+                            c[k] |= (uint8_t) ((v & 1) << 3 | (v >> 1 & 1) << 7);
+                            c[16 + k / 2] |= (uint8_t) ((v >> 2) << (k % 2 * 4 + 3));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 }  // namespace
 
 bool iq_pack_fmt(const NativeFmt& f, NativeFmt& p) {
-    if (!cpu_avx_ok() || f.r1q2 || f.tail_off != 0 || f.no_gate || f.had_block != 0 || f.gu_colscale != nullptr ||
+    if (!cpu_avx_ok() || f.r1q2 || f.tail_off != 0 || f.had_block != 0 || f.gu_colscale != nullptr ||
         native_mixed_gu(f) || canon_layer(f) || f.n_embd % 256 != 0)
         return false;
     p = f;
     p.gu_packed = kind(f.gu_type) != 0;
     p.d_packed = kind(f.d_type) != 0 && f.n_ff % 256 == 0;
-    if (!p.gu_packed && !p.d_packed) return false;
+    if (f.no_gate && f.d_type == GGML_TYPE_IQ2_XXS && p.d_packed && f.n_embd % kSparseTile == 0) {
+        p.gu_packed = p.d_packed = false;   // the up rows gain too little for their bytes
+        p.d_sparse = true;
+        p.d_row = sparse_tile_bytes((int) f.n_ff) / kSparseTile;
+    }
+    if (!p.gu_packed && !p.d_packed && !p.d_sparse) return false;
     if (p.gu_packed) p.gu_row = p.up_row = packed_row_bytes(f.gu_type, (int) f.n_embd);
     if (p.d_packed) p.d_row = packed_row_bytes(f.d_type, (int) f.n_ff);
     const auto whole = [](size_t b) { return (b + 31) / 32 * 32; };   // each part, and the next expert, aligned
-    p.up_off = whole(p.gu_row * (size_t) f.n_ff);
+    p.up_off = f.no_gate ? 0 : whole(p.gu_row * (size_t) f.n_ff);   // (ungated: the up rows first)
     p.down_off = whole(p.up_off + p.gu_row * (size_t) f.n_ff);
     p.bytes = whole(p.down_off + p.d_row * (size_t) f.n_embd);
     return true;
@@ -123,13 +165,36 @@ void iq_pack_expert(const NativeFmt& f, const NativeFmt& p, const uint8_t* src, 
         if (!packed) { std::memcpy(d, s, srow * (size_t) rows); return; }
         for (int64_t r = 0; r < rows; ++r) pack_row(type, (int) n, W, s + (size_t) r * srow, d + (size_t) r * drow);
     };
-    part(p.gu_packed, f.gu_type, f.n_embd, f.n_ff, src, f.gu_row, dst, p.gu_row);
+    if (!f.no_gate) part(p.gu_packed, f.gu_type, f.n_embd, f.n_ff, src, f.gu_row, dst, p.gu_row);
     part(p.gu_packed, f.gu_type, f.n_embd, f.n_ff, src + f.up_off, f.gu_row, dst + p.up_off, p.gu_row);
+    if (p.d_sparse) {
+        for (int64_t r = 0; r < f.n_embd; r += kSparseTile)
+            pack_tile((int) f.n_ff, src + f.down_off + (size_t) r * f.d_row, f.d_row, dst + p.down_off + (size_t) r * p.d_row);
+        return;
+    }
     part(p.d_packed, f.d_type, f.n_ff, f.n_embd, src + f.down_off, f.d_row, dst + p.down_off, p.d_row);
 }
 
 void iq_pack_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
                   float* const* out, int r0, int r1) {
     (cpu_avx2_ok() ? iq_pack::rows_avx2 : iq_pack::rows_avx)(kind(type), w, row_bytes, n, act, nt, out, r0, r1);
+}
+
+void iq_pack_down_sparse(const uint8_t* w, size_t row_bytes, int n, const void* const* hq, int nt, float* const* out,
+                         int r0, int r1) {
+    thread_local uint16_t cols[kNativeMaxFF], ends[kNativeMaxFF / 32];
+    for (int t = 0; t < nt; ++t) {
+        const int count = iq_pack::active_columns(hq[t], n, cols, ends);
+        for (int r = r0 / kSparseTile * kSparseTile; r < r1; r += kSparseTile) {
+            const uint8_t* tile = w + (size_t) r * row_bytes;
+            if (r >= r0 && r + kSparseTile <= r1) {
+                iq_pack::sparse_tile(tile, n, hq[t], cols, ends, count, out[t] + r);
+                continue;
+            }
+            float part[kSparseTile];   // a range that ends inside a tile
+            iq_pack::sparse_tile(tile, n, hq[t], cols, ends, count, part);
+            for (int q = std::max(r, r0); q < std::min(r + kSparseTile, r1); ++q) out[t][q] = part[q - r];
+        }
+    }
 }
 }  // namespace strata::kernels::cpu

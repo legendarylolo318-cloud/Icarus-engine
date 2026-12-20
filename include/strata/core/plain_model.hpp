@@ -236,6 +236,7 @@ struct PlainOptions {
     /// drafts were the fastest of one to three on the RX 9060 XT (16 and 8 GB), the B70 and the RTX 4070 (Ornith Q6_K
     /// and Q4_K_M, 2026-10-12).
     int spec = 3;
+    bool spec_given = false;   ///< --spec or --draft mtp was given: the MTP layer is loaded wherever it can be
     /// --suffix-draft N (--serve): drafts from an earlier repeat of the context's last N+ tokens (prompt lookup), a
     /// window of them where they go past the MTP layer's (models without that layer too); --lookup-chain K: up to K
     /// such tokens after the MTP's drafts.  0: off.  The recurrent states' copies for the longer windows are taken then.
@@ -934,6 +935,7 @@ private:
     /// conversation keeps routing to take the RAM places of unused ones, n of them read from the file (generate.cpp's
     /// rule, ram_adapt_round).
     void ram_adapt();
+    static int ram_adapt_reads();   ///< that n
     bool fill_slot(int64_t layer, int32_t expert, std::string& err);
     /// The prompt path's buffers for chunks of `T` tokens, carved by prompt_carve: the pinned host block allocated at
     /// load for the longest chunk, the device block borrowed from the tier for each prompt (plain_prompt.cpp uses them).
@@ -957,6 +959,7 @@ private:
         float *rlog = nullptr, *w = nullptr, *shared = nullptr, *sh_g = nullptr, *sh_gate = nullptr, *sh_up = nullptr;
         int32_t* ids = nullptr;
         uint16_t* xs16 = nullptr;          ///< the routed rows grouped by expert, FP16 [T * k, n_embd]
+        int64_t group_rows = 0;            ///< the rows gu, hh and h16 hold: the FP16 path's groups are cut to it
         float *gu = nullptr, *hh = nullptr, *dm = nullptr, *parts = nullptr, *moe_out = nullptr;
         uint16_t* h16 = nullptr;
         int32_t *src = nullptr, *slot = nullptr, *bounds = nullptr;
@@ -1079,6 +1082,15 @@ private:
     struct PromptRouted {
         int64_t cpu_n = 0, cpu_rows = 0, miss_n = 0;   ///< the CPU's experts and rows, the experts not in VRAM
     };
+    /// The experts of `held` (a worker's, routed `count` rows) the GPU reads from the files, and the times of the layer
+    /// before that decide it: a row on each worker, the GPU's own experts, an expert read and computed here (ms).
+    std::vector<int32_t> prompt_stream_pick(int64_t ml, const std::vector<int32_t>& count,
+                                            const std::vector<int32_t>& held, int64_t here_n) const;
+    using PromptNetTimes = std::vector<std::pair<uint64_t, double>>;   ///< each worker's entries and compute ms so far
+    PromptNetTimes prompt_net_times() const;
+    void prompt_stream_times(const PromptNetTimes& before, double ms, int64_t here_n, int64_t streamed);
+    std::vector<double> net_row_ms_;
+    double prompt_local_ms_ = 0.8, prompt_read_ms_ = 0.0;   ///< an expert the GPU holds or copies from RAM; one read
     PromptShareChoice prompt_share_3k_;
     strata::gpu::Event* prompt_share_events_[2] = {};
     bool prompt_share_pending_ = false, prompt_share_arm_ = false;
@@ -1157,12 +1169,22 @@ private:
     bool upload_concat(const GgufModel& m, const std::vector<std::string>& names, W& all,
                        const std::vector<W*>& parts, std::string& err);
     bool load_nemochonk(std::string& err);
+    /// `mtp`: the MTP layer's block, which has no streams' weights and maybe no norm of its own for the routed input
     bool load_ncblock(const GgufModel& m, int64_t l, NcBlock& b, std::string& err, bool mtp = false);
     bool reset_nemochonk(std::string& err);
     bool record_window_nemochonk(int T, strata::gpu::Stream cs, std::string& err);
+    /// record_mtp for NemoChonk: eh_proj, the MQA, the latent MoE, the shared head's norm
     bool record_mtp_nemochonk(int T, strata::gpu::Stream cs, std::string& err);
     bool record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ring, std::vector<strata::gpu::Graph*>& segs,
                         strata::gpu::Stream cs, std::string& err);
+    /// The sparse NoPE MQA and its indexer over hn_, into mix_; `short_rows`: every row within the indexer's budget,
+    /// so it has nothing to choose
+    void record_ncmqa(const NcBlock& b, int T, bool short_rows, strata::gpu::Stream cs);
+    /// MoE layer `ml`'s router and latent over `routed`, and its experts off this GPU started (before the mixer)
+    void record_ncroute(const NcBlock& b, int64_t ml, const float* routed, int T, uint32_t& ring, strata::gpu::Stream cs);
+    /// The rest of it into moe_out_: the shared expert over hn_, and the routed ones record_ncroute started
+    bool record_ncmoe(const NcBlock& b, int64_t ml, int T, uint32_t& ring,
+                      std::vector<strata::gpu::Graph*>& segs, strata::gpu::Stream cs, std::string& err);
     void ncproj(const W& w, const float* x, float* y, int T, bool quantized, strata::gpu::Stream cs);
     std::function<void(int64_t, int64_t)> prompt_progress_;   ///< set_prompt_progress (the root's only)
     std::vector<GBlock> gblocks_;

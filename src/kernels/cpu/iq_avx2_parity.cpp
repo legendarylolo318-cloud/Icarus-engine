@@ -213,7 +213,7 @@ struct Acts {
                 gu[(size_t) t].assign(egu[(size_t) t].bytes, egu[(size_t) t].bytes + cpu::kNativeActBytes);
                 dn[(size_t) t].assign(eh[(size_t) t].bytes, eh[(size_t) t].bytes + cpu::kNativeHBytes);
             }
-            if (cpu::cpu_avx2_ok()) cpu::act_quant_any(h.data(), (int) kFF, q2[(size_t) t]);
+            if (f.d_type == 42 && cpu::cpu_avx2_ok()) cpu::act_quant_any(h.data(), (int) kFF, q2[(size_t) t]);
             gup[t] = gu[(size_t) t].data();
             dnp[t] = dn[(size_t) t].data();
             egup[t] = egu[(size_t) t].bytes;

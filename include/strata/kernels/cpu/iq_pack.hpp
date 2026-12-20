@@ -22,11 +22,20 @@ void iq_pack_expert(const NativeFmt& f, const NativeFmt& p, const uint8_t* src, 
 /// out[t][r] = w_r . act[t] (Q8_K activations) for written-out rows [r0, r1) of ggml type `type`.
 void iq_pack_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
                   float* const* out, int r0, int r1);
+/// A clamped squared ReLU leaves most of an ungated expert's intermediate at exactly zero (NemoChonk-Flash-422B: 81%).
+/// Its IQ2_XXS down matrix by columns (d_sparse) computes only the others', with ggml's integer sums.
+inline constexpr int kSparseTile = 64;   ///< rows a tile
+void iq_pack_down_sparse(const uint8_t* w, size_t row_bytes, int n, const void* const* hq, int nt, float* const* out,
+                         int r0, int r1);
 
 namespace iq_pack {   // one file an instruction set: `kind` 1 ternary, 2 three magnitudes, 3 eight
 void rows_avx(int kind, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt, float* const* out,
               int r0, int r1);
 void rows_avx2(int kind, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt, float* const* out,
                int r0, int r1);
+/// The columns with a nonzero activation, ascending, and where each 32 columns' end in `cols`; how many there are.
+int active_columns(const void* act, int n, uint16_t* cols, uint16_t* ends);
+void sparse_tile(const uint8_t* tile, int n, const void* act, const uint16_t* cols, const uint16_t* ends, int count,
+                 float* out);
 }  // namespace iq_pack
 }  // namespace strata::kernels::cpu

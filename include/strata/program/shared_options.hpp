@@ -58,6 +58,7 @@ struct SharedOptionFields {
     /// draft_probe.hpp), from `spec_auto_default` (its largest) down; a number is kept as given
     bool* spec_auto = nullptr;
     int spec_auto_default = 4;
+    bool* spec_given = nullptr;     ///< --spec was given
     std::string* spec_window = nullptr;
     bool* spec_window_given = nullptr;
     bool spec_window_all = false;   ///< --spec-window all is taken (PlainModel's every-draft window)
@@ -296,6 +297,7 @@ int parse_shared_option(const std::string& a, Next&& next, const SharedOptionFie
     }
     if (a == "--spec" && f.spec) {
         const std::string v = next(a.c_str());
+        if (f.spec_given) *f.spec_given = true;
         if (v == "auto" && f.spec_auto) {
             *f.spec_auto = true;
             *f.spec = f.spec_auto_default;

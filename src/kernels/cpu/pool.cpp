@@ -9,6 +9,7 @@
 #include "strata/core/progress.hpp"
 #include "strata/kernels/cpu/canon_expert.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
+#include "strata/kernels/cpu/iq_pack.hpp"
 #include "strata/platform/env.hpp"
 
 #include <algorithm>
@@ -713,7 +714,10 @@ void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
         } else if (mode_ >= 5) {
             // plan v0.3 P6: native layers, 5 = gate/up rows, 6 = down rows
             const int per = (int) (mode_ == 5 ? nfmt_->n_ff : nfmt_->n_embd);
-            const int64_t g0 = mrows_ * (int64_t) i / mtasks_, g1 = mrows_ * (int64_t) (i + 1) / mtasks_;
+            int64_t unit = 1;   // whole tiles where an expert's down matrix is by columns (NativeFmt::d_sparse)
+            for (int64_t e = 0; mode_ == 6 && e < mrows_ / per; ++e)
+                if (mjobs_[e].fmt != nullptr && mjobs_[e].fmt->d_sparse) unit = kSparseTile;
+            const int64_t g0 = mrows_ / unit * (int64_t) i / mtasks_ * unit, g1 = mrows_ / unit * (int64_t) (i + 1) / mtasks_ * unit;
             for (int64_t r = g0; r < g1;) {
                 const int e = (int) (r / per), r0 = (int) (r % per);
                 const int r1 = (int) std::min<int64_t>(per, r0 + (g1 - r));
@@ -794,7 +798,8 @@ void ExpertPool::dep_task(int i) {
         while (d.quant.load(std::memory_order_acquire) != 2) _mm_pause();
     }
     const int h = (int) f.n_embd;
-    const int r0 = (int) ((int64_t) h * p / dep_k_dn_), r1 = (int) ((int64_t) h * (p + 1) / dep_k_dn_);
+    const int unit = f.d_sparse ? kSparseTile : 1;   // whole tiles
+    const int r0 = (int) ((int64_t) (h / unit) * p / dep_k_dn_) * unit, r1 = (int) ((int64_t) (h / unit) * (p + 1) / dep_k_dn_) * unit;
     if (q2) {
         const ActQ* a2[MAXT];
         for (int t = 0; t < mjobs_[e].nt; ++t) a2[t] = &sb.a2[t];

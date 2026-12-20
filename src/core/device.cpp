@@ -1394,9 +1394,14 @@ uint64_t max_alloc_bytes() {
         // limit the first try fails and the claim stands; the tier's own allocation is what reports a refusal, and
         // its pieces fallback covers that.
         const uint64_t total = Runtime::get().device().get_info<sycl::info::device::global_mem_size>();
-        if (claim >= (1ull << 30) || total < (8ull << 30)) return claim;
+        // HIP gives a block of any size it has free, so there the measuring goes on to half the device: a claim of
+        // 1 GiB cut a 4.2 GiB tier into pieces, and the prompt path borrows from one piece only.  Elsewhere a larger
+        // allocation may be taken without an error and not hold (expert_cache.hpp), and the claim stands.
+        const bool hip = Runtime::get().device().get_backend() == sycl::backend::ext_oneapi_hip;
+        const uint64_t most = hip && lim == 0 ? total / 2 : 1ull << 30;
+        if (claim >= most || total < (8ull << 30)) return claim;
         uint64_t good = claim;
-        for (uint64_t want = claim * 2; want <= (1ull << 30); want *= 2) {
+        for (uint64_t want = claim * 2; want <= most; want *= 2) {
             void* p = strata::gpu::alloc_device((size_t) want);
             if (p == nullptr) break;
             strata::gpu::free(p);

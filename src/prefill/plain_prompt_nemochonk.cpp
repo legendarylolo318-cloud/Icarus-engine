@@ -337,8 +337,8 @@ bool PlainModel::prompt_chunks_nemochonk(const int32_t* tokens, int64_t n, int64
                     return false;
                 }
                 k::native_qsa_rms_norm_weighted(P.x, mtp_enorm_, P.hn, (int) N, (int) T, eps, cs);
-                k::concat_rows(P.qfull, P.hn, P.mix, N, T, cs);
-                dense(mtp_eh_, P.qfull, P.x, T);
+                k::concat_rows(P.nc_ffu, P.hn, P.mix, N, T, cs);
+                dense(mtp_eh_, P.nc_ffu, P.x, T);
                 k::native_qsa_rms_norm_weighted(P.x, b.attn_norm, P.hn, (int) N, (int) T, eps, cs);
                 dense(b.mk, P.hn, P.nc_mk, T);
                 dense(b.mv, P.hn, P.nc_mv, T);
@@ -370,7 +370,7 @@ bool PlainModel::prompt_chunks_nemochonk(const int32_t* tokens, int64_t n, int64
                              "experts %.1f, FFN %.1f, staging %.1f, head %.1f, rest %.1f; missed %lld, CPU %lld (%lld rows)\n",
                      (long long) n, stage_ms[0], stage_ms[1], stage_ms[2], stage_ms[3], stage_ms[4], stage_ms[5],
                      stage_ms[6], stage_ms[7], (long long) rst.miss_n, (long long) rst.cpu_n, (long long) rst.cpu_rows);
-    mtp_h_set_ = has_mtp_ && pos + n < opt_.max_cells;
+    mtp_h_set_ = has_mtp_ && pos + n < opt_.max_cells;   // the trunk's last row is in mtp_h_ for spec_start
     if (!last()) return true;
     *out = ((volatile int32_t*) h_out_)[0];
     if (logits != nullptr && !strata::gpu::copy(logits, logits_, (size_t) n_vocab_ * 4)) {

@@ -100,7 +100,7 @@ inline int64_t adapt_swap_budget(int64_t cap, int64_t mib_per_token, int64_t tok
 /// first.  `res` as choose_swaps'.
 /// `worth` (optional, [layers][n_expert]): what a routing of the expert saves when this RAM holds it, 1 where it would
 /// be read from the file and less where a network worker computes it - so the copy neither doubles what a worker has
-/// nor gives up for it what no other machine has.
+/// nor gives up for it what no other machine has: an expert a worker holds only ever takes the place of another one.
 inline std::vector<TierSwap> choose_ram_swaps(const float* usage, const int32_t* res, int64_t layers, int64_t n_expert,
                                               const FileExpertSource& src, const float* worth = nullptr) {
     constexpr float kRouted = 2.0f, kUnused = 0.5f;
@@ -122,14 +122,25 @@ inline std::vector<TierSwap> choose_ram_swaps(const float* usage, const int32_t*
             if (src.has_resident(l, e)) outs.push_back(e);
             else if (u[e] >= kRouted) ins.push_back(e);
         }
+        if (worth != nullptr && !ins.empty()) {
+            const auto elsewhere = [&](int32_t e) { return worth[l * n_expert + e] < 1.0f; };
+            // the best incoming one decides the layer's round: from a worker, it and the others like it trade places
+            // with the copy's experts that a worker holds too
+            const int32_t best = *std::max_element(ins.begin(), ins.end(), [&](int32_t a, int32_t b) { return v(a) < v(b); });
+            if (elsewhere(best)) {
+                std::erase_if(outs, [&](int32_t e) { return !elsewhere(e); });
+            }
+        }
         const size_t ni = std::min(ins.size(), kPerLayer), no = std::min(outs.size(), kPerLayer);
         std::partial_sort(ins.begin(), ins.begin() + (std::ptrdiff_t) ni, ins.end(),
                           [&](int32_t a, int32_t b) { return v(a) > v(b); });
         std::partial_sort(outs.begin(), outs.begin() + (std::ptrdiff_t) no, outs.end(),
                           [&](int32_t a, int32_t b) { return v(a) < v(b); });
         for (size_t i = 0; i < ni && i < no && 
-                           ((v(outs[i]) < kUnused && v(ins[i]) > v(outs[i])) || v(ins[i]) >= v(outs[i]) + lead); ++i)
+                           ((v(outs[i]) < kUnused && v(ins[i]) > v(outs[i])) || v(ins[i]) >= v(outs[i]) + lead); ++i) {
+            if (worth != nullptr && worth[l * n_expert + ins[i]] < 1.0f && worth[l * n_expert + outs[i]] >= 1.0f) continue;
             swaps.push_back({v(ins[i]) - v(outs[i]), (int32_t) l, ins[i], outs[i]});
+        }
     }
     std::sort(swaps.begin(), swaps.end(), [](const TierSwap& a, const TierSwap& b) { return a.gain > b.gain; });
     return swaps;

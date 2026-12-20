@@ -2046,6 +2046,7 @@ if(STRATA_NATIVE_EXPERTS)
                                            src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/kq_avx.cpp
                                            src/kernels/cpu/kq_avx_f16c.cpp src/kernels/cpu/iq_pack.cpp
                                            src/kernels/cpu/iq_pack_avx.cpp src/kernels/cpu/iq_pack_avx2.cpp
+                                           src/kernels/cpu/iq_sparse_avx.cpp
                                            src/kernels/cpu/canon_expert.cpp
                                            src/kernels/cpu/tq_cpu.cpp src/kernels/cpu/tq_avx2.cpp
                                            src/kernels/cpu/tq_avx512.cpp src/kernels/cpu/nvfp4_avx2.cpp
@@ -2065,6 +2066,7 @@ if(STRATA_NATIVE_EXPERTS)
   set_source_files_properties(src/kernels/cpu/kq_avx.cpp PROPERTIES COMPILE_OPTIONS "-msse4.2;-mavx")
   # the i-quant rows written out (iq_pack.hpp): a copy for each of the two, chosen at run time
   set_source_files_properties(src/kernels/cpu/iq_pack_avx.cpp PROPERTIES COMPILE_OPTIONS "-msse4.2;-mavx")
+  set_source_files_properties(src/kernels/cpu/iq_sparse_avx.cpp PROPERTIES COMPILE_OPTIONS "-msse4.2;-mavx")
   set_source_files_properties(src/kernels/cpu/iq_pack_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
   set_source_files_properties(src/kernels/cpu/kq_avx_f16c.cpp PROPERTIES COMPILE_OPTIONS "-msse4.2;-mavx;-mf16c")
   set_property(SOURCE src/kernels/cpu/iq_avx2.cpp src/kernels/cpu/tq_avx2.cpp
