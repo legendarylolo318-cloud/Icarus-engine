@@ -2645,6 +2645,32 @@ bool FileExpertSource::pin_complement(
         }
         std::vector<uint64_t> ranked(offsets.size(), kNoComplement);
         uint64_t at = 0;
+        // Reserve the prompt path's lend region first (up to 3/4 of the budget when ranked experts also need room),
+        // from the highest slot down (the order borrowing takes them).  Leaving the lend region until after the ranked
+        // complement left it at 0 slots whenever the complement exceeded the budget, forcing every long prompt to read
+        // all lent slots from the files and refill them from disk after the prompt.  If the complement does not fill
+        // the rest of the budget, any remaining lend slots top up from what is left.
+        std::vector<size_t> lend_order;   // the pairs in the lend region, highest slot first
+        uint64_t lend_bytes = 0;
+        if (lend_from_slot >= 0 && lend_from_slot < n_slots && additional_gpu_pairs.empty()) {
+            budget_lendable = n_slots - lend_from_slot;
+            for (size_t i = 0; i < primary_gpu_pairs.size(); ++i)
+                if (pair_slot[i] >= lend_from_slot && pair_slot[i] < n_slots) lend_order.push_back(i);
+            std::sort(lend_order.begin(), lend_order.end(),
+                      [&](size_t a, size_t b) { return pair_slot[a] > pair_slot[b]; });
+            const uint64_t lend_cap = rank != nullptr ? (budget_bytes / 4) * 3 : budget_bytes;
+            for (size_t i : lend_order) {
+                const auto& pr = primary_gpu_pairs[i];
+                const size_t idx = (size_t) pr.first * (size_t) n_expert_ + (size_t) pr.second;
+                const uint64_t b = layout.blob_bytes(pr.first, pr.second);
+                if (b > lend_cap - at) break;   // a contiguous tail of the region: a short prompt lends only the last few
+                if (ranked[idx] != kNoComplement) continue;
+                ranked[idx] = at;
+                at += b;
+                lend_bytes += b;
+                ++budget_lent;
+            }
+        }
         int64_t held = 0;
         int64_t wanted = 0;   // the ranked experts no GPU holds
         if (rank != nullptr)
@@ -2665,39 +2691,27 @@ bool FileExpertSource::pin_complement(
             err = "FileExpertSource: the RAM has no room for any expert of the complement";
             return false;
         }
-        std::fprintf(stderr, "FileExpertSource: RAM budget %.2f GiB: %lld of the %.2f GiB of experts the GPU cache does "
-                             "not hold, by profile rank; the rest are read from the files\n",
-                     (double) budget_bytes / 1073741824.0, (long long) held, (double) bytes / 1073741824.0);
-        // The prompt path's lend region under a budget.  Until now a budget turned the loan off (`lend_from_slot = -1`
-        // below), so every lent slot's expert was read from the pack during every prompt chunk and again when the slot
-        // was refilled after the prompt - even with room left in the budget.  Measured on an RX 6900 XT 16 GB with
-        // --resident-budget-gib 71 and UD-Q4_K_XL: the copy kept all 63.47 GiB of the experts outside the cache, 7.5
-        // GiB of the budget stayed unused, and every agent turn read 0.5-2.6 GB of the 1,231 lent slots' experts (3.6
-        // GiB) from the GGUF (a fresh 17K-token prompt 24 GB).  As the unbudgeted path does, take the lend region's
-        // experts from the last slot down (the order the borrowing takes them) while they fit in what the budget has
-        // left; the ones past it keep the file fallback, and `rank` keeps its precedence (the hottest experts first).
-        if (lend_from_slot >= 0 && lend_from_slot < n_slots && additional_gpu_pairs.empty()) {
-            budget_lendable = n_slots - lend_from_slot;
-            std::vector<size_t> order;   // the pairs in the lend region, highest slot first
-            for (size_t i = 0; i < primary_gpu_pairs.size(); ++i)
-                if (pair_slot[i] >= lend_from_slot && pair_slot[i] < n_slots) order.push_back(i);
-            std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return pair_slot[a] > pair_slot[b]; });
-            const uint64_t at0 = at;
-            for (size_t i : order) {
-                const auto& pr = primary_gpu_pairs[i];
+        if (!lend_order.empty() && (size_t) budget_lent < lend_order.size()) {
+            for (size_t k = (size_t) budget_lent; k < lend_order.size(); ++k) {
+                const auto& pr = primary_gpu_pairs[lend_order[k]];
                 const size_t idx = (size_t) pr.first * (size_t) n_expert_ + (size_t) pr.second;
                 const uint64_t b = layout.blob_bytes(pr.first, pr.second);
-                if (b > budget_bytes - at) break;   // a contiguous tail of the region: a short prompt lends only the last few
+                if (b > budget_bytes - at) break;
                 if (ranked[idx] != kNoComplement) continue;
                 ranked[idx] = at;
                 at += b;
+                lend_bytes += b;
                 ++budget_lent;
             }
-            std::fprintf(stderr, "FileExpertSource: the prompt path's lend region: %lld of its %lld slots keep their experts "
-                                 "in RAM too (%.2f GiB of the budget's remaining %.2f GiB)\n",
-                         (long long) budget_lent, (long long) budget_lendable, (double) (at - at0) / 1073741824.0,
-                         (double) (budget_bytes - at0) / 1073741824.0);
         }
+        if (budget_lendable > 0)
+            std::fprintf(stderr, "FileExpertSource: the prompt path's lend region: %lld of its %lld slots keep their "
+                                 "experts in RAM too (%.2f GiB reserved from the %.2f GiB budget)\n",
+                         (long long) budget_lent, (long long) budget_lendable, (double) lend_bytes / 1073741824.0,
+                         (double) budget_bytes / 1073741824.0);
+        std::fprintf(stderr, "FileExpertSource: RAM budget %.2f GiB: %lld of the %.2f GiB of experts the GPU cache does "
+                             "not hold, by profile rank; the rest are read from the files\n",
+                     (double) budget_bytes / 1073741824.0, (long long) held, (double) bytes / 1073741824.0);
         offsets.swap(ranked);
         bytes = at;
         lend_from_slot = -1;
@@ -3054,7 +3068,7 @@ bool FileExpertSource::pin_complement(
                              "(one measurement: 18%% uncovered cost 26%%).  %s and restart; the line above should read "
                              "N of N\n",
                      missing, lendable, 100.0 * (double) missing / (double) std::max<long long>(1, lendable),
-                     lend ? "Free RAM" : "Raise --resident-budget-gib (the lend region comes after the ranked experts)");
+                     lend ? "Free RAM" : "Raise --resident-budget-gib");
     }
     if (!stage_lend_regions_.empty()) {
         int64_t offered = 0;
