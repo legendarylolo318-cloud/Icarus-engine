@@ -650,6 +650,10 @@ bool tail_skip_auto();
 /// `w` (n_tok x k, optional): the router's weights, for the network worker's weighted sums (NetGroup::begin).
 /// XESTRATA_TIER_STATS=1: the one-token windows' entries by where they were computed, and their time; else empty.
 std::string tier_stats_report(int64_t n_layers);
+/// XESTRATA_TIER_STATS=1: one line on the one-token windows since the last call (a served request's answer): their ms
+/// a token by part and their entries' shares by where they were computed; empty without the variable or such windows.
+/// The run's report (tier_stats_report) keeps counting the whole run.
+std::string tier_stats_request(int64_t n_layers);
 /// Adds the time since `from` to the report's line `part` (a one-token window's work outside its layers) and sets `from`
 /// to now.  Nothing without XESTRATA_TIER_STATS.
 void tier_stats_part(const char* part, std::chrono::steady_clock::time_point& from);

@@ -4191,6 +4191,36 @@ std::string tier_stats_report(int64_t n_layers) {
     return out;
 }
 
+std::string tier_stats_request(int64_t n_layers) {
+    TierStats& t = tier_stats();
+    if (!t.on || n_layers <= 0) return {};
+    t.last_layer = -2;   // the next request's first gap would span its prompt: not one between a token's layers
+    // the counters at the last call: the line covers the one-token windows since then (the run's report stays whole)
+    static int64_t layers0 = 0, entries0 = 0, vram0 = 0, pcie0 = 0, ram0 = 0, files0 = 0, skipped0 = 0;
+    static double gap0 = 0, plan0 = 0, quant0 = 0, fetch0 = 0, run0 = 0, net0 = 0;
+    static std::vector<int64_t> worker0;
+    int64_t helpers = 0;
+    for (size_t i = 0; i < t.w.size(); ++i) helpers += t.w[i].entries - (i < worker0.size() ? worker0[i] : 0);
+    const int64_t layers = t.layers - layers0, entries = t.entries - entries0;
+    std::string out;
+    if (layers > 0) {
+        const double tok = (double) layers / (double) n_layers, all = (double) std::max<int64_t>(1, entries);
+        const auto pct = [&](int64_t n) { return 100.0 * (double) n / all; };
+        char b[400];
+        std::snprintf(b, sizeof b, "gpu_ms %.1f ram_cpu_ms %.1f helper_ms %.1f ssd_ms %.1f plan_ms %.1f quant_ms %.1f "
+                      "(a token, over %.0f); vram %.1f%% pcie %.1f%% ram %.1f%% helpers %.1f%% ssd %.1f%% skipped %.1f%%",
+                      (t.gap - gap0) / tok, (t.run - run0) / tok, (t.net - net0) / tok, (t.fetch - fetch0) / tok,
+                      (t.plan - plan0) / tok, (t.quant - quant0) / tok, tok, pct(t.vram - vram0), pct(t.pcie - pcie0),
+                      pct(t.ram - ram0), pct(helpers), pct(t.files - files0), pct(t.skipped - skipped0));
+        out = b;
+    }
+    layers0 = t.layers; entries0 = t.entries; vram0 = t.vram; pcie0 = t.pcie; ram0 = t.ram; files0 = t.files;
+    skipped0 = t.skipped; gap0 = t.gap; plan0 = t.plan; quant0 = t.quant; fetch0 = t.fetch; run0 = t.run; net0 = t.net;
+    worker0.resize(t.w.size());
+    for (size_t i = 0; i < t.w.size(); ++i) worker0[i] = t.w[i].entries;
+    return out;
+}
+
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
                                 float* out, const float* w) {
     using namespace strata::kernels::cpu;

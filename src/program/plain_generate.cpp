@@ -2538,6 +2538,12 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                                      (double) (model.file_read_bytes() - file_bytes0) / 1e6, (int64_t) (n_end - resume),
                                      (int64_t) (model.offloaded() - offload0), ""});
         std::fflush(stdout);
+        // XESTRATA_TIER_STATS=1: where this request's answer spent its time, one line for the log
+        if (const std::string t = strata::core::tier_stats_request(model.spec().n_moe_layers()); !t.empty())
+            std::fprintf(stderr, "icarus (%s): request: prompt_toks %lld prefix_hit_toks %lld prefill_ms %.0f decode_toks "
+                                 "%lld decode_tok_s %.1f; %s\n", arch.c_str(), (long long) n, (long long) resume,
+                         prompt_ms, (long long) produced, decode_ms > 0.0 ? 1000.0 * (double) produced / decode_ms : 0.0,
+                         t.c_str());
         if (req_df2 && strata::env_auto("DF2_BLOCK_LOG") == 1)
             std::fprintf(stderr, "icarus dflash2: block rounds 8=%lld 16=%lld static=%d\n",
                          (long long) (dr.df2.rounds_short - df2_short0), (long long) (dr.df2.rounds_wide - df2_wide0),
