@@ -847,6 +847,7 @@ private:
         std::vector<int8_t*> k_q, v_q;
         std::vector<uint8_t*> k_q4, v_q4;
         std::vector<uint8_t*> k_tc, v_tc, tc_ring;
+        std::vector<uint16_t*> nc_k, nc_v, nc_idx;   ///< NemoChonk: its MQA blocks' K, V and indexer caches (FP16)
     };
     std::vector<SlotSession> bslots_;
     bool bslot_snaps_ = false;   ///< the slots keep the states after their first row (--batch-mtp)
@@ -1169,10 +1170,14 @@ private:
     bool upload_concat(const GgufModel& m, const std::vector<std::string>& names, W& all,
                        const std::vector<W*>& parts, std::string& err);
     bool load_nemochonk(std::string& err);
+    /// record_ncmqa in a batch window: the cell work a row at a time on each row's slot's caches
+    void record_ncmqa_slots(const NcBlock& b, int T, bool short_rows, const float* mqp, const float* mkp,
+                            const float* mvp, const float* ikp, int64_t stride, strata::gpu::Stream cs);
     /// `mtp`: the MTP layer's block, which has no streams' weights and maybe no norm of its own for the routed input
     bool load_ncblock(const GgufModel& m, int64_t l, NcBlock& b, std::string& err, bool mtp = false);
     bool reset_nemochonk(std::string& err);
-    bool record_window_nemochonk(int T, strata::gpu::Stream cs, std::string& err);
+    bool record_window_nemochonk(int T, strata::gpu::Stream cs, std::string& err,
+                                 std::vector<strata::gpu::Graph*>* segs = nullptr);
     /// record_mtp for NemoChonk: eh_proj, the MQA, the latent MoE, the shared head's norm
     bool record_mtp_nemochonk(int T, strata::gpu::Stream cs, std::string& err);
     bool record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ring, std::vector<strata::gpu::Graph*>& segs,

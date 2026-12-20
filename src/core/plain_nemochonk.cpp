@@ -472,6 +472,8 @@ bool PlainModel::load_nemochonk(std::string& err) {
     xq_ = g_xq_;
     if (!strata::gpu::stream_sync(cs_)) { err = "plain model: the uploads failed"; return false; }
     setup_int2();
+    // --batch: the slots' caches and states before the experts' VRAM tier sizes itself from what is left
+    if (opt_.batch_slots > 0 && !alloc_batch_slots(err)) return false;
     if (!open_experts(err)) return false;
     exec_.assign((size_t) opt_.max_t + 1, nullptr);
     segs_.assign((size_t) opt_.max_t + 1, {});
@@ -535,6 +537,10 @@ void PlainModel::record_ncmqa(const NcBlock& b, int T, bool short_rows, strata::
         ncproj(b.mv, hn_, nc_mv_, T, true, cs);
         ncproj(b.idx_k, hn_, g_ik_, T, true, cs);
     }
+    if (!row_slot_.empty()) {   // a batch window: each row's cells are its slot's
+        record_ncmqa_slots(b, T, short_rows, mqp, mkp, mvp, ikp, stride, cs);
+        return;
+    }
     k::nemochonk_kv_store(mkp, mvp, step_, T, HD, nc_k_cache_[d], nc_v_cache_[d], cs, stride);
     k::nemochonk_idx_append(ikp, b.idx_k_norm, b.idx_k_norm_b, ln_eps, step_, T, nc_idx_cache_[d], cs, stride);
     if (!short_rows) {
@@ -548,6 +554,43 @@ void PlainModel::record_ncmqa(const NcBlock& b, int T, bool short_rows, strata::
     }
     k::nemochonk_mqa_attn(mqp, nc_k_cache_[d], nc_v_cache_[d], g_ids_, (int) s.idx_top_k, step_, (int) NH, HD,
                           1.0f / std::sqrt((float) HD), T, nc_mqa_out_, cs, stride);
+    ncproj(b.mo, nc_mqa_out_, mix_, T, false, cs);
+}
+
+// record_ncmqa in a batch window (row_slot_): the projections and the indexer's queries stay one product over the
+// rows; what reads or writes cells (the K/V and indexer appends, the scores, the top-k and the attention) runs a row at
+// a time on that row's slot's caches, at its own position.  Each row's kernels are the window's at T = 1, so a row's
+// result is the one it gets alone.
+void PlainModel::record_ncmqa_slots(const NcBlock& b, int T, bool short_rows, const float* mqp, const float* mkp,
+                                    const float* mvp, const float* ikp, int64_t stride, strata::gpu::Stream cs) {
+    const ModelSpec& s = spec_;
+    const int64_t N = s.n_embd, NH = s.n_head, HD = s.key_length, IH = s.idx_n_head, ID = s.idx_key_length;
+    const float ln_eps = s.norm_eps > 0 ? (float) s.norm_eps : 1e-6f;
+    const size_t d = (size_t) b.idx;
+    const int64_t top_k = s.idx_top_k, cells = opt_.max_cells;
+    if (!short_rows) {
+        k::f32_gemv_fp32_mmvf_multi(hn_, N, b.idx_proj, g_iw_, IH, N, IH, T, cs);
+        k::scale_inplace(g_iw_, (int64_t) T * IH, 1.0f / std::sqrt((float) (ID * IH)), cs);
+        k::nemochonk_layer_norm(hn_, b.idx_q_norm, b.idx_q_norm_b, ln_eps, nc_iq_in_, N, T, cs);
+        ncproj(b.idx_q_b, nc_iq_in_, g_iq_, T, false, cs);
+    }
+    // the rows' widths in the projections' outputs: the fused product's stride, else each part's own
+    const int64_t rq = stride > 0 ? stride : NH * HD, rk = stride > 0 ? stride : HD, ri = stride > 0 ? stride : ID;
+    for (int t = 0; t < T; ++t) {
+        const SlotSession& ss = bslots_[(size_t) row_slot_[(size_t) t]];
+        const int32_t* st = step_ + (size_t) t * k::kStepCount;
+        k::nemochonk_kv_store(mkp + t * rk, mvp + t * rk, st, 1, HD, ss.nc_k[d], ss.nc_v[d], cs, stride);
+        k::nemochonk_idx_append(ikp + t * ri, b.idx_k_norm, b.idx_k_norm_b, ln_eps, st, 1, ss.nc_idx[d], cs, stride);
+        if (!short_rows) {
+            k::nemochonk_idx_scores(ss.nc_idx[d], g_iq_ + (size_t) t * IH * ID, g_iw_ + (size_t) t * IH, (int) IH, st, 1,
+                                    cells, cells, (int) top_k, g_scores_ + (size_t) t * cells, cs);
+            k::nemochonk_idx_topk(g_scores_ + (size_t) t * cells, st, 1, cells, (int) top_k, g_ids_ + (size_t) t * top_k,
+                                  cs);
+        }
+        k::nemochonk_mqa_attn(mqp + t * rq, ss.nc_k[d], ss.nc_v[d], g_ids_ + (size_t) t * top_k, (int) top_k, st,
+                              (int) NH, HD, 1.0f / std::sqrt((float) HD), 1, nc_mqa_out_ + (size_t) t * NH * HD, cs,
+                              stride);
+    }
     ncproj(b.mo, nc_mqa_out_, mix_, T, false, cs);
 }
 
@@ -613,14 +656,30 @@ bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ri
             csnaps[t] = conv_snap_[(size_t) b.idx][(size_t) t];
         }
         k::native_quantize_q8_1(hn_, g_xq_, (int) N, T, cs);
+        // a batch window (row_slot_): the conv history and the scan's state are each row's slot's, a row at a time
+        // (the window's kernels at T = 1); the products and the stateless steps stay over the rows
+        const bool rows = !row_slot_.empty();
+        auto slot_of = [&](int t) -> const SlotSession& { return bslots_[(size_t) row_slot_[(size_t) t]]; };
         if (b.gdp_all.data != nullptr) {
             ncproj(b.gdp_all, hn_, nc_gdp_proj_, T, true, cs);
-            k::nemochonk_gdp_conv_split(nc_gdp_proj_, gdp_tot, conv, b.conv1d, g_qc_, g_kc_, g_vc_, qdim, kdim, vdim,
-                                        T, cs, csnaps, std::max(n_snaps, 0));
+            if (rows)
+                for (int t = 0; t < T; ++t)
+                    k::nemochonk_gdp_conv_split(nc_gdp_proj_ + t * gdp_tot, gdp_tot, slot_of(t).gdn_conv[(size_t) b.idx],
+                                                b.conv1d, g_qc_ + t * qdim, g_kc_ + t * kdim, g_vc_ + t * vdim, qdim,
+                                                kdim, vdim, 1, cs);
+            else
+                k::nemochonk_gdp_conv_split(nc_gdp_proj_, gdp_tot, conv, b.conv1d, g_qc_, g_kc_, g_vc_, qdim, kdim, vdim,
+                                            T, cs, csnaps, std::max(n_snaps, 0));
             k::nemochonk_gdp_prep(g_qc_, g_kc_, nc_gdp_proj_ + ch + GV, b.dt, b.a, (float) s.ssm_decay_min, g_gate_,
                                   nc_gdp_proj_ + ch + GV + GH, GH, R, kL2Eps, T, cs, gdp_tot, gdp_tot, g_beta_);
-            k::nemochonk_gdp_scan(state, g_qc_, g_kc_, g_vc_, g_gate_, g_beta_, g_o_, GH, V, R, T, cs, snaps,
-                                  std::max(n_snaps, 0));
+            if (rows)
+                for (int t = 0; t < T; ++t)
+                    k::nemochonk_gdp_scan(slot_of(t).gdn_state[(size_t) b.idx], g_qc_ + t * qdim, g_kc_ + t * kdim,
+                                          g_vc_ + t * vdim, g_gate_ + t * GH, g_beta_ + t * GH * R, g_o_ + t * GV, GH, V,
+                                          R, 1, cs);
+            else
+                k::nemochonk_gdp_scan(state, g_qc_, g_kc_, g_vc_, g_gate_, g_beta_, g_o_, GH, V, R, T, cs, snaps,
+                                      std::max(n_snaps, 0));
             k::nemochonk_gdp_out(g_o_, nc_gdp_proj_ + ch, b.o_norm, eps, g_oy_, GH, V, T, cs, gdp_tot);
         } else {
             const std::pair<const W*, float*> projs[] = {
@@ -629,7 +688,15 @@ bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ri
             const float* cw_q = b.conv1d;
             const float* cw_k = cw_q + qdim * s.ssm_d_conv;
             const float* cw_v = cw_k + kdim * s.ssm_d_conv;
-            if (n_snaps <= 0) {
+            if (rows) {
+                for (int t = 0; t < T; ++t) {
+                    float* const c = slot_of(t).gdn_conv[(size_t) b.idx];
+                    k::glm5_kda_conv(g_q_ + (size_t) t * qdim, c, cw_q, g_qc_ + (size_t) t * qdim, qdim, 1, true, cs);
+                    k::glm5_kda_conv(g_k_ + (size_t) t * kdim, c + hq, cw_k, g_kc_ + (size_t) t * kdim, kdim, 1, true, cs);
+                    k::glm5_kda_conv(g_v_ + (size_t) t * vdim, c + hq + hk, cw_v, g_vc_ + (size_t) t * vdim, vdim, 1, true,
+                                     cs);
+                }
+            } else if (n_snaps <= 0) {
                 k::glm5_kda_conv(g_q_, conv, cw_q, g_qc_, qdim, T, true, cs);
                 k::glm5_kda_conv(g_k_, conv + hq, cw_k, g_kc_, kdim, T, true, cs);
                 k::glm5_kda_conv(g_v_, conv + hq + hk, cw_v, g_vc_, vdim, T, true, cs);
@@ -644,8 +711,14 @@ bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ri
             }
             k::nemochonk_gdp_prep(g_qc_, g_kc_, nc_alpha_, b.dt, b.a, (float) s.ssm_decay_min, g_gate_, g_beta_, GH, R,
                                   kL2Eps, T, cs);
-            k::nemochonk_gdp_scan(state, g_qc_, g_kc_, g_vc_, g_gate_, g_beta_, g_o_, GH, V, R, T, cs, snaps,
-                                  std::max(n_snaps, 0));
+            if (rows)
+                for (int t = 0; t < T; ++t)
+                    k::nemochonk_gdp_scan(slot_of(t).gdn_state[(size_t) b.idx], g_qc_ + t * qdim, g_kc_ + t * kdim,
+                                          g_vc_ + t * vdim, g_gate_ + t * GH, g_beta_ + t * GH * R, g_o_ + t * GV, GH, V,
+                                          R, 1, cs);
+            else
+                k::nemochonk_gdp_scan(state, g_qc_, g_kc_, g_vc_, g_gate_, g_beta_, g_o_, GH, V, R, T, cs, snaps,
+                                      std::max(n_snaps, 0));
             k::nemochonk_gdp_out(g_o_, nc_ogate_, b.o_norm, eps, g_oy_, GH, V, T, cs);
         }
         ncproj(b.o, g_oy_, mix_, T, false, cs);
@@ -707,7 +780,8 @@ bool PlainModel::record_mtp_nemochonk(int T, strata::gpu::Stream cs, std::string
     return true;
 }
 
-bool PlainModel::record_window_nemochonk(int T, strata::gpu::Stream cs, std::string& err) {
+bool PlainModel::record_window_nemochonk(int T, strata::gpu::Stream cs, std::string& err,
+                                         std::vector<strata::gpu::Graph*>* segs) {
     const ModelSpec& s = spec_;
     const int64_t N = s.n_embd;
     const float eps = (float) s.rms_eps;
@@ -718,7 +792,8 @@ bool PlainModel::record_window_nemochonk(int T, strata::gpu::Stream cs, std::str
     } else {
         k::copy_from_mapped(g_hs_, m_in_, (int64_t) T * kHC * N, cs);
     }
-    auto& sg = (qsa_short_ ? ssegs_ : segs_)[(size_t) T];
+    // a batch window's segments go with its set of slots' graph (capture's `segs`), not the live session's
+    auto& sg = !row_slot_.empty() && segs != nullptr ? *segs : (qsa_short_ ? ssegs_ : segs_)[(size_t) T];
     uint32_t ring = 0;
     for (int64_t l = lb_; l < le_; ++l)
         if (!record_ncblock(ncblocks_[(size_t) l], l, T, ring, sg, cs, err)) return false;

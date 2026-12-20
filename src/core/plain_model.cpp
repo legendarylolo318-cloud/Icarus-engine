@@ -4090,9 +4090,9 @@ std::vector<PlainModel::StatePart> PlainModel::state_parts(int64_t tokens, bool 
         const int64_t HD = s.key_length, ID = s.idx_key_length;
         for (size_t d = 0; d < nc_k_cache_.size(); ++d) {
             if (nc_k_cache_[d] == nullptr) continue;
-            parts.push_back({nc_k_cache_[d], (size_t) (tokens * HD) * 2, 2});
-            parts.push_back({nc_v_cache_[d], (size_t) (tokens * HD) * 2, 2});
-            parts.push_back({nc_idx_cache_[d], (size_t) (tokens * ID) * 2, 2});
+            parts.push_back({ss ? ss->nc_k[d] : nc_k_cache_[d], (size_t) (tokens * HD) * 2, 2});
+            parts.push_back({ss ? ss->nc_v[d] : nc_v_cache_[d], (size_t) (tokens * HD) * 2, 2});
+            parts.push_back({ss ? ss->nc_idx[d] : nc_idx_cache_[d], (size_t) (tokens * ID) * 2, 2});
         }
         return parts;
     }
@@ -4334,6 +4334,15 @@ bool PlainModel::alloc_batch_slots(std::string& err) {
             ss.k_tc[a] = p.k_tc;
             ss.v_tc[a] = p.v_tc;
             ss.tc_ring[a] = p.tc_ring;
+        }
+        // NemoChonk: each MQA block's K, V and indexer caches, as load_nemochonk sizes the live session's
+        for (auto* v : {&ss.nc_k, &ss.nc_v, &ss.nc_idx}) v->assign(nc_k_cache_.size(), nullptr);
+        for (size_t d = 0; d < nc_k_cache_.size(); ++d) {
+            if (nc_k_cache_[d] == nullptr) continue;
+            const size_t kv = (size_t) (opt_.max_cells * spec_.key_length) * 2;
+            take(ss.nc_k[d], kv);
+            take(ss.nc_v[d], kv);
+            take(ss.nc_idx[d], (size_t) (opt_.max_cells * spec_.idx_key_length) * 2);
         }
         if (!ok) break;   // what this slot took stays in allocs_ (freed with the model)
         bslots_.push_back(std::move(ss));
@@ -5056,7 +5065,7 @@ bool PlainModel::replicate_cvec(std::string& err) {
 bool PlainModel::record_window(int T, strata::gpu::Stream cs, std::string& err,
                                std::vector<strata::gpu::Graph*>* segs) {
     if (glm_) return record_window_glm5(T, cs, err);
-    if (nemochonk_) return record_window_nemochonk(T, cs, err);
+    if (nemochonk_) return record_window_nemochonk(T, cs, err, segs);
     if (ds_) return record_window_deepseek41(T, cs, err);
     const ModelSpec& s = spec_;
     const int64_t N = s.n_embd, NH = s.n_head;
