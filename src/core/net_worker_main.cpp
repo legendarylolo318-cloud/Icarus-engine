@@ -69,6 +69,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -197,7 +198,7 @@ public:
         at_.assign(id_.size(), 0);
         for (size_t i = 0; i < order_.size(); ++i) at_[(size_t) order_[i].first * E_ + order_[i].second] = i;
         std::fill(known_.begin(), known_.end(), 0);   // another host, or other weights of the same shape
-        done = from_disk = unstored = 0;
+        done = from_disk = unstored = from_stash = 0;
         received = 0;
         why_.clear();
         store.mark();
@@ -218,6 +219,16 @@ public:
         host_ = nullptr;
     }
     std::string why() { const std::lock_guard<std::mutex> lock(mu_); return why_; }
+    /// --keep-gpu: keeps a copy of (l, e) with hash `id` for this Hold's loading (copy_blob takes it before the disk)
+    void stash(int64_t l, int64_t e, const strata::platform::Sha256Digest& id, std::vector<uint8_t>&& bytes) {
+        const std::lock_guard<std::mutex> lock(mu_);
+        stash_[(size_t) (l * E_ + e)] = {id, std::move(bytes)};
+    }
+    void clear_stash() {
+        const std::lock_guard<std::mutex> lock(mu_);
+        stash_.clear();
+    }
+    std::atomic<uint32_t> from_stash{0};
 
     const uint8_t* blob(int64_t l, int64_t e) override {
         buf_.resize((size_t) strata::kernels::cpu::expert_layout().blob_bytes(l, e));
@@ -230,6 +241,15 @@ public:
             const std::lock_guard<std::mutex> lock(mu_);
             if (!known_[i] && !ask_from(i)) return false;
             id = id_[i];
+        }
+        {   // --keep-gpu: an expert copied back from the GPUs' slice before it closed, with its hash checked then
+            const std::lock_guard<std::mutex> lock(mu_);
+            if (const auto it = stash_.find(i); it != stash_.end() && it->second.first == id && it->second.second.size() == n) {
+                std::memcpy(dst, it->second.second.data(), n);
+                ++done;
+                ++from_stash;
+                return true;
+            }
         }
         if (store.read(id, dst, n)) { ++done; ++from_disk; return true; }
         {
@@ -321,6 +341,7 @@ private:
     std::vector<strata::platform::Sha256Digest> id_;
     std::vector<uint8_t> known_, buf_;
     uint32_t planned_ = 0;
+    std::unordered_map<size_t, std::pair<strata::platform::Sha256Digest, std::vector<uint8_t>>> stash_;
     int64_t E_ = 0;
     std::string why_;
 };
@@ -374,6 +395,8 @@ void usage() {
                  "options: [--port 5555] [--bind ADDR] [--workers N] [--gpu-experts N|auto] [--gpu-device D[,D...]|auto] [--ram-gib G]\n"
                  "--keep-ram: without model files: the experts stay in RAM when the host disconnects, and the next one sends\n"
                  "  only those that are missing; without it the RAM is free again while no host is connected\n"
+                 "--keep-gpu: without model files: the experts on the GPUs stay there when the host disconnects, and the\n"
+                 "  next one that asks for all of them (same weights) keeps them as they are; else they are loaded again\n"
                  "--offer-gib G: of the RAM, what experts a host gives may take as they are stored; the rest goes to holding them\n"
                  "in a layout this processor reads faster, 1.3 to 1.6 times the size (i-quants only)\n"
                  "Without --model this machine needs no model files: the paired host sends what it is to hold.\n");
@@ -390,7 +413,7 @@ int main(int argc, char** argv) {
     double cache_gib = 64;
     int port = 5555, from_layer = 0, workers = 0, gpu_experts = 0;
     double ram_gib = -1, offer_gib = -1;
-    bool keep_ram = false;
+    bool keep_ram = false, keep_gpu = false;
     bool with_mtp = false, hold_all = false, pair = false, insecure = false, keep_awake = true;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -402,7 +425,7 @@ int main(int argc, char** argv) {
                       : a == "--gpu-experts" ? (i + 1 < argc && (gpu_experts = std::strcmp(argv[i + 1], "auto") == 0
                                                                       ? -1 : std::atoi(argv[i + 1])) != 0 && ++i)
                       : a == "--ram-gib" ? (i + 1 < argc && (ram_gib = std::atof(argv[++i])) >= 0)
-                      : a == "--keep-ram" ? (keep_ram = true)
+                      : a == "--keep-ram" ? (keep_ram = true) : a == "--keep-gpu" ? (keep_gpu = true)
                       : a == "--offer-gib" ? (i + 1 < argc && (offer_gib = std::atof(argv[++i])) >= 0)
                       : a == "--pair" ? (pair = true) : a == "--insecure" ? (insecure = true)
                       : a == "--no-keep-awake" ? !(keep_awake = false)
@@ -516,6 +539,10 @@ int main(int argc, char** argv) {
     std::vector<std::unique_ptr<uint8_t[]>> own((size_t) (L * E));   // each expert's RAM: one can go and the others stay
     uint64_t own_bytes = 0;
     bool parked = false;   // --keep-ram: experts of the host before are in RAM, announced again after a Hold names them
+    // --keep-gpu: the GPUs' slice of the host before stays open (on_gpu still marks it) until a Hold keeps or replaces it,
+    // with each of its experts' hashes as that host sent them
+    bool gpu_parked = false;
+    std::vector<strata::platform::Sha256Digest> gpu_id((size_t) (L * E));
     // --offer-gib: the experts in RAM with their codebook entries written out (iq_pack.hpp), and the hash of each as sent
     std::vector<cpu::NativeFmt> pack_fmt;   // a layer's, bytes 0 where it has none
     std::vector<uint8_t> packed((size_t) (L * E), 0);
@@ -564,7 +591,7 @@ int main(int argc, char** argv) {
 #if defined(__GLIBC__)
     mallopt(M_MMAP_THRESHOLD, 1 << 20);   // an expert that goes gives its RAM back to the system at once
 #endif
-    if (!streams) keep_ram = false;   // a model file here is read again in seconds
+    if (!streams) keep_ram = keep_gpu = false;   // a model file here is read again in seconds
     auto drop_ram = [&] {
         for (auto& o : own) o.reset();
         own_bytes = 0;
@@ -573,15 +600,60 @@ int main(int argc, char** argv) {
         std::fill(packed.begin(), packed.end(), 0);
         std::fill(ram_ptr.begin(), ram_ptr.end(), nullptr);
     };
-    auto load = [&](const std::vector<std::pair<int32_t, int32_t>>& asked, std::string& why) -> bool {
-        const auto t0 = std::chrono::steady_clock::now();
+    auto close_gpus = [&] {
         gpu.close_all();
         std::fill(on_gpu.begin(), on_gpu.end(), 0);
-        if (!parked) drop_ram();
+        gpu_parked = false;
+    };
+    auto load = [&](const std::vector<std::pair<int32_t, int32_t>>& asked, std::string& why) -> bool {
+        const auto t0 = std::chrono::steady_clock::now();
         std::vector<std::pair<int32_t, int32_t>> want;
         for (const auto& p : asked) if (p.first >= from_layer) want.push_back(p);
+        // --keep-gpu: the GPUs' slice stays when this Hold names every expert of it with the same hash; else it goes
+        size_t n_gpu_kept = 0, n_stashed = 0;
+        host.clear_stash();   // (a Hold that failed part way left its own)
+        if (gpu_parked) {
+            std::vector<uint8_t> named((size_t) (L * E), 0);
+            for (const auto& [l, e] : want) named[(size_t) l * E + e] = 1;
+            bool same = true;
+            for (size_t i = 0; same && i < on_gpu.size(); ++i) {
+                if (!on_gpu[i]) continue;
+                strata::platform::Sha256Digest id;
+                if (!named[i]) same = false;
+                else if (!host.identity((int64_t) i / E, (int64_t) i % E, id)) { why = host.why(); close_gpus(); return false; }
+                else if (id != gpu_id[i]) same = false;
+                else ++n_gpu_kept;
+            }
+            if (!same) {
+                n_gpu_kept = 0;
+                // what this Hold names of the slice, with the same hash: copied back to RAM before the slice closes, so
+                // the new one loads it from there and not from the disk or the host (while the RAM has room for it)
+                const auto m = strata::core::sample_host_memory();
+                uint64_t room = m && m->available > (3ull << 30) ? m->available - (3ull << 30) : 0, kept_bytes = 0;
+                std::string cerr;
+                for (size_t i = 0; i < on_gpu.size(); ++i) {
+                    if (!on_gpu[i] || !named[i]) continue;
+                    const int64_t l = (int64_t) i / E, e = (int64_t) i % E;
+                    const uint64_t b = lay.blob_bytes(l, e);
+                    strata::platform::Sha256Digest id;
+                    if (b > room || !host.identity(l, e, id) || id != gpu_id[i]) continue;
+                    std::vector<uint8_t> bytes((size_t) b);
+                    if (!gpu.copy_cached(l, e, bytes.data(), cerr)) continue;
+                    host.stash(l, e, id, std::move(bytes));
+                    room -= b;
+                    kept_bytes += b;
+                    ++n_stashed;
+                }
+                if (n_stashed > 0)
+                    std::printf("icarus-net-worker: %zu experts (%.2f GiB) of the GPUs' slice copied back for the new one\n",
+                                n_stashed, (double) kept_bytes / 1073741824.0);
+            }
+            gpu_parked = false;
+        }
+        if (n_gpu_kept == 0) close_gpus();
+        if (!parked) drop_ram();
         if (want.empty()) return true;
-        if (gpu_experts != 0) {
+        if (gpu_experts != 0 && n_gpu_kept == 0) {
             int64_t held_gpu = 0;
             for (auto& s : gpu.slots) {
                 std::vector<std::pair<int32_t, int32_t>> rem;
@@ -603,6 +675,18 @@ int main(int argc, char** argv) {
                     std::printf("icarus-net-worker: no experts on GPU %d this time (%s)\n", s.device, gerr.c_str());
                 }
             }
+        }
+        if (keep_gpu && n_gpu_kept == 0)   // the hashes of what the GPUs took, for the next Hold to compare
+            for (size_t i = 0; i < on_gpu.size(); ++i)
+                if (on_gpu[i] && !host.identity((int64_t) i / E, (int64_t) i % E, gpu_id[i])) {
+                    why = host.why();
+                    close_gpus();
+                    return false;
+                }
+        if (n_gpu_kept > 0) std::printf("icarus-net-worker: %zu experts were still on the GPU\n", n_gpu_kept);
+        if (n_stashed > 0) {
+            std::printf("icarus-net-worker: %u of the new slice's experts came from the old one\n", host.from_stash.load());
+            host.clear_stash();
         }
         const uint64_t ram = ram_budget() + (ram_gib >= 0 ? 0 : own_bytes);   // what is kept counts as free: it may go
         const uint64_t budget = offer_gib < 0 ? ram : std::min<uint64_t>(ram, (uint64_t) (offer_gib * 1073741824.0));
@@ -705,8 +789,8 @@ int main(int argc, char** argv) {
         return true;
     };
     auto release = [&] {
-        gpu.close_all();
-        std::fill(on_gpu.begin(), on_gpu.end(), 0);
+        if (keep_gpu && gpu.any_open()) gpu_parked = true;   // the next Hold keeps or replaces it
+        else close_gpus();
         if (keep_ram && own_bytes > 0) parked = true;
         else drop_ram();
     };
@@ -753,6 +837,7 @@ int main(int argc, char** argv) {
         cfg.configure = [&](const std::vector<cpu::NativeFmt>& fmt, int64_t n_expert, std::string& why) {
             release();
             if (parked && (E != n_expert || net::layout_fingerprint(fmt) != kept_layout)) drop_ram();
+            if (gpu_parked && (E != n_expert || net::layout_fingerprint(fmt) != kept_layout)) close_gpus();
             kept_layout = net::layout_fingerprint(fmt);
             cpu::ExpertLayout n;
             n.native = true;
@@ -771,7 +856,10 @@ int main(int argc, char** argv) {
             L = n.n_layers;
             E = n_expert;
             gpu.h_ = fmt[0].n_embd;
-            on_gpu.assign((size_t) (L * E), 0);
+            if (!gpu_parked) {
+                on_gpu.assign((size_t) (L * E), 0);
+                gpu_id.assign((size_t) (L * E), {});
+            }
             if (!parked) {
                 own.clear();
                 own.resize((size_t) (L * E));
@@ -829,10 +917,13 @@ int main(int argc, char** argv) {
         // the host went away: its slice goes back to this machine (a new host's Hold loads one again)
         cfg.on_disconnect = [&] {
             awake.off();
-            if (!gpu.any_open() && (own_bytes == 0 || parked)) return;
+            if ((!gpu.any_open() || gpu_parked) && (own_bytes == 0 || parked)) return;
             release();
-            std::printf(parked ? "icarus-net-worker: the host disconnected; its experts stay in RAM for the next one\n"
-                               : "icarus-net-worker: the host disconnected; its experts' RAM and VRAM are free again\n");
+            std::printf("icarus-net-worker: the host disconnected; its experts' %s\n",
+                        parked && gpu_parked ? "RAM and VRAM stay for the next one"
+                        : parked ? "RAM stays for the next one (the VRAM is free again)"
+                        : gpu_parked ? "VRAM stays for the next one (the RAM is free again)"
+                        : "RAM and VRAM are free again");
             std::fflush(stdout);
         };
     }
