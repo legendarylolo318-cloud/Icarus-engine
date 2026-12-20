@@ -33,7 +33,7 @@ import quantscope as qs  # noqa: E402
 FINGERPRINTS = ROOT / "data" / "gguf_fingerprints.json"
 ARCH = "qwen4exp"                                       # Qwen3.8-Flash-Next's general.architecture
 # the architectures of XeStrata's other models, which the plain engine runs (setup.py's PLAIN_ARCHS)
-PLAIN_ARCHS = ("qwen35moe", "qwen35", "qwen3moe", "glm5-next", "glm5next", "nemochonk")
+PLAIN_ARCHS = ("qwen35moe", "qwen35", "qwen3moe", "glm5-next", "glm5next", "nemochonk", "muse-glimmer")
 OWN = "setup --gguf installs it from files on this PC once the engine has checked its types"
 
 # the files setup installs: (family, model, ModelScope repository, file name prefix) - for --fingerprints
@@ -116,7 +116,7 @@ def verdict(fp: dict, table: dict) -> tuple[str, str]:
     known = {k: v for k, v in table.items() if not k.startswith("_")}
     if fp["arch"] in PLAIN_ARCHS:
         return "unlisted", (f"a model of architecture {fp['arch']}, which Icarus's other models have (Ornith-1.5, "
-                            "Qwen3.6-35B-A3B, Qwen3.5-9B, llm-jp-4.1, GLM-5.3-Flash): " + OWN)
+                            "Qwen3.6-35B-A3B, Qwen3.5-9B, llm-jp-4.1, GLM-5.3-Flash, Muse-Glimmer): " + OWN)
     if fp["arch"] != ARCH:
         return "no", (f"not a model Icarus runs (architecture {fp['arch']!r}): it runs Qwen3.8-Flash-Next "
                       f"({ARCH}) and the architectures " + ", ".join(PLAIN_ARCHS))

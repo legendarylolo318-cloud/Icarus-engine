@@ -54,4 +54,10 @@ void native_qsa_rms_norm_grouped(const float* input, const float* gamma, float* 
 void native_qsa_gate_apply(const float* attn, const float* q_full, float* output,
                            int n_head, int head_dim, void* stream, uint16_t* out16 = nullptr);
 
+// output[i] = attn[i] * sigmoid(gate[i]), the gate a product of its own (Muse Glimmer).  output == attn is supported.
+void native_gate_apply_rows(const float* attn, const float* gate, float* output, int64_t count, void* stream);
+
+// Muse Glimmer's logits, in place: scale * x, then cap * tanh(x / cap) where cap > 0.
+void native_logit_softcap(float* logits, int64_t count, float scale, float cap, void* stream);
+
 } // namespace strata::kernels

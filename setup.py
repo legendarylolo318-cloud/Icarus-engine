@@ -5449,8 +5449,8 @@ def gguf_dir_renamed(shards: list, fam: dict, model: str) -> None:
 
 CUSTOM = "custom"                                      # the family of a model from the user's own files (--gguf)
 # the architectures the plain engine runs (plain_generate.cpp) besides Qwen3.8-Flash-Next's qwen4exp
-PLAIN_ARCHS = ("qwen35moe", "qwen35", "qwen3moe", "glm5-next", "glm5next", "nemochonk")
-# the last: GLM's other spelling
+PLAIN_ARCHS = ("qwen35moe", "qwen35", "qwen3moe", "glm5-next", "glm5next", "nemochonk", "muse-glimmer")
+# glm5next: GLM's other spelling
 
 
 def custom_id(name: str) -> str:
@@ -5615,6 +5615,11 @@ def custom_info(shards: list, mid: str) -> dict:
             info["profile"] = own.name if own.exists() else expert_profile_for(layers, n_expert)
     if arch == "qwen35":                               # dense: every weight in VRAM, its K/V a token beside them
         attn = int(key("block_count")) // max(1, int(key("full_attention_interval", 4)))
+        info.update(dense=True, kv_bytes=attn * 2 * int(key("attention.head_count_kv")) *
+                    int(key("attention.key_length")) * 2)
+    elif arch == "muse-glimmer":                       # dense too; only the full-attention layers' K/V grows with the context
+        windows = meta.get(f"{arch}.attention.sliding_window_pattern")
+        attn = sum(not w for w in windows) if isinstance(windows, list) else int(key("block_count")) // 4
         info.update(dense=True, kv_bytes=attn * 2 * int(key("attention.head_count_kv")) *
                     int(key("attention.key_length")) * 2)
     return info
@@ -10108,7 +10113,7 @@ def plain_rope_extend(family: str, fam: dict) -> bool:
     if family == "llmjp":
         return False
     arch = FAMILIES.get(family, {}).get("arch") if family == CUSTOM else None
-    return not (family == "glm53" or arch in ("glm5-next", "glm5next", "nemochonk"))
+    return not (family == "glm53" or arch in ("glm5-next", "glm5next", "nemochonk", "muse-glimmer"))
 
 
 def plain_kv_takes(family: str) -> tuple:
@@ -10117,7 +10122,7 @@ def plain_kv_takes(family: str) -> tuple:
     the user's own files: by its architecture, as the family of that architecture."""
     arch = FAMILIES.get(family, {}).get("arch") if family == CUSTOM else None
     return ("fp16",) if family == "glm53" or arch in ("glm5-next", "glm5next", "nemochonk") else \
-        ("fp16", "int8") if family == "llmjp" or arch == "qwen3moe" else \
+        ("fp16", "int8") if family == "llmjp" or arch in ("qwen3moe", "muse-glimmer") else \
         ("fp16", "int8", "q4_0", "k8v4", "tcq4", "tcq5")
 
 

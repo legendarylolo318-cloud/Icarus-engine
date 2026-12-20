@@ -756,6 +756,7 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
         strata::kernels::SamplerParams sp;
         int pen_n = 0;                 // its penalty window (0: none), so its rows get their own history
         int64_t reply0 = 0;            // where its reply began in `ids` (the penalty window's start)
+        strata::core::Grammar gram;    // its reply's grammar, taken over from the request's prompt read
         Clock::time_point t0;
     };
     std::vector<BSlot> bs((size_t) model.batch_slot_count());
@@ -764,6 +765,7 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
         BSlot& s = bs[b];
         s.active = s.stop = false;
         s.held = true;
+        s.gram.stop();
         std::printf("BDONE %d %lld %s %.1f\n", (int) b, (long long) s.produced, why,
                     std::chrono::duration<double, std::milli>(Clock::now() - s.t0).count());
     };
@@ -859,6 +861,24 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
             const int64_t from = std::max<int64_t>(0, std::min<int64_t>(s.reply0, (int64_t) s.ids.size()));
             model.set_slot_history((int) b, s.ids.data() + from, (int64_t) s.ids.size() - from);
         }
+        // the slots with a grammar: what it allows after each of their rows, every token in the others'
+        std::vector<uint32_t> masks;
+        for (size_t i = 0; i < rows.size();) {
+            BSlot& s = bs[(size_t) rows[i]];
+            const int T = i + 1 < rows.size() && rows[i + 1] == rows[i] ? 2 : 1;
+            if (s.gram.active()) {
+                const size_t words = (size_t) s.gram.words();
+                if (masks.empty()) masks.assign(words * rows.size(), ~0u);
+                if (!s.gram.fill(toks.data() + i, T, masks.data() + words * i)) {
+                    std::fprintf(stderr, "icarus (%s): batch slot %d: the grammar failed: the rest of its reply is not "
+                                 "constrained\n", arch.c_str(), rows[i]);
+                    std::fill_n(masks.begin() + (std::ptrdiff_t) (words * i), words * (size_t) T, ~0u);
+                    s.gram.stop();
+                }
+            }
+            i += (size_t) T;
+        }
+        if (!masks.empty() && !model.set_slot_masks(masks.data(), (int) rows.size(), berr)) return false;
         outs.resize(toks.size());
         if (!model.forward_slots(toks.data(), rows.data(), at.data(), sps.data(), (int) toks.size(), outs.data(), berr))
             return false;
@@ -883,6 +903,11 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                 }
             }
             bs[b].d = -1;
+            if (going && bs[b].gram.active() && !bs[b].gram.commit(outs.data() + i, kept)) {
+                std::fprintf(stderr, "icarus (%s): batch slot %d: the grammar refused a token its mask allowed: the rest "
+                             "of its reply is not constrained\n", arch.c_str(), (int) b);
+                bs[b].gram.stop();
+            }
             if (drafts && going)
                 for (int t = 0; t < kept; ++t) {   // row t of this slot and the token after it, a position on
                     mslot.push_back((int) b);
@@ -1076,7 +1101,7 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                 .add("experts_ram", model.experts_ram())
                 .add("igc_workaround", igc.empty() ? "none" : igc.c_str())
                 .add("svm_workaround", svm.empty() ? "none" : svm)
-                .add("grammar", strata::core::grammar_built() ? 1 : 0)
+                .add("grammar", strata::core::grammar_built() && groups <= 1 ? 1 : 0)
                 .add("script_table", 1)
                 .add("cvec", cvecs.summary)
                 .print();
@@ -1632,16 +1657,18 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
             std::fflush(stdout);
             continue;
         }
-        static strata::core::Grammar grammar;   // one request at a time (the batch windows take none)
+        static strata::core::Grammar grammar;   // the request being read (a --batch slot takes it over at BADM)
         grammar.stop();
         std::vector<uint32_t> grammar_row;
         if (!req_grammar.empty()) {
-            if (admit_slot >= 0) {
-                std::printf("ERR grammar: continuous batching is not supported\n");
+            if (groups > 1) {   // the pipelined groups' windows fill no masks (pipe_step)
+                std::printf("ERR grammar: not with --batch-groups above 1 (its windows do not constrain the reply); "
+                            "start the engine with --batch-groups 1\n");
                 std::fflush(stdout);
                 continue;
             }
-            if (!grammar.start(req_grammar, (int) V, std::vector<int32_t>(eos.begin(), eos.end()), cerr)) {
+            if (!grammar.start(req_grammar, (int) V, std::vector<int32_t>(eos.begin(), eos.end()), cerr) ||
+                !grammar.take_reply(std::vector<int64_t>(ids.begin(), ids.end()), cerr)) {   // (continued from another leg)
                 std::printf("ERR %s\n", cerr.c_str());
                 std::fflush(stdout);
                 continue;
@@ -2561,6 +2588,7 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                 sl.produced = 1;
                 sl.max_new = admit_max_new;
                 sl.sp = sp;
+                sl.gram = std::move(grammar);
                 sl.t0 = Clock::now();
                 sl.ids = live;
                 // its own penalties in the slot's windows (set_slot_history before each window): the reply tail from
@@ -3150,8 +3178,8 @@ int plain_main(int argc, char** argv) {
         std::fprintf(stderr, "icarus (%s): --vision is off: pictures are read for qwen35, qwen35moe, sensenova_loop and nemochonk\n", arch.c_str());
         opt.vision = false;
     }
-    // the CPU: asked for, or a dense model (Qwen3.5, PLaMo 3) on a PC whose SYCL runtime lists no GPU it can use
-    const bool dense_arch = arch == "qwen35" || arch == "plamo3";
+    // the CPU: asked for, or a dense model (Qwen3.5, PLaMo 3, Muse Glimmer) on a PC whose SYCL runtime lists no GPU it can use
+    const bool dense_arch = arch == "qwen35" || arch == "plamo3" || arch == "muse-glimmer";
     if (!opt.cpu && !device_given && dense_arch) {
         int gpus = 0;
         try {
@@ -3166,7 +3194,7 @@ int plain_main(int argc, char** argv) {
     }
     if (opt.cpu) {
         if (!dense_arch) {
-            std::fprintf(stderr, "icarus (%s): --device cpu runs the dense models (qwen35, plamo3) only\n",
+            std::fprintf(stderr, "icarus (%s): --device cpu runs the dense models (qwen35, plamo3, muse-glimmer) only\n",
                          arch.c_str());
             return 2;
         }

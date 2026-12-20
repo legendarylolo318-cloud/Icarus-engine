@@ -205,7 +205,8 @@ PlainModel::~PlainModel() {
 
 bool PlainModel::q8_in(const W& w) { return w.type != kBF16 && w.type != kF32; }
 
-bool PlainModel::upload(const GgufModel& m, const std::string& name, W& w, std::string& err, bool f32, bool widen) {
+bool PlainModel::upload(const GgufModel& m, const std::string& name, W& w, std::string& err, bool f32, bool widen,
+                        int64_t pair_head) {
     size_t at = 0;
     const TensorInfo* t = m.find(name, &at);
     if (t == nullptr || t->shape.size() < 2 || !m.in_bounds(*t, at)) {
@@ -230,6 +231,23 @@ bool PlainModel::upload(const GgufModel& m, const std::string& name, W& w, std::
         src = wide.data();
         bytes = (uint64_t) wide.size() * 4;
         w.type = kF32;
+    }
+    // a head's rotated pairs side by side in the file (llama.cpp's NORM rotation): its rows 0, 2, 4, ... then 1, 3, 5,
+    // ..., the halves the rotation kernels pair.  Q and K in one order, their products' sums are the same
+    std::vector<uint8_t> halves;
+    if (pair_head > 0) {
+        const uint64_t row = bytes / rows, half = (uint64_t) pair_head / 2;
+        if (rows % (uint64_t) pair_head != 0 || pair_head % 2 != 0 || bytes % rows != 0) {
+            err = "plain model: " + name + "'s rows are not whole heads";
+            return false;
+        }
+        halves.resize(bytes);
+        for (uint64_t r = 0; r < rows; ++r) {
+            const uint64_t h = r / (uint64_t) pair_head * (uint64_t) pair_head, i = r - h;
+            const uint64_t from = h + (i < half ? 2 * i : 2 * (i - half) + 1);
+            std::memcpy(halves.data() + r * row, static_cast<const uint8_t*>(src) + from * row, row);
+        }
+        src = halves.data();
     }
     if (!k::native_mmvq_supported(w.type) && !((w.type == kBF16 || (f32 && w.type == kF32)) && w.n_in % 2 == 0)) {
         err = "plain model: " + name + " is " + t->type_name() + ", which the native matrix-vector kernels do not take";
@@ -289,7 +307,7 @@ const char* PlainModel::head_name() const {
 }
 
 bool PlainModel::upload_f32(const GgufModel& m, const std::string& name, uint64_t elements, const float*& out,
-                            std::string& err) {
+                            std::string& err, int64_t pair_head) {
     size_t at = 0;
     const TensorInfo* t = m.find(name, &at);
     if (t == nullptr || (t->type != kF32 && t->type != kBF16) || t->elements() != elements || !m.in_bounds(*t, at)) {
@@ -306,6 +324,16 @@ bool PlainModel::upload_f32(const GgufModel& m, const std::string& name, uint64_
             std::memcpy(&wide[i], &u, 4);
         }
         src = wide.data();
+    }
+    std::vector<float> halves;
+    if (pair_head > 0) {   // a head's weights in the order of its rows (upload)
+        const auto* f = static_cast<const float*>(src);
+        halves.resize(elements);
+        for (uint64_t i = 0; i < elements / 2; ++i) {
+            halves[i] = f[2 * i];
+            halves[i + elements / 2] = f[2 * i + 1];
+        }
+        src = halves.data();
     }
     void* d = nullptr;
     if (!strata::gpu::alloc_device(&d, elements * 4)) {
@@ -346,6 +374,12 @@ bool PlainModel::load_block(const GgufModel& m, int64_t l, Block& b, std::string
         b.swa = s.layer_swa(l);
         if (!upload_f32(m, p + "post_attention_norm", N, b.attn_post, err) ||
             !upload_f32(m, p + "post_ffw_norm", N, b.ffn_post, err))
+            return false;
+    }
+    if (muse_) {
+        b.swa = s.layer_swa(l);
+        if (!upload_f32(m, p + "post_attention_norm.weight", N, b.attn_post, err) ||
+            !upload_f32(m, p + "post_ffw_norm.weight", N, b.ffn_post, err))
             return false;
     }
     if (b.recurrent) {
@@ -396,11 +430,18 @@ bool PlainModel::load_block(const GgufModel& m, int64_t l, Block& b, std::string
             for (const W* w : {&b.q, &b.k, &b.v})
                 if (k::native_mmvq_supported(w->type)) tune_wait_.push_back(w);
         }
-        if ((!plamo_ && (!upload(m, p + "attn_q.weight", b.q, err) || !upload(m, p + "attn_k.weight", b.k, err) ||
+        const int64_t pairs = muse_ ? hd : 0;   // Muse Glimmer's rotated pairs lie side by side (upload)
+        if (muse_ && (!upload(m, p + "attn_gate.weight", b.ogate, err) || b.ogate.n_in != s.n_embd ||
+                      b.ogate.n_out != s.n_head * hd)) {
+            if (err.empty()) err = "plain model: block " + std::to_string(l) + "'s attn_gate has another shape";
+            return false;
+        }
+        if ((!plamo_ && (!upload(m, p + "attn_q.weight", b.q, err, false, false, pairs) ||
+                         !upload(m, p + "attn_k.weight", b.k, err, false, false, pairs) ||
                          !upload(m, p + "attn_v.weight", b.v, err))) ||
             !upload(m, p + "attn_output.weight", b.o, err) ||
-            !upload_f32(m, p + "attn_q_norm.weight", (uint64_t) hd, b.q_norm, err) ||
-            !upload_f32(m, p + "attn_k_norm.weight", (uint64_t) hd, b.k_norm, err))
+            !upload_f32(m, p + "attn_q_norm.weight", (uint64_t) hd, b.q_norm, err, pairs) ||
+            !upload_f32(m, p + "attn_k_norm.weight", (uint64_t) hd, b.k_norm, err, pairs))
             return false;
         if (b.q.n_out != (has_gate_ ? 2 : 1) * s.n_head * hd || b.k.n_out != nkv * hd || b.v.n_out != nkv * hd ||
             b.o.n_in != s.n_head * hd || nkv <= 0 || s.n_head % nkv != 0 || (nkv_ != 0 && nkv != nkv_)) {
@@ -586,7 +627,7 @@ bool PlainModel::load(const PlainOptions& opt, std::string& err) {
     }
     if (opt_.gpu_layers >= 0 && opt_.gpu_layers < nl) {
         if (!spec_.dense() || !at.empty() || opt_.split_auto || opt_.batch_slots > 0 || opt_.encoder || opt_.vision) {
-            err = "plain model: --gpu-layers splits a dense model (qwen35, plamo3) between one GPU and the CPU, with no "
+            err = "plain model: --gpu-layers splits a dense model (qwen35, plamo3, muse-glimmer) between one GPU and the CPU, with no "
                   "layer split, --batch, pictures or encoder";
             return false;
         }
@@ -1147,19 +1188,30 @@ bool PlainModel::rope_scalings(const ModelSpec& s, const PlainOptions& opt, k::R
     full = rs;
     swa = k::RopeScaling{};   // a sliding-window layer: its own base, not scaled
     swa.freq_base = s.rope_base_swa > 0 ? s.rope_base_swa : rs.freq_base;
+    if (s.arch == ModelArch::MuseGlimmer) {
+        // the full-attention layers have no rotation: an angle scaled to nothing (cos 1, and a sin below what a float's
+        // sum holds), so that the rotation kernels take them as they are
+        if (opt.rope_freq_base > 0) swa.freq_base = opt.rope_freq_base;
+        full = k::RopeScaling{};
+        full.freq_base = swa.freq_base;
+        full.type = RST::Linear;
+        full.factor = 1e30;
+    }
     return true;
 }
 
 bool PlainModel::load_qwen(std::string& err) {
     const ModelSpec& s = spec_;
     if (s.arch != ModelArch::Qwen35Moe && s.arch != ModelArch::Qwen3Moe && s.arch != ModelArch::Qwen35 &&
-        s.arch != ModelArch::Plamo3 && s.arch != ModelArch::Qwen3 && s.arch != ModelArch::SenseNovaLoop) {
+        s.arch != ModelArch::Plamo3 && s.arch != ModelArch::Qwen3 && s.arch != ModelArch::SenseNovaLoop &&
+        s.arch != ModelArch::MuseGlimmer) {
         err = "plain model: " + s.arch_name + " is not run by this engine yet";
         return false;
     }
     const bool q35 = s.arch == ModelArch::Qwen35Moe || s.arch == ModelArch::Qwen35 || s.arch == ModelArch::SenseNovaLoop;
     dense_ = s.dense();
     plamo_ = s.arch == ModelArch::Plamo3;
+    muse_ = s.arch == ModelArch::MuseGlimmer;
     // a dense model's decode windows with a graph or straight onto the stream, whichever is faster on this GPU
     // (StepForm, timed in stage_forward).  The other models keep their graphs: their windows answer the CPU's rings
     // between graph segments
@@ -1171,6 +1223,10 @@ bool PlainModel::load_qwen(std::string& err) {
     }
     if (plamo_ && (opt_.encoder || opt_.vision || opt_.kv_q4 != 0 || opt_.kv_tcq != 0)) {
         err = "plain model: plamo3 is not an encoder, has no pictures and keeps its K/V in FP16 or int8";
+        return false;
+    }
+    if (muse_ && (opt_.encoder || opt_.vision || opt_.kv_q4 != 0 || opt_.kv_tcq != 0)) {
+        err = "plain model: muse-glimmer is not an encoder, takes no pictures yet and keeps its K/V in FP16 or int8";
         return false;
     }
     if (opt_.encoder) opt_.spec = 0;   // no decode: no MTP layer, no drafts
@@ -1340,8 +1396,8 @@ bool PlainModel::load_qwen(std::string& err) {
     // head is left to the default form (its timing would allocate a second copy of it)
     try {
         auto tune = [&](const Block& b) {
-            for (const W* w : {&b.qkv, &b.z, &b.alpha, &b.beta, &b.ssm_out, &b.q, &b.k, &b.v, &b.o, &b.sh_gate, &b.sh_up,
-                               &b.sh_down})
+            for (const W* w : {&b.qkv, &b.z, &b.alpha, &b.beta, &b.ssm_out, &b.q, &b.k, &b.v, &b.o, &b.ogate,
+                               &b.sh_gate, &b.sh_up, &b.sh_down})
                 if (w->type == kBF16) k::bf16_gemv_fp32_mmvf_multi_tune(w->n_in, w->n_out, cs_);
         };
         for (int64_t l = lb_; l < le_; ++l) tune(blocks_[(size_t) l]);
@@ -1500,7 +1556,7 @@ bool PlainModel::load_qwen(std::string& err) {
         const char* v = strata::env_get("PLAIN_RING");
         return v == nullptr || std::strtol(v, nullptr, 10) != 0;
     }();
-    if (s.swa_window > 0 && opt_.batch_slots == 0 && ring_env) {
+    if (s.swa_window > 0 && ring_env) {
         const int64_t run = std::max<int64_t>(opt_.prompt_chunk, opt_.max_t);
         const int64_t pages = (s.swa_window + run + qs.page_size - 1) / qs.page_size;
         if (pages < n_pages_) ring_pages_ = pages;
@@ -1934,7 +1990,7 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
     take(b.beta, U * HV * 4); take(b.h, U * C * 4); take(b.y, U * ZV * 4); take(b.y16, U * ZV * 2);
     take(b.qfull, U * QW * 4); take(b.qcur, U * NH * HD * 4); take(b.kraw, U * NKV * HD * 4);
     take(b.kcur, U * NKV * HD * 4); take(b.vcur, U * NKV * HD * 4); take(b.attn, U * NH * HD * 4);
-    take(b.attn32, U * NH * HD * 4);
+    take(b.attn32, U * NH * HD * 4); take(b.ogate, muse_ ? U * NH * HD * 4 : 0);
     take(b.steps, U * k::kStepCount * 4); take(b.pos_q, U * NH * 4); take(b.pos_k, U * NKV * 4);
     if (sparse_qsa_) {
         const uint64_t rows = std::min<uint64_t>(U, 64);
@@ -1972,7 +2028,7 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
         dup_mixed = dup_mixed || k::iq_mmq_type_dup(f.gu_type) != k::iq_mmq_type_dup(up);
     }
     for (const Block* bl : all)
-        for (const W* w : {&bl->qkv, &bl->z, &bl->ssm_out, &bl->q, &bl->k, &bl->v, &bl->o})
+        for (const W* w : {&bl->qkv, &bl->z, &bl->ssm_out, &bl->q, &bl->k, &bl->v, &bl->o, &bl->ogate})
             dup = dup || k::iq_mmq_type_dup(w->type);
     for (const GBlock& g : gblocks_)
         for (const W* w : {&g.q, &g.k, &g.v, &g.o, &g.q_a, &g.q_b, &g.ffn_gate, &g.ffn_down})
@@ -3669,7 +3725,14 @@ bool PlainModel::embed(int32_t tok, int64_t pos, float* dst) const {
         std::memcpy(dst, (*emb_rows_)[(size_t) pos], (size_t) spec_.n_embd * 4);
         return true;
     }
-    return k::cpu::native_row_to_float(emb_type_, emb_ + (size_t) tok * emb_row_, dst, spec_.n_embd);
+    if (!k::cpu::native_row_to_float(emb_type_, emb_ + (size_t) tok * emb_row_, dst, spec_.n_embd)) return false;
+    if (muse_) {   // the embeddings normed, without weights
+        double ss = 0;
+        for (int64_t i = 0; i < spec_.n_embd; ++i) ss += (double) dst[i] * dst[i];
+        const float inv = (float) (1.0 / std::sqrt(ss / (double) spec_.n_embd + spec_.rms_eps));
+        for (int64_t i = 0; i < spec_.n_embd; ++i) dst[i] *= inv;
+    }
+    return true;
 }
 
 // The rows' pages read ahead (platform::advise_willneed: the system's read-ahead, every row's asked at once, read in
@@ -3884,6 +3947,27 @@ bool PlainModel::set_slot_logit_bias(int slot, const std::vector<float>& bias, s
         return false;
     }
     t.slot_bias_on_[(size_t) slot] = 1;
+    return true;
+}
+
+bool PlainModel::set_slot_masks(const uint32_t* rows, int T, std::string& err) {
+    PlainModel& t = tail();
+    t.slot_allowed_rows_ = 0;
+    if (cpu_ != nullptr || T < 1 || T > opt_.max_t) { err = "plain model: the slots' masks are out of range"; return false; }
+    const OnDevice on(t.dev_);
+    const size_t words = ((size_t) t.n_vocab_ + 31) / 32;
+    if (t.slot_allowed_dev_ == nullptr) {
+        if (!strata::gpu::alloc_device(&t.slot_allowed_dev_, words * (size_t) opt_.max_t * 4)) {
+            err = std::string("plain model: the slots' masks: ") + strata::gpu::last_error();
+            return false;
+        }
+        t.allocs_.push_back(t.slot_allowed_dev_);
+    }
+    if (!strata::gpu::copy(t.slot_allowed_dev_, rows, words * (size_t) T * 4)) {
+        err = std::string("plain model: the slots' masks: ") + strata::gpu::last_error();
+        return false;
+    }
+    t.slot_allowed_rows_ = T;
     return true;
 }
 
@@ -4105,6 +4189,9 @@ bool PlainModel::copy_session(int from, int to, int64_t tokens, bool recurrent_o
             st->cur_ = -1;
             st->drafts_.clear();
             st->mtp_h_set_ = false;
+            // the rings hold the window before the state's tokens, and nothing older (restore_parts)
+            st->ring_end_ = tokens;
+            st->ring_from_ = std::max<int64_t>(0, tokens - spec_.swa_window);
         }
     }
     return true;
@@ -4112,7 +4199,8 @@ bool PlainModel::copy_session(int from, int to, int64_t tokens, bool recurrent_o
 
 // --batch: each slot's copy of what alloc'd the live session's state above (this stage's recurrent and attention
 // blocks, the MTP layer's on the last), while the slots take at most half the VRAM free now: the expert tier sizes
-// itself from what is left after them (open_experts)
+// itself from what is left after them (open_experts).  A dense model has no tier: its slots may take more than the half,
+// as long as the prompt's buffers for the chunks asked and open_dense's reserve still fit after them
 bool PlainModel::alloc_batch_slots(std::string& err) {
     const k::QsaShapes qs = attn_shapes();
     const int want = std::min(opt_.batch_slots, opt_.max_t);
@@ -4120,11 +4208,30 @@ bool PlainModel::alloc_batch_slots(std::string& err) {
     const bool snaps = opt_.batch_mtp && model_mtp_;
     size_t one = 0;
     for (const StatePart& p : state_parts(opt_.max_cells)) one += p.bytes;
+    const size_t ring_cells = (size_t) (ring_pages_ * qs.n_head_kv * qs.page_size);
+    if (ring_pages_ > 0) {   // a ring is allocated whole; state_parts gives the window's pages of it
+        one = 0;
+        for (const StatePart& p : state_parts(0)) one += p.bytes;
+        for (size_t a = 0; a < k_pool_.size(); ++a)
+            for (const StatePart& p : kv_planes(a, -1, ringed(a) ? ring_cells : (size_t) (n_pages_ * qs.n_head_kv * qs.page_size)))
+                one += p.bytes;
+    }
     if (snaps)
         for (const float* g : gdn_state_)
             if (g != nullptr) one += state_bytes_ + conv_bytes_;
     size_t free_b = 0, total_b = 0;
-    const size_t room = strata::gpu::mem_info(&free_b, &total_b) ? free_b / 2 : 0;
+    size_t room = strata::gpu::mem_info(&free_b, &total_b) ? free_b / 2 : 0;
+    if (dense_ && room > 0) {
+        uint64_t keep = opt_.reserve_mib >= 0 ? (uint64_t) opt_.reserve_mib << 20
+                                              : core::vram_room(total_b, /*parts*/ 1, kTierRoomLeast);
+        if (opt_.prompt_chunk > 0) {
+            PromptBufs sized;
+            uint64_t db = 0, hb = 0;
+            prompt_carve(opt_.prompt_chunk, sized, nullptr, nullptr, db, hb);
+            keep += db;
+        }
+        if (free_b > keep) room = std::max<size_t>(room, free_b - (size_t) keep);
+    }
     const size_t cells = (size_t) (n_pages_ * qs.n_head_kv * qs.page_size);
     for (int b = 0; b < want && (size_t) (b + 1) * one <= room; ++b) {
         SlotSession ss;
@@ -4153,7 +4260,7 @@ bool PlainModel::alloc_batch_slots(std::string& err) {
         for (size_t a = 0; a < k_pool_.size(); ++a) {
             if (kv_planes(a, -1, 1).empty()) continue;   // another stage's block
             KvPtrs p;
-            ok = ok && alloc_kv(p, cells);
+            ok = ok && alloc_kv(p, ringed(a) ? ring_cells : cells);
             ss.k_pool[a] = p.k_pool;
             ss.v_pool[a] = p.v_pool;
             ss.k_scale[a] = p.k_scale;
@@ -4174,7 +4281,8 @@ bool PlainModel::alloc_batch_slots(std::string& err) {
     std::fprintf(stderr, "icarus plain: %d of %d batch slots (%zu MiB each%s)\n", (int) bslots_.size(),
                  opt_.batch_slots, one >> 20,
                  (int) bslots_.size() < opt_.batch_slots
-                     ? opt_.batch_slots > opt_.max_t ? ", a window holds --max-t rows" : ", half the VRAM free at most"
+                     ? opt_.batch_slots > opt_.max_t ? ", a window holds --max-t rows"
+                       : dense_ ? ", no VRAM for more" : ", half the VRAM free at most"
                      : "");
     return true;
 }
@@ -4441,6 +4549,8 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
             vc = kr + NKV * HD;
         } else {
             proj(b.q, hn_, qfull_, T, false);
+            // Muse Glimmer's output gate, a product of its own, in the second half of qfull_ (twice the queries' size)
+            if (b.ogate.data != nullptr) proj(b.ogate, hn_, qfull_ + (size_t) T * NH * HD, T, false);
             const bool kv_paired = b.k.type == b.v.type && b.k.n_in == b.v.n_in && b.k.n_out == b.v.n_out &&
                                    q8_in(b.k) &&
                                    k::native_mmvq_pair(b.k.type, b.k.data, b.v.data, xq_, kraw_, vcur_, (int) b.k.n_in,
@@ -4514,7 +4624,10 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
         }
         if (opt_.kv_tcq != 0) k::fwht256_signed(attn_, (int64_t) T * NH, true, cs);
         else if (opt_.kv_q4 != 0) k::fwht256_inplace_cuda(attn_, (int64_t) T * NH, cs);
-        if (has_gate_) {
+        if (b.ogate.data != nullptr) {
+            k::native_gate_apply_rows(attn_, qfull_ + (size_t) T * NH * HD, attn32_, (int64_t) T * NH * HD, cs);
+            proj(b.o, attn32_, mix_, T, true);
+        } else if (has_gate_) {
             k::native_qsa_gate_apply(attn_, qfull_, attn32_, (int) (T * NH), (int) HD, cs);
             proj(b.o, attn32_, mix_, T, true);
         } else {
@@ -4526,7 +4639,7 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
         k::glm5_hc_post(mix_, g_hs_, g_post_, g_comb_, g_hs_, N, T, cs, 2);
         route(b.hc_ffn_fn, b.hc_ffn_bias);
     } else if (b.attn_post != nullptr) {   // plamo3: the mixer's output normed before the add
-        k::native_qsa_rms_norm_weighted(mix_, b.attn_post, hn_, (int) N, T, eps, cs);
+        k::native_qsa_rms_norm_weighted(mix_, b.attn_post, hn_, (int) N, T, post_eps(), cs);
         k::add_inplace(x_, hn_, (int64_t) T * N, cs);
     } else {
         post_add = mix_;
@@ -4562,7 +4675,7 @@ bool PlainModel::record_block(const Block& b, int64_t ml, int T, uint32_t& ring,
             k::glm5_hc_post(moe_out_, g_hs_, g_post_, g_comb_, g_hs_, N, T, cs, 2);
             if (s.physical_layer(visit) == s.mhc_end - 1) k::glm5_hc_mean(g_hs_, x_, N, T, cs, 2);
         } else if (b.ffn_post != nullptr) {   // plamo3: the FFN's output normed before the add
-            k::native_qsa_rms_norm_weighted(moe_out_, b.ffn_post, hn_, (int) N, T, eps, cs);
+            k::native_qsa_rms_norm_weighted(moe_out_, b.ffn_post, hn_, (int) N, T, post_eps(), cs);
             k::add_inplace(x_, hn_, (int64_t) T * N, cs);
         } else {
             k::add_inplace(x_, moe_out_, (int64_t) T * N, cs);
@@ -4916,6 +5029,13 @@ bool PlainModel::record_window(int T, strata::gpu::Stream cs, std::string& err,
 }
 
 void PlainModel::head_logits(const float* x, int T, strata::gpu::Stream cs) {
+    head_product(x, T, cs);
+    if (muse_)
+        k::native_logit_softcap(logits_, (int64_t) T * head_.n_out, (float) spec_.logit_scale,
+                                (float) spec_.final_logit_softcap, cs);
+}
+
+void PlainModel::head_product(const float* x, int T, strata::gpu::Stream cs) {
     if (head_.type == kBF16) {
         k::bf16_gemv_fp32_mmvf_multi(x, head_.n_in, static_cast<const uint16_t*>(head_.data), logits_, head_.n_out,
                                      head_.n_in, head_.n_out, T, cs);
@@ -5619,6 +5739,7 @@ bool PlainModel::stage_slots(const int32_t* tokens, const int* slot, const int64
             const bool pen = h > 0 && penalised(p);
             const bool bias = b >= 0 && b < (int) slot_bias_on_.size() && slot_bias_on_[(size_t) b] != 0;
             if (bias) p.logit_bias = slot_bias_dev_[(size_t) b];
+            if (slot_allowed_rows_ == T) p.allowed = slot_allowed_dev_ + (size_t) t * (((size_t) n_vocab_ + 31) / 32);
             if (!pen) p.penalty_last_n = 0;
         }
         if (slot_params_cap_ < (size_t) T) {
@@ -5636,6 +5757,7 @@ bool PlainModel::stage_slots(const int32_t* tokens, const int* slot, const int64
             return false;
         }
         k::sample_token_rows(logits_, T, (int) n_vocab_, h ? slot_hist_dev_ : nullptr, h, slot_params_dev_, m_out_, cs_);
+        slot_allowed_rows_ = 0;
     }
     if (!strata::gpu::stream_sync(cs_)) {
         err = std::string("plain model: the batch window: ") + strata::gpu::last_error();

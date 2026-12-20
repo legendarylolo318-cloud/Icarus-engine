@@ -69,6 +69,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.sh) as well as a module
 SETUP_CMD = "icarus" if (ROOT / "PACKAGED").is_file() else "./setup.sh"   # a deb or rpm package's command (setup.py)
+from serve import atem  # noqa: E402
 from serve.dsml import DsmlOutputParser  # noqa: E402
 from serve.frontend import (CALL_START, THINK_END, ChatTemplate, Event, GlmOutputParser, HarmonyParser,  # noqa: E402
                             MistralOutputParser, OutputParser, ToolCall, allowed_tools, anthropic_format,
@@ -103,7 +104,7 @@ from serve import release_check  # noqa: E402
 from serve import loop_guard  # noqa: E402
 from serve import debuglog  # noqa: E402
 from serve import script_guard  # noqa: E402
-from serve.structured import (StructuredOutputError, answer_grammar, checked_calls, constrained_tools,  # noqa: E402
+from serve.structured import (StructuredOutputError, answer_grammar, answer_opening, checked_calls, constrained_tools,  # noqa: E402
                               call_names_grammar, extract_json, prepare_format, strict_schemas, tool_grammar,
                               validated_json)
 from serve import responses as responses_api  # noqa: E402
@@ -6518,7 +6519,11 @@ class Service:
         call_form = getattr(self.template, "call_form", "qwen")
         reader = (GlmOutputParser if call_form == "glm" else
                   MistralOutputParser if call_form == "mistral" else
-                  DsmlOutputParser if call_form == "dsml" else OutputParser)
+                  DsmlOutputParser if call_form == "dsml" else
+                  atem.AtemOutputParser if call_form == "atem" else OutputParser)
+        # what closes the thinking: Qwen's </think>, or Muse Glimmer's end of a message and the answer's header
+        is_atem = call_form == "atem"
+        think_close = atem.ANSWER if is_atem else REASONING_CLOSE
         # the Inkling reader wraps the parser and forwards its attributes; it shares no type with these two readers
         parser: Any = (HarmonyParser(thinking=thinking, tools=tools) if harmony else
                        reader(thinking=thinking, tools=with_history_tools(tools, sampling), stream_tools=True,
@@ -6561,7 +6566,7 @@ class Service:
             return out
         opening, written = [], ""                       # without thinking the prompt ends with the forced opening:
         if force and not thinking:                      # the parser reads it as if the model had written it
-            written = force                             # (a grammar's prefix: the reply starts with it)
+            written = "" if force == atem.TO_USER else force   # (a grammar's prefix: the reply starts with it)
             opening, force = parser.feed(force), None
         # a forced call waiting for the thinking to end: the model's own call opening (one token, Qwen's <tool_call>)
         # is not taken there, and the forced opening goes in its place - else the model's call, of a tool the force
@@ -6670,8 +6675,11 @@ class Service:
                         if isinstance((sampling or {}).get("strata_grammar"), dict) and (raw_ids or written):
                             # a pass that continues the reply (a budget's wrap-up, a forced call's opening, the
                             # thinking closed): the grammar goes on from what the reply holds so far
+                            so_far = written + self.tok.decode(raw_ids)
+                            if is_atem:                 # its grammar is the answer's alone, after the header
+                                so_far = so_far.rpartition(atem.MESSAGE)[2]
                             sampling = {**sampling, "strata_grammar": {
-                                **sampling["strata_grammar"], "prefix": written + self.tok.decode(raw_ids)}}
+                                **sampling["strata_grammar"], "prefix": so_far}}
                         # the loop guard's short repetition penalty after a loop: an engine call of its own, which
                         # ends where it ends (the request's own sampling after it); else the request's sampling
                         # the room this pass has: the reply's own, and the context's (a pass after the server wrote
@@ -6696,6 +6704,9 @@ class Service:
                             sg.active = sg.active or parser.state not in ("reasoning", "rcall")
                             sg.restart = False
                             smp_call, n_call = sg.sampling(smp_call, n_call, raw_ids)
+                        if is_atem and force and isinstance((smp_call or {}).get("strata_grammar"), dict):
+                            # the thinking is free: the grammar starts with the answer, once its header is written
+                            smp_call = {k: v for k, v in smp_call.items() if k != "strata_grammar"}
                         n_pass = n
                         gen = self.engine.generate(prompt, n_call, smp_call, cancel, embeddings=emb) if emb \
                             else self.engine.generate(prompt, n_call, smp_call, cancel)
@@ -6776,7 +6787,7 @@ class Service:
                                 if stops is not None and stops.hit is not None or one_done:
                                     finish = "stop"         # gen.close() below STOPs the engine, as for a stop token
                                     break
-                                if (self.reasoning_loop_recovery and not harmony and not recovery_count
+                                if (self.reasoning_loop_recovery and not harmony and not is_atem and not recovery_count
                                         and parser.state == "reasoning"
                                         and n >= next_loop_check and not parser.buf and not parser.pending
                                         and not detok.pending()):
@@ -6881,7 +6892,7 @@ class Service:
                             if act.kind == loop_guard.CLOSE_THINKING and not closing:
                                 act = act._replace(kind=loop_guard.PENALTY)
                             if closing:
-                                extra = self.tok.encode(REASONING_CLOSE, parse_special=True)
+                                extra = self.tok.encode(think_close, parse_special=True)
                                 if max_new - n - len(extra) < 1:
                                     extra = []
                                 for t in extra:
@@ -6941,7 +6952,7 @@ class Service:
                             # #1053: the model wrote its reasoning and stopped before </think>: the client would get
                             # an empty answer.  Close the thinking once and let it answer.
                             close_retried = True
-                            extra = self.tok.encode(REASONING_CLOSE, parse_special=True)
+                            extra = self.tok.encode(think_close, parse_special=True)
                             if max_new - n - len(extra) >= 1:
                                 print("[icarus] the reply ended inside its thinking with no answer: closing the "
                                       "thinking once and continuing (reasoning_close_retry)", flush=True)
@@ -6965,7 +6976,11 @@ class Service:
                         # thinking ended, after the blank line the template puts before a call.
                         if wrap:
                             budget = st["thinking_budget"] = None
-                            text = REASONING_WRAP_UP + (force or "")
+                            text = REASONING_WRAP_UP + (force or "") if not is_atem else \
+                                REASONING_WRAP_UP.split("\n</think>")[0] + (atem.EOM + atem.START + force if force else
+                                                                             atem.ANSWER)
+                        elif is_atem:
+                            text = parser.reopen() + force
                         else:
                             text = "\n" * (2 - (len(tail) - len(tail.rstrip("\n")))) + force
                         force = None
@@ -11577,12 +11592,13 @@ def make_handler(svc: Service):
             # prepare writes the resolved prefix back into req, or {} when it cannot mark one. Keep the words the
             # request gave: a later choice prepares again and must not read that result as a new request.
             prefix_spec = req.get("strata_prefix")
-            ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
             form = getattr(svc.template, "call_form", "qwen")
+            force = force or answer_opening(req.get("response_format"), tools, form)
+            ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
             # the engine writes the answer, or a strict tool's call, under its schema when it can (structured.py): one
             # grammar cannot allow a call and hold the answer to the schema, so with tools only the calls have one
             strict, patterns = constrained_tools(req.get("tools"))
-            grammar = answer_grammar(req.get("response_format"), thinking) if validator is not None and not tools \
+            grammar = answer_grammar(req.get("response_format"), thinking, form) if validator is not None and not tools \
                 else tool_grammar(tools, strict, patterns, thinking, form)
             if grammar is None and image_force_names and len(image_force_names) > 1:
                 grammar = call_names_grammar(image_force_names, thinking, form)
@@ -12015,6 +12031,8 @@ def make_handler(svc: Service):
             svc.load()
             # #924 (opt-in): a Codex compaction request is rendered with its conversation's tools, so its prompt
             # starts as the cached one did; the parser and the response keep the request's own tools
+            force = force or answer_opening(responses_api.text_format(req), tools,
+                                            getattr(svc.template, "call_form", "qwen"))
             shown = responses_api.prompt_tools(req, tools) if svc.codex_compaction_cache else tools
             while True:
                 try:
@@ -12042,7 +12060,9 @@ def make_handler(svc: Service):
                 responses_api.prompt_made(req, shown)
             req = dict(req)
             strict, patterns = constrained_tools(responses_api.given_tools(req))   # namespaces' and additional_tools'
-            grammar = answer_grammar(responses_api.text_format(req), thinking) if validator is not None and not tools \
+            grammar = answer_grammar(responses_api.text_format(req), thinking,
+                                     getattr(svc.template, "call_form", "qwen")) \
+                if validator is not None and not tools \
                 else tool_grammar(tools, strict, patterns, thinking, getattr(svc.template, "call_form", "qwen"))
             if grammar is None and image_forced and len(image_names) > 1:   # the forced call's name: an image tool's
                 grammar = call_names_grammar(image_names, thinking, getattr(svc.template, "call_form", "qwen"))
@@ -12068,6 +12088,7 @@ def make_handler(svc: Service):
             force = forced_call(req.get("tool_choice"), tools, getattr(svc.template, "call_form", "qwen"))
             constrained_tools(req.get("tools"))               # a tool's strict of another type: the same 400
             messages, _ = anthropic_prepare_format(req, messages, tools)   # its instruction is part of the prompt
+            force = force or answer_opening(anthropic_format(req), tools, getattr(svc.template, "call_form", "qwen"))
             self._no_local_images(messages)                   # the same 400s as the request itself would get
             stop_strings(req)
             check_request_sampling(req)                       # ... likewise a sampling field of the wrong type
@@ -12114,6 +12135,7 @@ def make_handler(svc: Service):
             force = forced_call(req.get("tool_choice"), tools,        # "any" / {"type": "tool", "name": N}
                                 getattr(svc.template, "call_form", "qwen"), callable_tools)
             messages, validator = anthropic_prepare_format(req, messages, tools)
+            force = force or answer_opening(anthropic_format(req), tools, getattr(svc.template, "call_form", "qwen"))
             max_new = int(req.get("max_tokens") or 0)                  # 0/-1: the rest of the context
             svc.reasoning_budget(req)                         # a bad value is a 400 before anything is sent
             stop_strings(req)                                 # ... and so is a bad stop / stop_sequences
@@ -12128,7 +12150,8 @@ def make_handler(svc: Service):
                 raise ValueError(overflow.anthropic_text()) from None
             strict, patterns = constrained_tools(req.get("tools"))
             # with tools only the calls have a grammar: the answer is checked after it is written (#60)
-            svc.attach_grammar(req, answer_grammar(anthropic_format(req), thinking)
+            svc.attach_grammar(req, answer_grammar(anthropic_format(req), thinking,
+                                                   getattr(svc.template, "call_form", "qwen"))
                                if validator is not None and not tools
                                else tool_grammar(tools, strict, patterns, thinking,
                                                  getattr(svc.template, "call_form", "qwen")))

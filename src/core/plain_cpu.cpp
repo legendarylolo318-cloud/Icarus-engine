@@ -124,6 +124,7 @@ struct PlainCpu::Impl {
     int levels = 0;   ///< the int8 weights' levels (kc::i8_gemm_weight_levels, or eight bits where the model needs them)
     int64_t N = 0, NH = 0, HD = 0, NROT = 0, HK = 0, HV = 0, S = 0, ZV = 0, C = 0, FF = 0;
     float eps = 1e-6f, theta_scale = 1.0f;
+    bool muse = false;         ///< muse-glimmer: [q | k | v | gate] products, pairs side by side, no rotation in full layers
     bool gate = true;          ///< the attention's output gate: [q | gate] per head (qwen35; not plamo3)
     int64_t window = 0;        ///< the sliding-window layers' window (plamo3)
     // the rotations: the full-attention layers' (rope_full, scaled where the file says) and the sliding-window ones'
@@ -287,14 +288,15 @@ bool PlainCpu::load(const GgufModel& m, const ModelSpec& s, const PlainOptions& 
     Impl& P = *p_;
     P.s = s;
     P.m = &m;
-    const bool plamo = s.arch == ModelArch::Plamo3;
-    if (s.arch != ModelArch::Qwen35 && !plamo) {
-        err = "plain cpu: the CPU runs the dense models (qwen35, plamo3) only, not " + s.arch_name;
+    const bool plamo = s.arch == ModelArch::Plamo3, muse = s.arch == ModelArch::MuseGlimmer;
+    if (s.arch != ModelArch::Qwen35 && !plamo && !muse) {
+        err = "plain cpu: the CPU runs the dense models (qwen35, plamo3, muse-glimmer) only, not " + s.arch_name;
         return false;
     }
     if (!PlainModel::rope_scalings(s, opt, P.rope_full, P.rope_swa, err)) return false;
-    P.gate = !plamo;
-    P.window = plamo ? s.swa_window : 0;
+    P.muse = muse;
+    P.gate = !plamo && !muse;
+    P.window = plamo || muse ? s.swa_window : 0;
     P.N = s.n_embd;
     P.NH = s.n_head;
     P.HD = s.key_length;
@@ -306,7 +308,7 @@ bool PlainCpu::load(const GgufModel& m, const ModelSpec& s, const PlainOptions& 
     P.C = 2 * P.HK * P.S + P.ZV;
     P.FF = s.n_ff;
     P.eps = (float) s.rms_eps;
-    if ((!plamo && (P.S != 128 || s.ssm_d_conv != 4 || P.HV % P.HK != 0 || P.ZV != P.HV * P.S)) || P.HD % 8 != 0 ||
+    if ((!plamo && !muse && (P.S != 128 || s.ssm_d_conv != 4 || P.HV % P.HK != 0 || P.ZV != P.HV * P.S)) || P.HD % 8 != 0 ||
         P.NROT % 2 != 0 || P.NROT > P.HD || P.N % kBlock != 0) {
         err = "plain cpu: a shape the CPU path is not written for";
         return false;
@@ -323,7 +325,7 @@ bool PlainCpu::load(const GgufModel& m, const ModelSpec& s, const PlainOptions& 
     // AVX2's seven-bit weights moved plamo3 past its checks (the user's decision, 2026-11-09: not for PLaMo 3 Translate):
     // against llama.cpp's FP32 reference, 0.8B at 512 tokens, the 99th percentile's KL 0.135 where llama.cpp's own
     // default is 0.0975 and the eight-bit form 0.113, the same top token 88.2% (91.2%, 89.8%); i7-14700, 2026-11-09
-    P.levels = plamo ? kc::kI8Levels : kc::i8_gemm_weight_levels(P.isa);
+    P.levels = plamo || muse ? kc::kI8Levels : kc::i8_gemm_weight_levels(P.isa);
     const char* pr = strata::env_get("CPU_PROFILE");
     P.profile = pr != nullptr && pr[0] != 0 && pr[0] != '0';
     // the embedding: rows read from the file as they are needed
@@ -359,7 +361,7 @@ bool PlainCpu::load(const GgufModel& m, const ModelSpec& s, const PlainOptions& 
         L.rec = s.recurrent[(size_t) l];
         L.swa = s.layer_swa(l);
         if (!P.vec(p + "attn_norm.weight", (uint64_t) P.N, L.attn_norm, err) ||
-            !P.vec(p + (plamo ? "ffn_norm.weight" : "post_attention_norm.weight"), (uint64_t) P.N, L.post_norm, err) ||
+            !P.vec(p + (plamo || muse ? "ffn_norm.weight" : "post_attention_norm.weight"), (uint64_t) P.N, L.post_norm, err) ||
             !P.mat(plamo ? std::vector<std::string>{p + "ffn_up.weight"}
                          : std::vector<std::string>{p + "ffn_gate.weight", p + "ffn_up.weight"}, L.gu, P.N, err) ||
             !P.mat({p + "ffn_down.weight"}, L.down, P.FF, err))
@@ -367,6 +369,9 @@ bool PlainCpu::load(const GgufModel& m, const ModelSpec& s, const PlainOptions& 
         // plamo3's norms after the attention and the FFN (their names carry no ".weight")
         if (plamo && (!P.vec(p + "post_attention_norm", (uint64_t) P.N, L.attn_post, err) ||
                       !P.vec(p + "post_ffw_norm", (uint64_t) P.N, L.ffn_post, err)))
+            return false;
+        if (muse && (!P.vec(p + "post_attention_norm.weight", (uint64_t) P.N, L.attn_post, err) ||
+                     !P.vec(p + "post_ffw_norm.weight", (uint64_t) P.N, L.ffn_post, err)))
             return false;
         if (L.gu.q.n_out != 2 * P.FF || L.down.q.n_out != P.N) {
             err = "plain cpu: block " + std::to_string(l) + "'s FFN has another shape";
@@ -392,7 +397,9 @@ bool PlainCpu::load(const GgufModel& m, const ModelSpec& s, const PlainOptions& 
             L.attn = n_attn++;
             L.nkv = s.n_head_kv[(size_t) l];
             if (L.nkv <= 0 || P.NH % L.nkv != 0 ||
-                !P.mat(plamo ? std::vector<std::string>{p + "attn_qkv.weight"}
+                !P.mat(plamo  ? std::vector<std::string>{p + "attn_qkv.weight"}
+                       : muse ? std::vector<std::string>{p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight",
+                                                         p + "attn_gate.weight"}
                              : std::vector<std::string>{p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight"},
                        L.in, P.N, err) ||
                 !P.mat({p + "attn_output.weight"}, L.out, P.NH * P.HD, err) ||
@@ -401,7 +408,7 @@ bool PlainCpu::load(const GgufModel& m, const ModelSpec& s, const PlainOptions& 
                 if (err.empty()) err = "plain cpu: block " + std::to_string(l) + "'s attention heads";
                 return false;
             }
-            if (L.in.q.n_out != ((P.gate ? 2 : 1) * P.NH + 2 * L.nkv) * P.HD || L.out.q.n_out != P.N) {
+            if (L.in.q.n_out != ((P.gate || muse ? 2 : 1) * P.NH + 2 * L.nkv) * P.HD || L.out.q.n_out != P.N) {
                 err = "plain cpu: block " + std::to_string(l) + "'s attention has another shape";
                 return false;
             }
@@ -577,7 +584,7 @@ void PlainCpu::Impl::block_gdn(Layer& L, int T) {
 }
 
 void PlainCpu::Impl::block_attn(Layer& L, int T, int64_t pos) {
-    const int64_t NKV = L.nkv, QH = (gate ? 2 : 1) * HD, QW = NH * QH, W = QW + 2 * NKV * HD;
+    const int64_t NKV = L.nkv, QH = (gate ? 2 : 1) * HD, QW = NH * QH, WG = QW + 2 * NKV * HD, W = WG + (muse ? QW : 0);
     big.resize((size_t) T * W);
     linear(L.in, hn.data(), (size_t) N, T, big.data(), (size_t) W);
     float* kcache = kc_[(size_t) L.attn].data();
@@ -590,12 +597,19 @@ void PlainCpu::Impl::block_attn(Layer& L, int T, int64_t pos) {
     const float ts = L.swa ? theta_swa : theta_scale;
     const bool scaled = rs.type != k::RopeScalingType::None;
     const k::RopeKernelArgs ka = rs.kernel_args((int) NROT);
-    // q and k: rms-normed per head and rotated (NeoX halves of the first NROT dims); k and v into the cache
+    // q and k: rms-normed per head and rotated (NeoX halves of the first NROT dims, or muse-glimmer's pairs side by
+    // side); k and v into the cache
+    const bool rotate = !muse || L.swa;
     auto norm_rope = [&](const float* in, const float* gamma, float* out, int64_t p) {
         const float sc = 1.0f / std::sqrt(dot(in, in, (int) HD) / (float) HD + eps);
+        if (!rotate) {
+            for (int64_t i = 0; i < HD; ++i) out[i] = sc * in[i] * gamma[i];
+            return;
+        }
         for (int64_t i = NROT; i < HD; ++i) out[i] = sc * in[i] * gamma[i];
         for (int64_t i = 0; i < half; ++i) {
-            const float a = sc * in[i] * gamma[i], b = sc * in[i + half] * gamma[i + half];
+            const int64_t ia = muse ? 2 * i : i, ib = muse ? ia + 1 : i + half;
+            const float a = sc * in[ia] * gamma[ia], b = sc * in[ib] * gamma[ib];
             const float th = (float) p * std::pow(ts, (float) i);
             float c, s;
             if (scaled) {
@@ -605,8 +619,8 @@ void PlainCpu::Impl::block_attn(Layer& L, int T, int64_t pos) {
                 c = std::cos(th);
                 s = std::sin(th);
             }
-            out[i] = a * c - b * s;
-            out[i + half] = a * s + b * c;
+            out[ia] = a * c - b * s;
+            out[ib] = a * s + b * c;
         }
     };
     pool->run(T, [&](int t) {
@@ -648,8 +662,8 @@ void PlainCpu::Impl::block_attn(Layer& L, int T, int64_t pos) {
     auto finish = [&](int t, int64_t h, const float* a, float l) {
         const float inv = 1.0f / l;
         float* out = y.data() + ((size_t) t * NH + h) * HD;
-        if (gate) {
-            const float* gv = big.data() + (size_t) t * W + h * QH + HD;
+        if (gate || muse) {
+            const float* gv = big.data() + (size_t) t * W + (muse ? WG + h * HD : h * QH + HD);
             for (int64_t d = 0; d < HD; ++d) out[d] = a[d] * inv * sigm(gv[d]);
         } else {
             for (int64_t d = 0; d < HD; ++d) out[d] = a[d] * inv;
@@ -761,6 +775,9 @@ void PlainCpu::Impl::run_chunk(const int32_t* tokens, int T, int64_t pos) {
     x.resize((size_t) T * N);
     pool->run(T, [&](int t) {
         kc::native_row_to_float(emb_type, emb + (size_t) tokens[t] * emb_row, x.data() + (size_t) t * N, N);
+        if (muse)   // the embeddings normed, without weights
+            kc::rmsnorm_rows(x.data() + (size_t) t * N, (size_t) N, x.data() + (size_t) t * N, (size_t) N, 1, (int) N,
+                             nullptr, eps);
     });
     blocks(T, pos);
 }
@@ -783,7 +800,8 @@ void PlainCpu::Impl::blocks(int T, int64_t pos) {
             const float* mr = mix.data() + (size_t) t * N;
             if (!post.empty()) {
                 float* hr = hn.data() + (size_t) t * N;
-                kc::rmsnorm_rows(mr, (size_t) N, hr, (size_t) N, 1, (int) N, post.data(), eps);
+                kc::rmsnorm_rows(mr, (size_t) N, hr, (size_t) N, 1, (int) N, post.data(),
+                                 muse ? 1e-8f : eps);
                 mr = hr;
             }
             for (int64_t i = 0; i < N; ++i) xr[i] += mr[i];
@@ -892,6 +910,16 @@ bool PlainCpu::run(const int32_t* tokens, int64_t n, int64_t pos, int rows, floa
                              (int) P.N, P.out_norm.data(), P.eps);
             P.linear(P.head, P.logit_rows.data(), (size_t) P.N, cnt, logits + (size_t) (lo - first) * n_vocab_,
                      (size_t) n_vocab_);
+            if (P.muse) {   // the logits' scale and softcap
+                const float sc = (float) P.s.logit_scale, cap = (float) P.s.final_logit_softcap;
+                P.pool->run(cnt, [&](int r) {
+                    float* o = logits + (size_t) (lo - first + r) * n_vocab_;
+                    for (int64_t i = 0; i < n_vocab_; ++i) {
+                        const float v = o[i] * sc;
+                        o[i] = cap > 0.0f ? cap * std::tanh(v / cap) : v;
+                    }
+                });
+            }
         }
     }
     if (P.profile) {

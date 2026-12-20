@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import datetime
+import html
 import json
 import logging
 import mimetypes
@@ -97,9 +98,11 @@ class ChatTemplate:
         # </tool_call>`, read through GlmCallRewriter; Mistral v15 (NemoChonk): `[THINK]...[/THINK]` and
         # `[TOOL_CALLS]NAME[ARGS]{...}`, read through MistralOutputParser.
         # DeepSeek-V4.1: `<｜DSML｜ invoke name="NAME">...`, read through DsmlOutputParser (serve/dsml.py).
+        # Muse Glimmer: messages to a recipient, calls as `<atem:invoke name="NAME">...` (serve/atem.py).
         self.call_form = ("glm" if "<arg_key>" in self.source else
                           "dsml" if "DSML｜" in self.source and "invoke name=" in self.source else
-                          "mistral" if "[TOOL_CALLS]" in self.source and "[ARGS]" in self.source else "qwen")
+                          "mistral" if "[TOOL_CALLS]" in self.source and "[ARGS]" in self.source else
+                          "atem" if "<atem:invoke" in self.source and "to=self" in self.source else "qwen")
         # Inkling-2-Mini's template: its replies are channel tokens (serve/inkling_dialect.py reads them), its calls'
         # arguments parsed objects, and no thinking (upstream inkling2's no-thinking mode)
         self.inkling = "<|content_invoke_tool_json|>" in self.source
@@ -118,6 +121,9 @@ class ChatTemplate:
             return {"levels": ["none", "low", "high", "max"], "default": "max"}
         if self.call_form == "mistral":
             return {"levels": ["none", "low", "high", "max"], "default": "high"}
+        if self.call_form == "atem":       # the efforts its template names, and raises on any other
+            self.named_efforts = {"low", "medium", "high", "xhigh"}
+            return {"levels": ["none", "low", "medium", "high", "xhigh"], "default": "xhigh"}
         if self.harmony:
             return {"levels": ["none", "low", "medium", "high"], "default": "medium"}
         if "reasoning_effort" in self.source:
@@ -196,6 +202,19 @@ class ChatTemplate:
             if kwargs.get("enable_thinking") is False:
                 mapped = "low"
             kwargs = {"bos_token": "<s>", "eos_token": "</s>", **kwargs, "reasoning_effort": mapped}
+        elif self.call_form == "atem":
+            if kwargs.get("enable_thinking", True) is False:   # no switch in the template: its least, and none written
+                kwargs = {**kwargs, "reasoning_effort": "low"}
+            named, waiting = [], []        # a tool's result names its tool: the calls', in their order
+            for m in messages:
+                if isinstance(m, dict) and m.get("tool_calls"):
+                    waiting = [(c.get("function") or {}).get("name") for c in m["tool_calls"]]
+                elif isinstance(m, dict) and m.get("role") == "tool":
+                    name = waiting.pop(0) if waiting else None
+                    if not m.get("name"):
+                        m = {**m, "name": name or "tool"}
+                named.append(m)
+            messages = named
         elif self.harmony and kwargs.get("reasoning_effort") == "xhigh":   # Harmony's efforts: low, medium and high
             kwargs = {**kwargs, "reasoning_effort": "high"}
         text = self.template.render(messages=messages, tools=tools, add_generation_prompt=add_generation_prompt,
@@ -206,6 +225,10 @@ class ChatTemplate:
         if (self.call_form == "mistral" and add_generation_prompt and kwargs.get("enable_thinking", True) is False
                 and text.endswith("[/INST]")):
             text += "[THINK][/THINK]"
+        if (self.call_form == "atem" and add_generation_prompt and kwargs.get("enable_thinking", True) is False
+                and text.endswith(HARMONY_TURN)):
+            from serve.atem import NO_THINKING   # it reads this module
+            text += NO_THINKING
         if (self.harmony and add_generation_prompt and kwargs.get("enable_thinking", True) is False
                 and text.endswith(HARMONY_TURN)):
             # Harmony has no switch for thinking: an empty analysis message, so the model goes on with the final
@@ -248,6 +271,9 @@ class ChatTemplate:
                 if self.call_form == "dsml":
                     from serve.dsml import to_call_form   # it reads this module
                     prompt = to_call_form(prompt)
+                elif self.call_form == "atem":
+                    from serve.atem import to_call_form
+                    prompt = to_call_form(prompt)
                 bodies = re.findall(r"<tool_call>\s*(<function=strata_caps_call_\d+>.*?</function>)\s*</tool_call>",
                                     prompt, re.S)
             try:
@@ -259,8 +285,8 @@ class ChatTemplate:
 
         history = [user, {"role": "assistant", "content": "strata_caps_answer",
                           "reasoning_content": "strata_caps_reasoning"}, user]
-        form_tag = {"glm": "<arg_key>", "dsml": "invoke name="}.get(self.call_form, "<function=")
-        call_tag = "DSML｜" if self.call_form == "dsml" else "<tool_call>"
+        form_tag = {"glm": "<arg_key>", "dsml": "invoke name=", "atem": "<atem:invoke name="}.get(self.call_form, "<function=")
+        call_tag = {"dsml": "DSML｜", "atem": "<atem:function_calls>"}.get(self.call_form, "<tool_call>")
         return {"supports_tools": all(s in tool_prompt for s in
                                       ("strata_caps_call_0", "strata_caps_description", call_tag, form_tag)),
                 "supports_tool_calls": calls_supported(1),
@@ -1513,6 +1539,8 @@ def _named_call(name: str, form: str) -> str:
     """The text that opens a call of `name` in the template's form."""
     if form == "dsml":
         return DSML_CALLS + f'<｜DSML｜ invoke name="{name}">\n'
+    if form == "atem":
+        return f' to={name}<|message|><atem:function_calls>\n<atem:invoke name="{html.escape(name)}">\n'
     return CALL_START + name if form == "glm" else CALL_START + f"\n<function={name}>\n"
 
 
@@ -1532,6 +1560,8 @@ def forced_call(tool_choice, tools: list[dict] | None, form: str = "qwen",
     if kind == "required" and names:
         # the model writes "<function=NAME>" itself: from a written "<function=", Qwen3.8 went on with names no tool
         # has, and the reply came back as text (upstream d7e555bdb)
+        if form == "atem":
+            return " to="          # the message's recipient, which the model names
         return DSML_CALLS if form == "dsml" else CALL_START if form == "glm" else CALL_START + "\n"
     # 台帳 0668: Anthropic の tool_addition が足した工具も tool_choice で指名できる。
     if kind == "named" and name not in names and any(

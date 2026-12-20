@@ -533,8 +533,13 @@ a GPU ([a PC without a GPU](#a-pc-without-a-gpu)).
   active per token; setup offers contexts up to 256K. Its attention is KDA (linear attention) and DSA (attention over
   the tokens it selects), with four residual streams (mHC). The GGUFs are Unsloth's UD-IQ1_S, UD-IQ3_XXS and UD-IQ4_XS.
 - **[DeepSeek-V4.1-Flash](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF)** (DeepSeek, MIT): the engine
-  alone so far (`icarus-engine --native`), not setup or the server. Up to 16384 tokens of context, no drafting, the
+  and the server, not setup. Up to 16384 tokens of context, no drafting, the
   K/V in FP16 in VRAM; its experts can be spread over other machines ([NET_EXPERTS](NET_EXPERTS.md)).
+- **[Muse-Glimmer-1.5-30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B)** (Apache-2.0): a dense thinking
+  model of 52 layers, three sliding-window layers of 2048 tokens for each full-attention one, so that its K/V is small.
+  Text only so far, without drafting. From a GGUF of your own (`--setup --gguf FILE --name NAME`): the file's size and
+  about 2 GB of VRAM; with less, `--gpu-layers` leaves the last layers to the CPU. Several requests at once
+  ([BATCHING](BATCHING.md)) share the weights, and each slot holds its own K/V.
 
 | Model | Size | Download | RAM, about | VRAM |
 | --- | --- | ---: | ---: | ---: |

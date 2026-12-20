@@ -14,6 +14,9 @@
 //   qwen3moe   Qwen3 MoE (llm-jp-4.1-32b-a3b): full attention only, no shared expert
 //   plamo3     PLaMo 3 (PLaMo 3 Translate): full attention, sliding-window layers between every 8th, fused QKV and
 //              gate|up, RMSNorms after the attention and the FFN as well as before
+//   muse-glimmer Muse-Glimmer-1.5-30B: dense, three sliding-window layers then a full-attention one without rotation,
+//              an output gate of its own, plamo3's norms after the attention and the FFN, the embeddings normed, the
+//              logits scaled and softcapped
 //   glm5-next  GLM-5.3-Flash: KDA + NoPE MLA with a k-pool indexer, mHC, leading dense layers, MTP.  Also spelled
 //              `glm5next` (Project Maya's quants, after unsloth's first GGUFs), with the same keys under that name.
 //   inkling2_loop Inkling-2-Mini (Thinking Machines): hybrid sliding-window / relative-attention layers with short
@@ -42,7 +45,7 @@
 namespace strata {
 
 enum class ModelArch { Qwen4Exp, Qwen35Moe, Qwen3Moe, Glm5Next, Qwen35, Plamo3, Qwen3, Inkling2Loop, SenseNovaLoop,
-                       NemoChonk, Deepseek41 };
+                       NemoChonk, Deepseek41, MuseGlimmer };
 
 /// llama.cpp's `llama_expert_gating_func_type`; SqrtSoftplus is the value DeepSeek-V4.1-Flash's GGUF writes: an
 /// expert's score is sqrt(log(1 + e^logit)), the bias added for the choice only, the chosen scores normalized
@@ -80,7 +83,7 @@ struct ModelSpec {
     /// A dense model: a SwiGLU FFN in every block and no experts.
     bool dense() const {
         return arch == ModelArch::Qwen35 || arch == ModelArch::Plamo3 || arch == ModelArch::Qwen3 ||
-               arch == ModelArch::SenseNovaLoop;
+               arch == ModelArch::SenseNovaLoop || arch == ModelArch::MuseGlimmer;
     }
 
     // inkling2_loop (Inkling-2-Mini).  No RoPE: the relative-position bias carries the positions.  The GGUF's keys
@@ -101,7 +104,8 @@ struct ModelSpec {
     int64_t log_scale_floor = 0;
     double log_scale_alpha = 0;
     double situ_beta = 0, situ_linear_beta = 0; ///< beta*tanh(gate/beta)*sigmoid(gate) * lb*tanh(up/lb)
-    double final_logit_softcap = 0;
+    double final_logit_softcap = 0;             ///< (muse-glimmer's too: cap * tanh(logit / cap))
+    double logit_scale = 1;                     ///< muse-glimmer: the logits' factor, before the softcap
     int64_t vocab_padded = 0, vocab_unpadded = 0;
     bool expert_gate_bias = false;              ///< blk.*.exp_probs_b.bias present
 
@@ -372,9 +376,10 @@ inline bool read_model_spec(const GgufFile& g, ModelSpec& s, std::string& err) {
     else if (A == "inkling2_loop") s.arch = ModelArch::Inkling2Loop;
     else if (A == "nemochonk") s.arch = ModelArch::NemoChonk;
     else if (A == "deepseek41") s.arch = ModelArch::Deepseek41;
+    else if (A == "muse-glimmer") s.arch = ModelArch::MuseGlimmer;
     else {
         err = "architecture '" + A + "' is not supported (qwen4exp, qwen35moe, qwen35, qwen3moe, glm5-next, plamo3, "
-              "qwen3, qwen3vl, inkling2_loop, sensenova_loop, nemochonk, deepseek41)";
+              "qwen3, qwen3vl, inkling2_loop, sensenova_loop, nemochonk, deepseek41, muse-glimmer)";
         return false;
     }
 
@@ -440,9 +445,10 @@ inline bool read_model_spec(const GgufFile& g, ModelSpec& s, std::string& err) {
     // llama.cpp's plamo3.cpp: a window makes every layer a sliding-window one but each pattern-th (the pattern's
     // last, il % n < n - 1: set_swa_pattern without dense_first), 8 when the file writes no pattern
     s.swa.assign((size_t) n_all, false);
-    if (s.arch == ModelArch::Plamo3) {
+    if (s.arch == ModelArch::Plamo3 || s.arch == ModelArch::MuseGlimmer) {
+        const bool muse = s.arch == ModelArch::MuseGlimmer;   // its windows: every layer but each 4th, the file's one base
         s.swa_window = spec_int(g, A, "attention.sliding_window");
-        s.rope_base_swa = spec_num(g, A, "rope.freq_base_swa", 10000.0);
+        s.rope_base_swa = spec_num(g, A, "rope.freq_base_swa", muse ? s.rope_base : 10000.0);
         if (s.swa_window > 0) {
             std::vector<double> pat;
             const MetaValue* pv = spec_get(g, A, "attention.sliding_window_pattern");
@@ -453,8 +459,17 @@ inline bool read_model_spec(const GgufFile& g, ModelSpec& s, std::string& err) {
                 }
                 for (int64_t i = 0; i < n_all; ++i) s.swa[(size_t) i] = pat[(size_t) i] != 0;
             } else {
-                const int64_t n = spec_int(g, A, "attention.sliding_window_pattern", 8);
+                const int64_t n = spec_int(g, A, "attention.sliding_window_pattern", muse ? 4 : 8);
                 for (int64_t i = 0; i < n_all; ++i) s.swa[(size_t) i] = n == 0 || i % n < n - 1;
+            }
+        }
+        if (muse) {
+            s.logit_scale = spec_num(g, A, "logit_scale", 1.0);
+            s.final_logit_softcap = spec_num(g, A, "final_logit_softcapping");
+            if (s.swa_window <= 0 || !std::isfinite(s.logit_scale) || s.logit_scale <= 0 ||
+                !std::isfinite(s.final_logit_softcap) || s.final_logit_softcap < 0) {
+                err = A + ": invalid sliding_window, logit_scale or final_logit_softcapping";
+                return false;
             }
         }
     } else if (s.arch == ModelArch::Inkling2Loop) {
@@ -563,6 +578,7 @@ inline bool read_model_spec(const GgufFile& g, ModelSpec& s, std::string& err) {
     case ModelArch::Qwen3:
     case ModelArch::Inkling2Loop:
     case ModelArch::Deepseek41:
+    case ModelArch::MuseGlimmer:
         break;
     }
 
@@ -650,7 +666,7 @@ inline bool read_model_spec(const GgufFile& g, ModelSpec& s, std::string& err) {
     s.expert_weights_scale = spec_num(g, A, "expert_weights_scale");
     spec_per_layer(g, A, "swiglu_clamp_exp", n_all, s.swiglu_clamp_exp);
     spec_per_layer(g, A, "swiglu_clamp_shexp", n_all, s.swiglu_clamp_shexp);
-    if (dense) {   // llama.cpp's qwen35, plamo3 and qwen3: a SwiGLU of n_ff in every block
+    if (dense) {   // llama.cpp's qwen35, plamo3, qwen3 and muse-glimmer: a SwiGLU of n_ff in every block
         if (s.n_expert != 0 || s.n_ff <= 0) {
             err = A + ": expert_count " + std::to_string(s.n_expert) + ", feed_forward_length " + std::to_string(s.n_ff);
             return false;

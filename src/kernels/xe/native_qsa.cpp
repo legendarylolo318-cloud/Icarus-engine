@@ -286,4 +286,22 @@ void native_qsa_gate_apply(const float* attn, const float* q_full, float* output
     });
 }
 
+void native_gate_apply_rows(const float* attn, const float* gate, float* output, int64_t count, void* stream) {
+    if (!attn || !gate || !output || !stream || count < 1)
+        throw std::invalid_argument("native_gate_apply_rows: invalid arguments");
+    queue_for(stream).parallel_for(sycl::range<1>((std::size_t) count), [=](sycl::id<1> id) {
+        const std::size_t i = id[0];
+        output[i] = attn[i] * (1.0f / (1.0f + sycl::exp(-gate[i])));
+    });
+}
+
+void native_logit_softcap(float* logits, int64_t count, float scale, float cap, void* stream) {
+    if (!logits || !stream || count < 1 || !std::isfinite(scale) || !std::isfinite(cap) || cap < 0.0f)
+        throw std::invalid_argument("native_logit_softcap: invalid arguments");
+    queue_for(stream).parallel_for(sycl::range<1>((std::size_t) count), [=](sycl::id<1> id) {
+        const float v = logits[id[0]] * scale;
+        logits[id[0]] = cap > 0.0f ? cap * sycl::tanh(v / cap) : v;
+    });
+}
+
 }  // namespace strata::kernels

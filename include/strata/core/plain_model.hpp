@@ -425,6 +425,9 @@ public:
     /// fed-back head not in it yet.  On the last stage, which picks.
     void set_slot_history(int slot, const int32_t* tail, int64_t n);
     bool set_slot_logit_bias(int slot, const std::vector<float>& bias, std::string& err);
+    /// The masks of the next batch window's T rows (forward_slots), (n_vocab + 31) / 32 words each: a slot with a
+    /// grammar, and all ones for the others' rows.  That window alone reads them.
+    bool set_slot_masks(const uint32_t* rows, int T, std::string& err);
     /// A mask for each of a window's T rows, (n_vocab + 31) / 32 words each (null: any).
     bool set_allowed_rows(const uint32_t* rows, int T, std::string& err);
     /// What spec_step calls with each window (win[0] the pending token, then the drafts) before it reads it, to set
@@ -750,6 +753,7 @@ private:
         /// layer is a sliding-window one
         const float *attn_post = nullptr, *ffn_post = nullptr;
         W qkv_all, gu_all, beta_alpha_all;
+        W ogate;                                              // Muse Glimmer: the output gate's own product
         W hc_attn_fn, hc_ffn_fn;
         const float *hc_attn_bias = nullptr, *hc_ffn_bias = nullptr;
         bool swa = false;
@@ -790,7 +794,10 @@ private:
     /// (Qwen3.6's GDN alpha and beta: llama.cpp's float product), and an F16 one widened to F32 (exact; Unsloth's
     /// Qwen3.5 UD files keep alpha and beta in F16, which no product kernel reads).  `widen`: any type but BF16 and F32
     /// widened to F32 (exact; the GDN's alpha_f and beta_f)
-    bool upload(const GgufModel& m, const std::string& name, W& w, std::string& err, bool f32 = false, bool widen = false);
+    /// `pair_head` > 0: the rows are heads of that many, their rotated pairs side by side; uploaded as the halves the
+    /// rotation kernels pair.
+    bool upload(const GgufModel& m, const std::string& name, W& w, std::string& err, bool f32 = false, bool widen = false,
+                int64_t pair_head = 0);
     /// The decode layouts of the matrices upload put on the GPU since the last call (native_mmvq_tune), timed over
     /// all of them: the model's weights, read as the decode reads them, rather than a span allocated for the timing.
     bool tune_uploaded(std::string& err);
@@ -798,7 +805,8 @@ private:
     bool load_block(const GgufModel& m, int64_t l, Block& b, std::string& err);
     /// An F32 vector or matrix, or a BF16 one widened to F32 at load (exact: Qwen3.6's MTP layer keeps its two routers
     /// in BF16).
-    bool upload_f32(const GgufModel& m, const std::string& name, uint64_t elements, const float*& out, std::string& err);
+    bool upload_f32(const GgufModel& m, const std::string& name, uint64_t elements, const float*& out, std::string& err,
+                    int64_t pair_head = 0);
     /// The head's tensor: output.weight, or token_embd.weight where the file ties the two (as llama.cpp reads Qwen3.5's
     /// small models, which have no output.weight)
     const char* head_name() const;
@@ -868,6 +876,8 @@ private:
     int64_t batch_rows_ = 0;   ///< the batch windows' rows so far (the adaptive rounds' clock in them)
     /// The head over T normed rows `x` into logits_.
     void head_logits(const float* x, int T, strata::gpu::Stream cs);
+    /// head_logits without the model's own scale and softcap (Muse Glimmer's).
+    void head_product(const float* x, int T, strata::gpu::Stream cs);
     /// The MTP layer's head for its last row (hn_ into logits_): the drafts' token subset or the whole head, at 2 bits
     /// where that measured faster on this device (int2_); `pos` is that row's position (device).
     void draft_logits(const int32_t* pos, strata::gpu::Stream cs);
@@ -938,7 +948,7 @@ private:
         float *qkv = nullptr, *z = nullptr, *ab = nullptr, *gate = nullptr, *beta = nullptr, *h = nullptr, *y = nullptr;
         uint16_t* y16 = nullptr;
         float *qfull = nullptr, *qcur = nullptr, *kraw = nullptr, *kcur = nullptr, *vcur = nullptr, *attn = nullptr,
-              *attn32 = nullptr;
+              *attn32 = nullptr, *ogate = nullptr;
         int32_t *steps = nullptr, *pos_q = nullptr, *pos_k = nullptr;
         float *qsa_raw = nullptr, *qsa_query = nullptr, *qsa_scores = nullptr;
         int32_t* qsa_ids = nullptr;
@@ -1258,6 +1268,9 @@ private:
     bool has_gate_ = false;          ///< the attention's output gate: [q | gate] per head (qwen35moe)
     bool has_shared_ = false;        ///< the gated shared expert (qwen35moe)
     bool dense_ = false;             ///< a dense FFN in every block and no experts (qwen35, plamo3)
+    bool muse_ = false;              ///< muse-glimmer: plamo3's layout unfused, an output gate of its own, a softcap
+    /// The eps of the norms after the attention and the FFN (llama.cpp's muse-glimmer.cpp: 1e-8, not the file's).
+    float post_eps() const { return muse_ ? 1e-8f : (float) spec_.rms_eps; }
     bool plamo_ = false;             ///< plamo3: fused products, norms after the mixer and the FFN, sliding windows
     /// the rotation of the full-attention layers (the file's scaling) and of the sliding-window ones (their own base,
     /// no scaling: llama.cpp's freq_base_swa with freq_scale_swa 1)
@@ -1551,6 +1564,8 @@ private:
     std::vector<std::vector<int32_t>> slot_tail_;
     std::vector<float*> slot_bias_dev_;   ///< per slot: its bias array on the device (kept for the slot's next one)
     std::vector<char> slot_bias_on_;      ///< ... and whether the slot's current request has a bias
+    uint32_t* slot_allowed_dev_ = nullptr;   ///< max_t rows: the next batch window's masks (set_slot_masks)
+    int slot_allowed_rows_ = 0;              ///< ... and how many of them it has (0: no masks)
     int32_t* slot_hist_dev_ = nullptr;    ///< the batch window's slots' penalty-history rows (device)
     strata::kernels::SamplerParams* slot_params_dev_ = nullptr;
     size_t slot_params_cap_ = 0;

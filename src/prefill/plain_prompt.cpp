@@ -375,6 +375,7 @@ bool PlainModel::prompt_warm_products(std::string& err) {
                 warm(b.q, P.qfull);
                 warm(b.k, P.kraw);
                 warm(b.v, P.vcur);
+                if (b.ogate.data != nullptr) warm(b.ogate, P.ogate);
                 warm(b.o, P.mix);
             }
             if (shared) {   // the shared expert, or the dense FFN in its fields
@@ -539,8 +540,8 @@ void PlainModel::prompt_dense_calibrate() {
 bool PlainModel::prompt_split_reserve() {
     int64_t n_out = spec_.n_embd;
     const Block& b = blocks_.front();
-    for (const W* w : {&b.qkv, &b.z, &b.ssm_out, &b.q, &b.k, &b.v, &b.o, &b.qkv_all, &b.gu_all, &b.sh_gate, &b.sh_up,
-                       &b.sh_down})
+    for (const W* w : {&b.qkv, &b.z, &b.ssm_out, &b.q, &b.k, &b.v, &b.o, &b.ogate, &b.qkv_all, &b.gu_all,
+                       &b.sh_gate, &b.sh_up, &b.sh_down})
         if (w->data != nullptr) n_out = std::max<int64_t>(n_out, w->n_out);
     return prefill::mmq::split_reserve(k::kIqMmqSplitRows, n_out, cs_);
 }
@@ -1399,7 +1400,7 @@ bool PlainModel::prompt_chunks(const int32_t* tokens, int64_t n, int64_t pos, in
             // their FP16 sums are taken (not widened into FP32 first: a pass over every sum, the RTX 4070's Qwen3.5-9B
             // prompt 75 ms of 1.0 s at 4K, 2026-11-07); y16 in the FP32 buffer's room
             // (not with plamo3's norms after the mixer and the FFN: their inputs are the products' FP32 rows)
-            const bool half_rows = dense_half_sums_ && !hooked && !plamo_ && !loop && T >= dense_native_rows_ &&
+            const bool half_rows = dense_half_sums_ && !hooked && !plamo_ && !muse_ && !loop && T >= dense_native_rows_ &&
                                    gm.half_ok(cs);
             auto proj_h = [&](const W& w, void* y) {
                 gm.native_half(P.x16, w.type, w.data, static_cast<uint16_t*>(y), T, w.n_out, w.n_in);
@@ -1408,16 +1409,7 @@ bool PlainModel::prompt_chunks(const int32_t* tokens, int64_t n, int64_t pos, in
             auto last_logits = [&] {
                 if (c0 + T < n || enc_out_ != nullptr) return;
                 k::native_qsa_rms_norm_weighted(P.x + (T - 1) * N, out_norm_, P.hn, (int) N, 1, eps, cs);
-                if (head_.type == 30) {   // a BF16 head, as the decode reads it
-                    k::bf16_gemv_fp32_mmvf_multi(P.hn, head_.n_in, static_cast<const uint16_t*>(head_.data), logits_,
-                                                 head_.n_out, head_.n_in, head_.n_out, 1, cs);
-                } else if (head_.type == 0) {
-                    k::f32_gemv_fp32_mmvf_multi(P.hn, head_.n_in, static_cast<const float*>(head_.data), logits_,
-                                                head_.n_out, head_.n_in, head_.n_out, 1, cs);
-                } else {
-                    k::native_quantize_q8_1(P.hn, xq_, head_.n_in, 1, cs);
-                    k::native_mmvq(head_.type, head_.data, xq_, logits_, head_.n_in, head_.n_out, 1, cs);
-                }
+                head_logits(P.hn, 1, cs);
                 pick(logits_, 1, p0 + T - 1, m_out_, cs);   // the last token's position, as forward counts
             };
             // the MTP layer after the trunk, its K/V a cell ahead: row t pairs the trunk's normed row t with the token
@@ -1531,6 +1523,7 @@ bool PlainModel::prompt_chunks(const int32_t* tokens, int64_t n, int64_t pos, in
                     proj_hn(b.q, P.qfull);
                     proj_hn(b.k, P.kraw);
                     proj_hn(b.v, P.vcur);
+                    if (b.ogate.data != nullptr) proj_hn(b.ogate, P.ogate);
                     hook(ProductHook::kQ, b.q, P.x16, P.qfull);
                     hook(ProductHook::kK, b.k, P.x16, P.kraw);
                     hook(ProductHook::kV, b.v, P.x16, P.vcur);
@@ -1642,7 +1635,10 @@ bool PlainModel::prompt_chunks(const int32_t* tokens, int64_t n, int64_t pos, in
                     if (opt_.kv_tcq != 0) k::fwht256_signed(P.attn, T * NH, true, cs);
                     else if (opt_.kv_q4 != 0) k::fwht256_inplace_cuda(P.attn, T * NH, cs);
                     const float* ao = P.attn;
-                    if (has_gate_) {
+                    if (b.ogate.data != nullptr) {
+                        k::native_gate_apply_rows(P.attn, P.ogate, P.attn32, T * NH * HD, cs);
+                        ao = P.attn32;
+                    } else if (has_gate_) {
                         k::native_qsa_gate_apply(P.attn, P.qfull, P.attn32, (int) (T * NH), (int) HD, cs);
                         ao = P.attn32;
                     }
@@ -1661,7 +1657,7 @@ bool PlainModel::prompt_chunks(const int32_t* tokens, int64_t n, int64_t pos, in
                 } else if (half_rows) {
                     prefill::add_h(P.x, reinterpret_cast<const uint16_t*>(P.mix), T * N, cs);
                 } else if (b.attn_post != nullptr) {   // plamo3: the mixer's output normed before the add
-                    k::native_qsa_rms_norm_weighted(P.mix, b.attn_post, P.hn, (int) N, (int) T, eps, cs);
+                    k::native_qsa_rms_norm_weighted(P.mix, b.attn_post, P.hn, (int) N, (int) T, post_eps(), cs);
                     k::add_inplace(P.x, P.hn, T * N, cs);
                 } else {
                     k::add_inplace(P.x, P.mix, T * N, cs);
@@ -1704,7 +1700,7 @@ bool PlainModel::prompt_chunks(const int32_t* tokens, int64_t n, int64_t pos, in
                         k::glm5_hc_post(P.moe_out, P.g_hs, P.g_post, P.g_comb, P.g_hs, N, T, cs, 2);
                         if (s.physical_layer(l) == s.mhc_end - 1) k::glm5_hc_mean(P.g_hs, P.x, N, T, cs, 2);
                     } else if (b.ffn_post != nullptr) {   // plamo3: the FFN's output normed before the add
-                        k::native_qsa_rms_norm_weighted(P.moe_out, b.ffn_post, P.hn, (int) N, (int) T, eps, cs);
+                        k::native_qsa_rms_norm_weighted(P.moe_out, b.ffn_post, P.hn, (int) N, (int) T, post_eps(), cs);
                         k::add_inplace(P.x, P.hn, T * N, cs);
                     } else {
                         k::add_inplace(P.x, P.moe_out, T * N, cs);

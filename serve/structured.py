@@ -306,9 +306,11 @@ def _structural(fmt: dict) -> dict:
     return {"kind": "structural_tag", "text": json.dumps({"type": "structural_tag", "format": fmt}, ensure_ascii=False)}
 
 
-def answer_grammar(response_format, thinking: bool):
+def answer_grammar(response_format, thinking: bool, form: str = "qwen"):
     """A json_schema / json_object response_format (prepare_format's checks done) -> the engine's grammar for the
-    answer, or None for text.  After the thinking, the template's blank line, then the JSON."""
+    answer, or None for text.  After the thinking, the template's blank line, then the JSON.  Muse Glimmer's form
+    ("atem"): the JSON alone, since the server writes the answer's header (answer_opening) and the grammar starts after
+    it - a header is control tokens, which no grammar allows."""
     kind = response_format.get("type") if isinstance(response_format, dict) else None
     if kind == "json_object":
         schema = {"type": "object"}
@@ -316,10 +318,19 @@ def answer_grammar(response_format, thinking: bool):
         schema = response_format["json_schema"]["schema"]
     else:
         return None
-    if not thinking:
+    if not thinking or form == "atem":
         return {"kind": "json_schema", "text": json.dumps(schema, ensure_ascii=False)}
     return _structural({"type": "sequence", "elements": [_THINKING, {"type": "const_string", "value": "\n\n"},
                                                          {"type": "json_schema", "json_schema": schema}]})
+
+
+def answer_opening(response_format, tools, form: str):
+    """What the server writes before an answer held to a schema, as a forced call's opening: Muse Glimmer's header of a
+    message to the user; None in the other forms, with tools, or for text."""
+    if form != "atem" or tools or answer_grammar(response_format, False) is None:
+        return None
+    from serve.atem import TO_USER
+    return TO_USER
 
 
 def tool_grammar(tools, strict: set, patterns: dict, thinking: bool, form: str):

@@ -157,8 +157,8 @@ def penalty_window(period: int) -> int:
 
 # the thinking's edges in the text: Qwen's and GLM's <think> ... </think>, Harmony's analysis channel (its final and
 # commentary channels are the answer and the calls)
-_THINK_OPEN = re.compile(r"<think>|<\|channel\|>analysis")
-_THINK_CLOSE = re.compile(r"</think>|<\|channel\|>(?:final|commentary)")
+_THINK_OPEN = re.compile(r"<think>|<\|channel\|>analysis|to=self<\|message\|>")
+_THINK_CLOSE = re.compile(r"</think>|<\|channel\|>(?:final|commentary)|<\|eom\|>")
 _TAIL = 48              # the text kept to find a marker split across tokens
 
 
@@ -265,8 +265,8 @@ class LoopGuard:
 # loop whose repeated tokens touch a tool call is never cut and never closes the thinking; a loop inside one call's
 # own text (a line written again and again) only gets the short repetition penalty, once a call.  Outside tool calls
 # nothing changes.
-_TOOL_OPEN = re.compile(r"<tool_call>|to=functions\.")
-_TOOL_CLOSE = re.compile(r"</tool_call>|<\|call\|>")
+_TOOL_OPEN = re.compile(r"<tool_call>|to=functions\.|<atem:function_calls>")
+_TOOL_CLOSE = re.compile(r"</tool_call>|<\|call\|>|</atem:function_calls>")
 
 
 class ToolSafeGuard(LoopGuard):

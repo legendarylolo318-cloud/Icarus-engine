@@ -42,16 +42,17 @@ _PARAM_END = re.compile(r"</｜DSML｜\s*parameter\s*>")
 _PARTIAL = re.compile(r"^</?(?:｜(?:D(?:S(?:M(?:L(?:｜[^<>]*)?)?)?)?)?)?$")
 
 
-def _could_still_be_a_tag(s: str) -> bool:
-    """`s` starts with '<' and has no '>' yet: it may be the start of a DSML tag."""
-    return len(s) <= _TAG_MAX and _PARTIAL.match(s) is not None
-
-
 class DsmlTranslator:
     """DSML text -> the Qwen tool-call text, a delta at a time.  Text outside a call passes through unchanged.
 
     on_param(tool, name, is_string) is called when a parameter tag is read, before its text is returned, so the parser
     behind it can treat a string="true" value as the string it is."""
+
+    # the spelling (serve/atem.py has another's)
+    OPEN, CLOSE = _OPEN, _CLOSE
+    CALLS, CALLS_END, INVOKE, INVOKE_END = _CALLS, _CALLS_END, _INVOKE, _INVOKE_END
+    PARAM, PARAM_END, PARTIAL = _PARAM, _PARAM_END, _PARTIAL
+    name_of = staticmethod(str)    # a tag's name attribute -> the name
 
     def __init__(self, on_param=None):
         self.buf = ""
@@ -108,12 +109,12 @@ class DsmlTranslator:
         s = self.buf
         gt = s.find(">")
         if gt < 0:
-            return "wait" if _could_still_be_a_tag(s) else None
+            return "wait" if len(s) <= _TAG_MAX and self.PARTIAL.match(s) is not None else None
         head = s[:gt + 1]
-        if not (head.startswith(_OPEN) or head.startswith(_CLOSE)):
+        if not (head.startswith(self.OPEN) or head.startswith(self.CLOSE)):
             return None
         out = outl.append
-        m = _PARAM_END.fullmatch(head)
+        m = self.PARAM_END.fullmatch(head)
         if m:
             if self.state == "param":
                 self.buf = s[gt + 1:]
@@ -121,9 +122,9 @@ class DsmlTranslator:
                 out("\n</parameter>\n")
                 return True
             return None
-        m = _INVOKE_END.fullmatch(head) or _CALLS_END.fullmatch(head)
+        m = self.INVOKE_END.fullmatch(head) or self.CALLS_END.fullmatch(head)
         if m:
-            closing_invoke = bool(_INVOKE_END.fullmatch(head))
+            closing_invoke = bool(self.INVOKE_END.fullmatch(head))
             if self.state == "param":           # the value's closing tag was left out
                 out("\n</parameter>\n")
                 self.state = "invoke"
@@ -141,26 +142,26 @@ class DsmlTranslator:
             return None
         if self.state == "param":
             return None                         # inside a value only a closing tag means anything
-        m = _CALLS.fullmatch(head)
+        m = self.CALLS.fullmatch(head)
         if m:
             self.buf = s[gt + 1:]
             self.state = "calls"
             return True
-        m = _INVOKE.fullmatch(head)
+        m = self.INVOKE.fullmatch(head)
         if m:
             if self.state == "invoke":          # the previous call's closing tag was left out
                 out("</function>\n</tool_call>\n")
             self.buf = s[gt + 1:]
-            self.state, self.tool = "invoke", m.group(1)
-            out(f"<tool_call>\n<function={m.group(1)}>\n")
+            self.state, self.tool = "invoke", self.name_of(m.group(1))
+            out(f"<tool_call>\n<function={self.tool}>\n")
             return True
-        m = _PARAM.fullmatch(head)
+        m = self.PARAM.fullmatch(head)
         if m and self.state in ("calls", "invoke"):
             self.buf = s[gt + 1:]
             self.state = "param"
             if self.on_param is not None:
-                self.on_param(self.tool, m.group(1), m.group(2) != "false")
-            out(f"<parameter={m.group(1)}>\n")
+                self.on_param(self.tool, self.name_of(m.group(1)), m.group(2) != "false")
+            out(f"<parameter={self.name_of(m.group(1))}>\n")
             return True
         return None
 

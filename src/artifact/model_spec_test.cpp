@@ -7,6 +7,7 @@
 //   2. glm5next (Project Maya's spelling of glm5-next, GLM-5.3-Flash's shape): a layer without K/V heads is
 //      recurrent, the three dense layers do not route and the MoE index starts after them, the per-layer clamp;
 //   3. qwen3moe (llm-jp-4.1's shape): nothing recurrent, no shared expert;
+//   (muse-glimmer: the window pattern, the one rotation base, the logits' scale and softcap)
 //   4. deepseek41 (DeepSeek-V4.1-Flash's shape): each layer's K/V and index source, the Engram tables' numbers, the
 //      sqrt(softplus) gating, the draft layers' ratios left out;
 //   5. refusals, each naming what is wrong: an unknown architecture, a missing required key, an mHC of 3 streams, the
@@ -163,6 +164,17 @@ Kv u64s(const std::string& k, const std::vector<uint64_t>& v) {
     put<uint64_t>(e.val, v.size());
     for (uint64_t x : v) put<uint64_t>(e.val, x);
     return e;
+}
+
+std::vector<Kv> muse_glimmer() {
+    const std::string a = "muse-glimmer.";
+    return {str("general.architecture", "muse-glimmer"), u32(a + "block_count", 52), u32(a + "embedding_length", 6656),
+            u32(a + "feed_forward_length", 19968), u32(a + "attention.head_count", 32),
+            u32(a + "attention.head_count_kv", 2), u32(a + "attention.key_length", 128),
+            u32(a + "attention.value_length", 128), u32(a + "attention.sliding_window", 2048),
+            u32(a + "context_length", 1048576), f32(a + "rope.freq_base", 500000.0f),
+            f32(a + "attention.layer_norm_rms_epsilon", 1e-5f), f32(a + "final_logit_softcapping", 20.0f),
+            f32(a + "logit_scale", 0.1961161345243454f)};
 }
 
 std::vector<Kv> deepseek41() {
@@ -345,6 +357,20 @@ static int run() {
         }
     }
 
+    std::printf("muse-glimmer (Muse-Glimmer-1.5-30B)\n");
+    {
+        strata::ModelSpec s;
+        const bool ok = read(muse_glimmer(), s, err);
+        check(ok, ("reads: " + err).c_str());
+        if (ok) {
+            check(s.arch == strata::ModelArch::MuseGlimmer && s.dense() && s.n_layer == 52, "a dense model of 52 layers");
+            check(s.swa_window == 2048 && s.swa[0] && s.swa[2] && !s.swa[3] && s.swa[4] && !s.swa[51],
+                  "every 4th layer full attention, the others' window");
+            check(s.rope_base == 500000.0 && s.rope_base_swa == 500000.0, "one rotation base");
+            check(s.final_logit_softcap == 20.0 && s.logit_scale > 0.196 && s.logit_scale < 0.1962, "the logits' scale and softcap");
+        }
+    }
+
     std::printf("refusals\n");
     {
         strata::ModelSpec s;
@@ -361,6 +387,8 @@ static int run() {
                   err.find("layer 8") != std::string::npos, "an index made on another K/V source, its layer named");
         check(!read(with(deepseek41(), u32s("deepseek41.ple.head_vocab_sizes", {1, 2})), s, err) &&
                   err.find("ple arrays") != std::string::npos, "n-gram arrays that do not fit");
+        check(!read(with(muse_glimmer(), f32("muse-glimmer.logit_scale", 0.0f)), s, err) &&
+                  err.find("logit_scale") != std::string::npos, "a logit scale of 0");
     }
 
     std::printf("%s\n", g_fail ? "FAIL" : "PASS");

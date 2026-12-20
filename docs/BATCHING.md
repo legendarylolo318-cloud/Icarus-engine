@@ -158,7 +158,7 @@ Ornith-1.5, llm-jp-4.1, Qwen3.6-35B-A3B and Qwen3.5-9B take the slots with the s
 How many this machine could hold is Qwen3.8-Flash-Next's rule: the models' weights and experts' sizes and the cards' VRAM, not the model's kind.
 How the server uses them (moving from the solo path into a slot, each slot's conversation cache, `prompt_cache_key`) is Qwen3.8-Flash-Next's.
 
-- At most `--max-t` slots (8 by default, 16 when 9 slots or more are asked for). Each slot's state is taken before the VRAM tier of experts, within half the VRAM free then, and the start log says how many were taken.
+- At most `--max-t` slots (8 by default, 16 when 9 slots or more are asked for). Each slot's state is taken before the VRAM tier of experts, within half the VRAM free then (a dense model, which has no such tier: more, as long as its prompt buffers still fit), and the start log says how many were taken.
 - A slot grows with the context (Qwen3.6-35B-A3B: 414 MiB at a 16K context, 2,878 MiB at 128K; Qwen3.5-9B: 562 MiB at 16K).
 - With the MTP layer, each slot also checks one MTP draft a window, as Qwen3.8-Flash-Next's, and moves two tokens when it holds (`--batch-mtp`, on by default; `--no-batch-mtp` or `XESTRATA_BATCH_MTP=0` turns it off; `XESTRATA_BATCH_MTP=auto` is the default). A window holds `--max-t` rows, so the slots past that go without a draft in it. Each slot keeps a copy of its recurrent states after its first row (about 60 MiB for Qwen3.6-35B-A3B).
 - While a prompt is read the slots wait (they do not decode between its chunks); `BYIELD` is taken and does nothing.
