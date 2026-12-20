@@ -33,6 +33,13 @@ void nemochonk_hc_write(float* hs, const float* mix_w, const float* write_w, con
 void nemochonk_gdp_gate(const float* alpha, const float* dt_bias, const float* ssm_a, float decay_min, float* g,
                         int64_t n_heads, int64_t n_tokens, void* stream);
 
+/// Fused GDP pre-scan preparation (bit-exact with glm5_l2_heads(q) + glm5_l2_heads(k) + nemochonk_gdp_gate +
+/// native_gdn_beta_gate): L2-normalizes q [T][H][128] and k [T][R][H][128] in place, computes g [T][H], and applies
+/// sigmoid to beta [T][R][H] in place.
+void nemochonk_gdp_prep(float* q, float* k, const float* alpha, const float* dt_bias, const float* ssm_a,
+                        float decay_min, float* g, float* beta, int64_t n_heads, int64_t n_updates, float l2_eps,
+                        int64_t n_tokens, void* stream);
+
 /// Gated DeltaProduct (rank-R Householder delta rule) scan for D = 128:
 ///   state [128][H][V] f32 in place, state[(i * H + h) * V + col] = S_h[i][col]
 ///   q     [T][H][128] L2-normalized (unscaled; 1/sqrt(128) applied on readout)

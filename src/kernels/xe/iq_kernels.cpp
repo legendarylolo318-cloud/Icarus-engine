@@ -1495,11 +1495,13 @@ sycl::event launch_native_gu_fused(sycl::queue& q, size_t cap_groups, const unsi
     static_assert(kM8Rows % (NW * RPW) == 0, "whole passes");
     const int xb = (int) (L.n_embd / 32);
     const float lim = expert_swiglu_limit();
+    const float rlim = expert_relu_clamp();
+    const size_t n_row_groups = (size_t) (L.n_ff / (L.no_gate ? 64 : 32));
     return q.submit([&](sycl::handler& h) {
         sycl::local_accessor<GT, 1> sgrid(sycl::range<1>(NG > 0 ? NG : 1), h);
         sycl::local_accessor<float, 1> res(sycl::range<1>((size_t) kEntriesPass * kM8Rows), h);
         sycl::local_accessor<int, 1> sx(sycl::range<1>((size_t) kEntriesPass * xb * 9), h);   // 36-byte blocks
-        h.parallel_for(sycl::nd_range<2>({cap_groups, (size_t) (L.n_ff / 32) * WG}, {1, WG}),
+        h.parallel_for(sycl::nd_range<2>({cap_groups, n_row_groups * WG}, {1, WG}),
                        [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(kWarp)]] {
             const int g = (int) it.get_group(0);
             if (g >= *n_groups) return;   // the whole work-group
@@ -1517,7 +1519,7 @@ sycl::event launch_native_gu_fused(sycl::queue& q, size_t cap_groups, const unsi
             const uint8_t* blob = (const uint8_t*) grp_ptr[g];
             const int nb = (int) (L.n_embd / Fmt<TG>::qk), hb = (int) (L.n_ff / 32);
             const int e0 = grp_start[g], e1 = grp_start[g + 1];
-            const int r0 = (int) it.get_group(1) * 32;
+            const int r0 = (int) it.get_group(1) * (L.no_gate ? 64 : 32);
             for (int c0 = e0; c0 < e1; c0 += kEntriesPass) {
                 const int cn = sycl::min(kEntriesPass, e1 - c0);
                 sycl::group_barrier(it.get_group());
@@ -1529,19 +1531,33 @@ sycl::event launch_native_gu_fused(sycl::queue& q, size_t cap_groups, const unsi
                 const block_q8_1* xs[kEntriesPass];
                 for (int j = 0; j < kEntriesPass; ++j) xs[j] = sxb + (size_t) (j < cn ? j : 0) * xb;
                 for (int p = 0; p < kM8Rows / (NW * RPW); ++p) {
-                    const int i = (p * NW + warp) * RPW + lane / LPR;   // gate row r0 + i, or up row r0 + i - 32
-                    const uint8_t* wr = blob + (i < 32 ? (size_t) 0 : L.up_off) + (size_t) (r0 + (i & 31)) * L.gu_row;
+                    const int i = (p * NW + warp) * RPW + lane / LPR;   // gate/up row (or 64 up rows when no_gate)
+                    const uint8_t* wr = L.no_gate
+                        ? blob + L.up_off + (size_t) (r0 + i) * L.up_row
+                        : blob + (i < 32 ? (size_t) 0 : L.up_off) + (size_t) (r0 + (i & 31)) * L.gu_row;
                     float s[kEntriesPass];
                     if constexpr (NG > 0)
                         seg_dot_multi<TG, LPR, kEntriesPass>(sg, wr, xs, cn, nb, nb, seg_lane, s, fx, grid);
                     else seg_dot_multi<TG, LPR, kEntriesPass>(sg, wr, xs, cn, nb, nb, seg_lane, s, fx);
                     if (seg_lane == 0) {
-                        const float ts = nvfp4::tail_scale(blob, L.tail_off, i < 32 ? 0 : 1);   // NVFP4's s_gate / s_up
+                        const float ts = nvfp4::tail_scale(blob, L.tail_off, (L.no_gate || i >= 32) ? 1 : 0);
                         for (int j = 0; j < cn; ++j) res[j * kM8Rows + i] = L.tail_off ? s[j] * ts : s[j];
                     }
                 }
                 sycl::group_barrier(it.get_group());
-                if (warp < cn) {   // native_expert_grouped's one-pass SwiGLU + q8_1 on entry c0 + warp's block
+                if (L.no_gate) {
+                    for (int idx = warp; idx < 2 * cn; idx += NW) {
+                        const int j = idx >> 1, b = idx & 1;
+                        float v = res[j * kM8Rows + b * 32 + lane];
+                        if (v <= 0.0f) v = 0.0f;
+                        else {
+                            if (rlim > 0.0f) v = rlim * sycl::tanh(v / rlim);
+                            v = v * v;
+                        }
+                        auto* y = reinterpret_cast<uint8_t*>(hq + (size_t) (c0 + j) * hb + (size_t) it.get_group(1) * 2 + b);
+                        q8act::q8_1_block<q8act::Canon<32>>(sg, v, y, lane);
+                    }
+                } else if (warp < cn) {   // native_expert_grouped's one-pass SwiGLU + q8_1 on entry c0 + warp's block
                     // the SwiGLU (after GLM-5.3-Flash's clamp; none elsewhere) and the int8 scale of canon_math.hpp,
                     // as native_expert_grouped's pass
                     float gv = res[warp * kM8Rows + lane], uv = res[warp * kM8Rows + 32 + lane];
@@ -3894,12 +3910,13 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     const bool m8 = !(grid_groups > 0 && grid_groups < cap_groups) && !had &&
                     (mode8_override < 0 ? exp_mode8(q) : mode8_override != 0);
     const size_t xbytes = (size_t) kEntriesPass * (size_t) (L.n_embd / 32) * sizeof(block_q8_1);
-    const size_t grid_bytes = L.gu_type == 22 ? sizeof(iq2s_grid) : L.gu_type == 16 ? sizeof(iq2xxs_grid)
-                              : L.gu_type == 18 ? sizeof(iq3xxs_grid) : L.gu_type == 21 ? sizeof(iq3s_grid) : 0;
-    const bool fused_gu = m8 && !L.no_gate && (L.up_type < 0 || L.up_type == L.gu_type) &&
-                          (L.gu_type == 8 || (L.gu_type >= 10 && L.gu_type <= 14) ||
-                           L.gu_type == 16 || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22 ||
-                           L.gu_type == 23 || L.gu_type == mxfp4::kType || L.gu_type == nvfp4::kType) &&
+    const int gu_ty = L.no_gate ? (L.up_type >= 0 ? L.up_type : L.gu_type) : L.gu_type;
+    const size_t grid_bytes = gu_ty == 22 ? sizeof(iq2s_grid) : gu_ty == 16 ? sizeof(iq2xxs_grid)
+                              : gu_ty == 18 ? sizeof(iq3xxs_grid) : gu_ty == 21 ? sizeof(iq3s_grid) : 0;
+    const bool fused_gu = m8 && (L.no_gate ? (L.n_ff % 64 == 0) : (L.up_type < 0 || L.up_type == L.gu_type)) &&
+                          (gu_ty == 8 || (gu_ty >= 10 && gu_ty <= 14) ||
+                           gu_ty == 16 || gu_ty == 18 || gu_ty == 21 || gu_ty == 22 ||
+                           gu_ty == 23 || gu_ty == mxfp4::kType || gu_ty == nvfp4::kType) &&
                           grid_bytes + xbytes + (size_t) kEntriesPass * kM8Rows * sizeof(float) <= local_mem_bytes(q);
     const size_t hbytes = (size_t) kEntriesPass * (size_t) (L.n_ff / 32) * sizeof(block_q8_1);
     const bool lds_down = m8 &&
@@ -3916,7 +3933,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
             if (nt512) launch_native_gu_fused<TG, GU_LPR, 16>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
             else launch_native_gu_fused<TG, GU_LPR>(q, cgs, grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
         };
-        switch (L.gu_type) {
+        switch (gu_ty) {
             case 8: run_gu_kq.template operator()<8>(); break;
             case 10: run_gu_kq.template operator()<10>(); break;
             case 11: run_gu_kq.template operator()<11>(); break;

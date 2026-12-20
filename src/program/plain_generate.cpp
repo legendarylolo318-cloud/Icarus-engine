@@ -3067,6 +3067,7 @@ int plain_main(int argc, char** argv) {
         else if (a == "--no-pcie-split") opt.pcie_split = false;
         else if (a == "--draft-vocab") opt.draft_vocab = next("--draft-vocab");
         else if (a == "--draft") opt.draft = next("--draft");
+        else if (a == "--mtp") opt.mtp_path = next("--mtp");
         else if (a == "--draft-model") opt.draft_model = next("--draft-model");
         else if (a == "--draft-conf") opt.draft_conf = std::strtod(next("--draft-conf"), nullptr);
         else if (a == "--draft-rule") opt.draft_rule = next("--draft-rule");

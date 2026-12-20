@@ -738,10 +738,11 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
     } net_join{net_fut};
     // a layer whose gate and up differ in type: up's rows too, into xq2 where the two repeat the
     // blocks differently (Q2_K against another type)
-    const int up_type = k::cpu::native_mixed_gu(f) ? f.up_type : f.gu_type;
-    const bool up_xq2 = k::iq_mmq_type_dup(up_type) != k::iq_mmq_type_dup(f.gu_type);
+    const int gu_type = no_gate ? f.up_type : f.gu_type;
+    const int up_type = no_gate ? f.up_type : (k::cpu::native_mixed_gu(f) ? f.up_type : f.gu_type);
+    const bool up_xq2 = !no_gate && k::iq_mmq_type_dup(up_type) != k::iq_mmq_type_dup(gu_type);
     if (use_mmq) {
-        prefill::mmq::quantize(P.hn, P.src, P.xq, f.gu_type, N, N, T * K, cs);
+        prefill::mmq::quantize(P.hn, P.src, P.xq, gu_type, N, N, T * K, cs);
         if (up_xq2) prefill::mmq::quantize(P.hn, P.src, P.xq2, up_type, N, N, T * K, cs);
     } else {
         prefill::gather_rows16(P.x16, P.src, P.xs16, T * K, N, cs);
@@ -848,7 +849,7 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
         gu.w_rows = no_gate ? FF : 2 * FF;
         gu.w_cols = N; gu.n = G; gu.xq = P.xq;
         gu.bounds = P.bounds + g0; gu.ids = P.identity; gu.total_rows = T * K; gu.max_rows = mr; gu.rows = nr;
-        gu.dst = P.gu; gu.ld_dst = no_gate ? FF : 2 * FF; gu.wtab = P.wtab + g0; gu.woff = 0;
+        gu.dst = P.gu; gu.ld_dst = no_gate ? FF : 2 * FF; gu.wtab = P.wtab + g0; gu.woff = no_gate ? f.up_off : 0;
         if (!no_gate && k::cpu::native_mixed_gu(f)) {   // the gate rows, then the up rows in their own type
             gu.w_rows = FF;
             pg.mmq.run(gu, cs);

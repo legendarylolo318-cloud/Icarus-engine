@@ -572,6 +572,7 @@ bool PlainModel::load(const PlainOptions& opt, std::string& err) {
         if (Runtime::get().device().get_backend() == sycl::backend::ext_oneapi_level_zero)
             for (const std::string& path : gguf_split_paths(opt_.gguf)) strata::platform::drop_file_cache(path);
         model_ = std::make_unique<GgufModel>(GgufModel::open(opt_.gguf));
+        if (!opt_.mtp_path.empty()) model_->attach_extra(opt_.mtp_path);
     } catch (const std::exception& e) {
         err = std::string("plain model: ") + e.what();
         return false;
@@ -711,6 +712,7 @@ bool PlainModel::load_stage(const PlainOptions& opt, PlainModel* root, int64_t l
     const OnDevice on(dev_);
     try {
         model_ = std::make_unique<GgufModel>(GgufModel::open(opt_.gguf));
+        if (!opt_.mtp_path.empty()) model_->attach_extra(opt_.mtp_path);
     } catch (const std::exception& e) {
         err = std::string("plain model: ") + e.what();
         return false;
@@ -997,7 +999,7 @@ bool PlainModel::split_auto_role(std::string& err) {
             if (s.layer_routes(l)) blocks.push_back(l);
         std::string lerr;
         have_layout = expert_layout_from_gguf(opt_.gguf, blocks, E, s.moe_embd(), s.n_ff_exp, lerr, false,
-                                              s.expert_no_gate());
+                                              s.expert_no_gate(), opt_.mtp_path);
         core::ExpertFacts facts;
         facts.layers = M;
         facts.n_expert = E;
@@ -1597,7 +1599,7 @@ bool PlainModel::load_qwen(std::string& err) {
         if (model_mtp_) moe_blocks.push_back(s.n_layer);
         if (strata::gpu::mem_info(&f, &t) &&
             expert_layout_from_gguf(opt_.gguf, moe_blocks, s.n_expert, s.moe_embd(), s.n_ff_exp, err, false,
-                                    s.expert_no_gate())) {
+                                    s.expert_no_gate(), opt_.mtp_path)) {
             const auto& lay = k::cpu::expert_layout();
             const uint64_t free_b = counted_free(f, f, opt_.vram_free_mib);
             const uint64_t reserve = opt_.reserve_mib >= 0 ? (uint64_t) opt_.reserve_mib << 20
@@ -1886,10 +1888,15 @@ bool PlainModel::prompt_int8() const {
     const char* v = strata::env_get("PLAIN_MMQ");
     if (v != nullptr && std::strtol(v, nullptr, 10) == 0) return false;
     if (!prefill::mmq::chosen()) return false;
-    // the products' outputs in 128s (2 n_ff and n_embd), their K in blocks of 32; gate's rows right before up's
-    const int64_t N = spec_.n_embd, FF = spec_.n_ff_exp;
-    if (N % 128 != 0 || (2 * FF) % 128 != 0 || FF % 32 != 0) return false;
+    // the products' outputs in 128s (n_ff or 2 n_ff and moe_embd), their K in blocks of 32; gate's rows right before up's
+    const int64_t N = spec_.moe_embd(), FF = spec_.n_ff_exp;
+    const bool no_gate = spec_.expert_no_gate();
+    if (N % 128 != 0 || ((no_gate ? 1 : 2) * FF) % 128 != 0 || FF % 32 != 0) return false;
     for (const auto& f : k::cpu::expert_layout().fmt) {
+        if (f.no_gate) {
+            if (!k::iq_mmq_type_ok(f.up_type) || !k::iq_mmq_type_ok(f.d_type)) return false;
+            continue;
+        }
         if (!k::iq_mmq_type_ok(f.gu_type) || !k::iq_mmq_type_ok(f.d_type)) return false;
         if (k::cpu::native_mixed_gu(f) ? !k::iq_mmq_type_ok(f.up_type)   // gate and up: a product each
                                        : f.up_off != (size_t) FF * k::iq_mmq_row_bytes(f.gu_type, N))
@@ -1959,6 +1966,10 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
         for (const W* w : {&g.q, &g.k, &g.v, &g.o, &g.ogate, &g.alpha, &g.beta, &g.mq, &g.mk, &g.mv, &g.mo,
                            &g.idx_q_b, &g.idx_k, &g.ffn_up, &g.ffn_down, &g.latent_down, &g.latent_up})
             b.gemm_elems = std::max<int64_t>(b.gemm_elems, (int64_t) w->n_in * w->n_out);
+    if (nemochonk_ && has_mtp_)
+        for (const W* w : {&ncmtp_.mq, &ncmtp_.mk, &ncmtp_.mv, &ncmtp_.mo, &ncmtp_.idx_q_b, &ncmtp_.idx_k,
+                           &ncmtp_.ffn_up, &ncmtp_.ffn_down, &ncmtp_.latent_down, &ncmtp_.latent_up})
+            b.gemm_elems = std::max<int64_t>(b.gemm_elems, (int64_t) w->n_in * w->n_out);
     b.gemm_elems = std::min<int64_t>(b.gemm_elems, (int64_t) 1 << 25);
     uint64_t at = 0, in = 0;   // in: the bytes taken in piece pi
     size_t pi = 0;
@@ -2012,8 +2023,9 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
     b.f16 = !b.int8 ||
             (tier_whole_ && b.int8_below != INT64_MAX && (int64_t) TK >= b.int8_below * (int64_t) E);
     const uint64_t f16 = b.f16 ? 1 : 0;
-    take(b.xs16, f16 * TK * N * 2); take(b.gu, TK * 2 * FF * 4); take(b.hh, TK * FF * 4); take(b.h16, f16 * TK * FF * 2);
-    take(b.dm, f16 * TK * N * 4); take(b.parts, TK * N * 4); take(b.moe_out, U * N * 4);
+    const uint64_t gu_mult = s.expert_no_gate() ? 1 : 2;
+    take(b.xs16, f16 * TK * ME * 2); take(b.gu, TK * gu_mult * FF * 4); take(b.hh, TK * FF * 4); take(b.h16, f16 * TK * FF * 2);
+    take(b.dm, f16 * TK * ME * 4); take(b.parts, TK * ME * 4); take(b.moe_out, U * N * 4);
     take(b.src, TK * 4); take(b.slot, TK * 4); take(b.bounds, (E + 1) * 4); take(b.entry, TK * 4);
     take(b.dq_gu, f16 * (uint64_t) PromptBufs::kGroup * (uint64_t) b.gu_elems * 2);
     take(b.dq_d, f16 * (uint64_t) PromptBufs::kGroup * (uint64_t) b.d_elems * 2);
@@ -2039,15 +2051,15 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
             dup = dup || k::iq_mmq_type_dup(w->type);
     dup = dup || (has_mtp_ && k::iq_mmq_type_dup(mtp_eh_.type));
     const uint64_t rep = dup ? 2 : 1;
-    const uint64_t xq_cols = rep * std::max<uint64_t>(TK * N, U * max_in);   // the routed rows', or a dense input's
+    const uint64_t xq_cols = rep * std::max<uint64_t>(TK * ME, U * max_in);   // the routed rows', or a dense input's
     take(b.xq, xq_cols + 2 * (xq_cols / 32) * 4); take(b.hq, rep * (TK * FF + 2 * TK * (FF / 32) * 4));
-    take(b.xq2, dup_mixed && b.int8 ? rep * (TK * N + 2 * TK * (N / 32) * 4) : 0);
+    take(b.xq2, dup_mixed && b.int8 ? rep * (TK * ME + 2 * TK * (ME / 32) * 4) : 0);
     if (!(dup_mixed && b.int8) && (dev != nullptr || (pieces != nullptr && !sizing))) b.xq2 = nullptr;
     take(b.identity, std::max(TK, U) * 4);   // a dense product's T rows too (a dense model routes none)
     take(b.wtab, E * sizeof(void*)); take(b.rbounds, (2 * E + 2) * 4); take(b.dense_bounds, 2 * sizeof(int32_t));
     // the CPU's share of the missed experts (plain_prompt.cpp): at most a window's tokens an expert, so 8 E rows
     b.cpu_cap = std::min<int64_t>((int64_t) TK, (int64_t) k::cpu::MAXT * (int64_t) E);
-    take(b.cpu, (uint64_t) b.cpu_cap * N * 4); take(b.cpu_row, (uint64_t) b.cpu_cap * 4);
+    take(b.cpu, (uint64_t) b.cpu_cap * ME * 4); take(b.cpu_row, (uint64_t) b.cpu_cap * 4);
     take(b.gemm_scratch, (uint64_t) b.gemm_elems * 2);
     if (kv_stream_slots_ > 0) {   // --kv-resident: one attention layer's whole K/V, staged from the host copy per
         const auto qs = attn_shapes();   // layer and chunk (the identity layout, page_table_ its table)
@@ -2207,7 +2219,7 @@ bool PlainModel::open_experts(std::string& err) {
             if (s.layer_routes(l)) blocks.push_back(l);
         if (model_mtp_) blocks.push_back(s.n_layer);   // the MTP layer's experts: the tiers' last MoE layer
         if (!expert_layout_from_gguf(opt_.gguf, blocks, E, s.moe_embd(), s.n_ff_exp, err, false,
-                                     s.expert_no_gate())) return false;
+                                     s.expert_no_gate(), opt_.mtp_path)) return false;
     }
     const auto& lay = k::cpu::expert_layout();
     if (const std::vector<std::string> bad = native_layer_problems(true); !bad.empty()) {
@@ -2593,7 +2605,16 @@ bool PlainModel::open_experts(std::string& err) {
     std::vector<std::pair<int64_t, int32_t>> want;
     const bool rounds = opt_.adapt_every > 0 && opt_.adapt_swaps > 0;
     if (!opt_.profile.empty()) {   // prior_ read above, where it sized the layers' slots
-        for (const auto& [l, e] : prior_) want.emplace_back(l, e);
+        std::vector<char> profiled((size_t) L, 0);
+        for (const auto& [l, e] : prior_) {
+            want.emplace_back(l, e);
+            if (l >= 0 && l < L) profiled[(size_t) l] = 1;
+        }
+        // Any layer absent from the profile (such as a newly attached MTP layer) whose slots hold all its experts
+        // (or when adaptive rounds are off) fills immediately instead of leaving VRAM slots empty.
+        for (int64_t l : moe_local_)
+            if (!profiled[(size_t) l] && (!((in_ram_ || opt_.mmap_experts) && rounds) || (int64_t) free_[(size_t) l].size() >= E))
+                for (int32_t e = 0; e < (int32_t) E; ++e) want.emplace_back(l, e);
     } else {
         for (int64_t l : moe_local_)
             if (!((in_ram_ || opt_.mmap_experts) && rounds && (int64_t) free_[(size_t) l].size() < E))
@@ -3309,7 +3330,7 @@ bool PlainModel::resolve_kv_resident(std::string& err) {
                     if (spec_.layer_routes(l)) blocks.push_back(l);
                 if (model_mtp_) blocks.push_back(spec_.n_layer);
                 if (!expert_layout_from_gguf(opt_.gguf, blocks, spec_.n_expert, spec_.moe_embd(), spec_.n_ff_exp, err,
-                                             false, spec_.expert_no_gate()))
+                                             false, spec_.expert_no_gate(), opt_.mtp_path))
                     return false;
             }
             const auto& lay = k::cpu::expert_layout();
@@ -3760,6 +3781,7 @@ bool PlainModel::cpu_load(std::string& err) {
     }
     try {
         model_ = std::make_unique<GgufModel>(GgufModel::open(opt_.gguf));
+        if (!opt_.mtp_path.empty()) model_->attach_extra(opt_.mtp_path);
     } catch (const std::exception& e) {
         err = std::string("plain model: ") + e.what();
         return false;
@@ -5191,7 +5213,9 @@ bool PlainModel::capture(int T, bool mtp, strata::gpu::Graph*& exec, std::vector
     }
     bool ok = false;
     try {
-        ok = mtp ? (glm_ ? record_mtp_glm5(T, cs_, err) : !row_slot_.empty() ? record_mtp_slots(T, cs_, err) : record_mtp(T, cs_, err))
+        ok = mtp ? (glm_ ? record_mtp_glm5(T, cs_, err)
+                          : nemochonk_ ? record_mtp_nemochonk(T, cs_, err)
+                          : !row_slot_.empty() ? record_mtp_slots(T, cs_, err) : record_mtp(T, cs_, err))
                  : record_window(T, cs_, err, &segs);
     } catch (const std::exception& e) {
         err = std::string("plain model: recording the window: ") + e.what();
@@ -5215,8 +5239,9 @@ bool PlainModel::capture(int T, bool mtp, strata::gpu::Graph*& exec, std::vector
 // STRATA_PLAIN_EAGER's window: what record() would have put in the graph, onto the stream as it is
 bool PlainModel::run_window(int T, bool mtp, std::string& err) {
     try {
-        return mtp ? (glm_ ? record_mtp_glm5(T, cs_, err) : !row_slot_.empty() ? record_mtp_slots(T, cs_, err)
-                                                                              : record_mtp(T, cs_, err))
+        return mtp ? (glm_ ? record_mtp_glm5(T, cs_, err)
+                           : nemochonk_ ? record_mtp_nemochonk(T, cs_, err)
+                           : !row_slot_.empty() ? record_mtp_slots(T, cs_, err) : record_mtp(T, cs_, err))
                    : record_window(T, cs_, err);
     } catch (const std::exception& e) {
         err = std::string("plain model: the window: ") + e.what();
@@ -5453,7 +5478,8 @@ bool PlainModel::stage_forward(const int32_t* tokens, int T, int64_t pos, const 
     const bool eager = step_form_.form() == 1 || (timing && step_form_.straight());
     const bool res = !eager && res_window(moe_trunk_, moe_local_.data(), err);
     // the last row within the budget: every row's selection is all its cells (qsa_block_topk_with_current)
-    qsa_short_ = sparse_qsa_ && !res && pos + T <= attn_shapes().idx_top_k;
+    const int64_t short_lim = nemochonk_ ? spec_.idx_top_k : attn_shapes().idx_top_k;
+    qsa_short_ = (sparse_qsa_ || nemochonk_) && !res && pos + T <= short_lim;
     auto& ex = qsa_short_ ? sexec_ : exec_;
     auto& sg = qsa_short_ ? ssegs_ : segs_;
     if (!err.empty() || (!res && !record(T, false, err))) { qsa_short_ = false; return false; }

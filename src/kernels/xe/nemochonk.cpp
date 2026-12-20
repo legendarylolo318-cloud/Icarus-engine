@@ -118,6 +118,41 @@ void nemochonk_gdp_gate(const float* alpha, const float* dt_bias, const float* s
     sync_if_needed(stream, event, "nemochonk_gdp_gate");
 }
 
+void nemochonk_gdp_prep(float* q, float* k, const float* alpha, const float* dt_bias, const float* ssm_a,
+                        float decay_min, float* g, float* beta, int64_t n_heads, int64_t n_updates, float l2_eps,
+                        int64_t n_tokens, void* stream) {
+    constexpr int S = 128;
+    if (n_tokens <= 0 || n_heads <= 0 || n_updates <= 0) return;
+    const int64_t H = n_heads, q_groups = n_tokens * H, total_groups = q_groups * (1 + n_updates);
+    const auto event = queue_for(stream).parallel_for(
+        sycl::nd_range<1>((size_t) total_groups * S, S), [=](sycl::nd_item<1> it) {
+            const int64_t grp = (int64_t) it.get_group(0);
+            const int i = (int) it.get_local_id(0);
+            if (grp < q_groups) {
+                float* v = q + grp * S;
+                const float xi = v[i];
+                const float sum = sycl::reduce_over_group(it.get_group(), xi * xi, sycl::plus<float>());
+                v[i] = xi * (1.0f / sycl::fmax(sycl::sqrt(sum), l2_eps));
+                if (i == 0) {
+                    const int64_t h = grp % H;
+                    const float x = alpha[grp] + dt_bias[h];
+                    const float sp = x > 20.0f ? x : sycl::log1p(sycl::exp(x));
+                    float val = sp * ssm_a[h];
+                    if (decay_min < 0.0f) val = sycl::fmin(0.0f, sycl::fmax(decay_min, val));
+                    g[grp] = val;
+                }
+            } else {
+                const int64_t kg = grp - q_groups;
+                float* v = k + kg * S;
+                const float xi = v[i];
+                const float sum = sycl::reduce_over_group(it.get_group(), xi * xi, sycl::plus<float>());
+                v[i] = xi * (1.0f / sycl::fmax(sycl::sqrt(sum), l2_eps));
+                if (i == 0) beta[kg] = 1.0f / (1.0f + sycl::exp(-beta[kg]));
+            }
+        });
+    sync_if_needed(stream, event, "nemochonk_gdp_prep");
+}
+
 void nemochonk_gdp_scan(float* state, const float* q, const float* k, const float* v, const float* g,
                         const float* beta, float* out, int64_t n_heads, int64_t v_dim, int64_t n_updates,
                         int64_t n_tokens, void* stream, float* const* snaps, int n_snaps) {
@@ -269,31 +304,57 @@ void nemochonk_idx_scores(const uint16_t* k_cache, const float* q, const float* 
     constexpr int WPB = 4;
     if (n_tokens <= 0 || limit_cells <= 0) return;
     if (n_heads <= 0 || n_heads > 16) throw core::DeviceError("nemochonk_idx_scores: unsupported head count");
-    const size_t cell_groups = (size_t) ((limit_cells + WPB - 1) / WPB);
+    const int64_t max_warps = n_tokens <= 8 ? 256 : 64;
+    const int64_t cell_groups = std::min<int64_t>((limit_cells + WPB - 1) / WPB, max_warps / WPB);
+    const int64_t total_warps = cell_groups * WPB;
     const auto event = queue_for(stream).parallel_for(
-        sycl::nd_range<2>({(size_t) n_tokens, cell_groups * WPB * kWarp}, {1, (size_t) WPB * kWarp}),
+        sycl::nd_range<2>({(size_t) n_tokens, (size_t) total_warps * kWarp}, {1, (size_t) WPB * kWarp}),
         [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(kWarp)]] {
             const int64_t t = (int64_t) it.get_group(0);
             const int32_t pos = steps[t * kStepCount + kStepPos];
             if (pos < 0 || pos + 1 <= top_k) return;
+            const int64_t end_c = (int64_t) pos + 1 < limit_cells ? (int64_t) pos + 1 : limit_cells;
             const sycl::sub_group sg = it.get_sub_group();
-            const int64_t c = (int64_t) it.get_group(1) * WPB + (int64_t) sg.get_group_linear_id();
-            if (c > (int64_t) pos || c >= limit_cells) return;
+            const int64_t wid = (int64_t) it.get_group(1) * WPB + (int64_t) sg.get_group_linear_id();
             const int lane = (int) sg.get_local_linear_id();
-            const uint16_t* kc = k_cache + c * D;
-            float kv[4];
-            for (int r = 0; r < 4; ++r) kv[r] = (float) sycl::bit_cast<sycl::half>(kc[r * kWarp + lane]);
             const float* qt = q + t * (int64_t) n_heads * D;
             const float* wt = w + t * (int64_t) n_heads;
-            float total = 0.0f;
-            for (int h = 0; h < n_heads; ++h) {
-                const float* qh = qt + (int64_t) h * D;
-                float dot = 0.0f;
-                for (int r = 0; r < 4; ++r) dot += kv[r] * qh[r * kWarp + lane];
-                dot = sycl::reduce_over_group(sg, dot, sycl::plus<float>());
-                total += sycl::fmax(dot, 0.0f) * wt[h];
+            if (n_heads == 4) {
+                float qr[4][4], wr[4];
+                for (int h = 0; h < 4; ++h) {
+                    const float* qh = qt + (int64_t) h * D;
+                    for (int r = 0; r < 4; ++r) qr[h][r] = qh[r * kWarp + lane];
+                    wr[h] = wt[h];
+                }
+                for (int64_t c = wid; c < end_c; c += total_warps) {
+                    const uint16_t* kc = k_cache + c * D;
+                    float kv[4];
+                    for (int r = 0; r < 4; ++r) kv[r] = (float) sycl::bit_cast<sycl::half>(kc[r * kWarp + lane]);
+                    float total = 0.0f;
+                    for (int h = 0; h < 4; ++h) {
+                        float dot = 0.0f;
+                        for (int r = 0; r < 4; ++r) dot += kv[r] * qr[h][r];
+                        dot = sycl::reduce_over_group(sg, dot, sycl::plus<float>());
+                        total += sycl::fmax(dot, 0.0f) * wr[h];
+                    }
+                    if (lane == 0) scores[t * stride + c] = total;
+                }
+            } else {
+                for (int64_t c = wid; c < end_c; c += total_warps) {
+                    const uint16_t* kc = k_cache + c * D;
+                    float kv[4];
+                    for (int r = 0; r < 4; ++r) kv[r] = (float) sycl::bit_cast<sycl::half>(kc[r * kWarp + lane]);
+                    float total = 0.0f;
+                    for (int h = 0; h < n_heads; ++h) {
+                        const float* qh = qt + (int64_t) h * D;
+                        float dot = 0.0f;
+                        for (int r = 0; r < 4; ++r) dot += kv[r] * qh[r * kWarp + lane];
+                        dot = sycl::reduce_over_group(sg, dot, sycl::plus<float>());
+                        total += sycl::fmax(dot, 0.0f) * wt[h];
+                    }
+                    if (lane == 0) scores[t * stride + c] = total;
+                }
             }
-            if (lane == 0) scores[t * stride + c] = total;
         });
     sync_if_needed(stream, event, "nemochonk_idx_scores");
 }
@@ -322,7 +383,7 @@ void nemochonk_idx_topk(const float* scores, const int32_t* steps, int64_t n_tok
                 hist[t] = 0;
                 sycl::group_barrier(grp);
                 const uint32_t hi_mask = shift == 24 ? 0u : (0xffffffffu << (shift + 8));
-                for (int64_t c = b0; c < b1; ++c) {
+                for (int64_t c = t; c < n_kv; c += WG) {
                     const uint32_t k = order_key(sc[c]);
                     if ((k & hi_mask) == (prefix & hi_mask)) local_atomic(hist[(k >> shift) & 255]).fetch_add(1);
                 }
@@ -382,75 +443,92 @@ void nemochonk_mqa_attn(const float* q, const uint16_t* k_cache, const uint16_t*
     constexpr int NW = 4;
     if (n_tokens <= 0 || n_head <= 0) return;
     if (head_dim != D) throw core::DeviceError("nemochonk_mqa_attn: only head_dim 256 is supported");
-    const auto event = queue_for(stream).submit([&](sycl::handler& h) {
-        sycl::local_accessor<float, 1> sm(sycl::range<1>(NW), h);
-        sycl::local_accessor<float, 1> sl(sycl::range<1>(NW), h);
-        sycl::local_accessor<float, 1> so(sycl::range<1>((size_t) NW * D), h);
-        h.parallel_for(
-            sycl::nd_range<2>({(size_t) n_tokens, (size_t) n_head * NW * kWarp}, {1, (size_t) NW * kWarp}),
-            [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(kWarp)]] {
-                const int64_t t = (int64_t) it.get_group(0);
-                const int64_t head = (int64_t) it.get_group(1);
-                const sycl::sub_group sg = it.get_sub_group();
-                const int warp = (int) sg.get_group_linear_id();
-                const int lane = (int) sg.get_local_linear_id();
-                const int64_t qbase = (t * (int64_t) n_head + head) * D;
-                const int32_t pos = steps[t * kStepCount + kStepPos];
-                if (pos < 0) {
-                    if (warp == 0)
-                        for (int r = 0; r < DPL; ++r) out[qbase + r * kWarp + lane] = 0.0f;
-                    return;
-                }
-                const bool sparse = (int64_t) pos + 1 > (int64_t) top_k;
-                const int64_t len = sparse ? (int64_t) top_k : (int64_t) pos + 1;
-                const int32_t* id_row = sparse ? ids + t * (int64_t) top_k : nullptr;
-                float qr[DPL], acc[DPL];
-                for (int r = 0; r < DPL; ++r) {
-                    qr[r] = q[qbase + r * kWarp + lane] * scale;
-                    acc[r] = 0.0f;
-                }
-                float m = -INFINITY, l = 0.0f;
-                for (int64_t j = warp; j < len; j += NW) {
-                    const int64_t c = sparse ? (int64_t) id_row[j] : j;
-                    const uint16_t* kc = k_cache + c * D;
-                    const uint16_t* vc = v_cache + c * D;
-                    float dot = 0.0f;
-                    for (int r = 0; r < DPL; ++r) dot += qr[r] * (float) sycl::bit_cast<sycl::half>(kc[r * kWarp + lane]);
-                    const float s = sycl::reduce_over_group(sg, dot, sycl::plus<float>());
-                    const float mn = sycl::fmax(m, s);
-                    const float alpha = l > 0.0f ? sycl::exp(m - mn) : 0.0f;
-                    const float p = sycl::exp(s - mn);
-                    l = l * alpha + p;
-                    for (int r = 0; r < DPL; ++r)
-                        acc[r] = acc[r] * alpha + p * (float) sycl::bit_cast<sycl::half>(vc[r * kWarp + lane]);
-                    m = mn;
-                }
-                if (lane == 0) {
-                    sm[warp] = m;
-                    sl[warp] = l;
-                }
-                for (int r = 0; r < DPL; ++r) so[(size_t) warp * D + (size_t) (r * kWarp + lane)] = acc[r];
-                sycl::group_barrier(it.get_group());
-                if (warp == 0) {
-                    float mall = -INFINITY;
-                    for (int k = 0; k < NW; ++k)
-                        if (sl[k] > 0.0f) mall = sycl::fmax(mall, sm[k]);
-                    float wk[NW];
-                    float lall = 0.0f;
-                    for (int k = 0; k < NW; ++k) {
-                        wk[k] = sl[k] > 0.0f ? sycl::exp(sm[k] - mall) : 0.0f;
-                        lall += sl[k] * wk[k];
+    auto launch = [&]<int QH>() {
+        return queue_for(stream).submit([&](sycl::handler& h) {
+            sycl::local_accessor<float, 1> sm(sycl::range<1>((size_t) QH * NW), h);
+            sycl::local_accessor<float, 1> sl(sycl::range<1>((size_t) QH * NW), h);
+            sycl::local_accessor<float, 1> so(sycl::range<1>((size_t) QH * NW * D), h);
+            h.parallel_for(
+                sycl::nd_range<2>({(size_t) n_tokens, (size_t) (n_head / QH) * NW * kWarp}, {1, (size_t) NW * kWarp}),
+                [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(kWarp)]] {
+                    const int64_t t = (int64_t) it.get_group(0);
+                    const int64_t h0 = (int64_t) it.get_group(1) * QH;
+                    const sycl::sub_group sg = it.get_sub_group();
+                    const int warp = (int) sg.get_group_linear_id();
+                    const int lane = (int) sg.get_local_linear_id();
+                    const int32_t pos = steps[t * kStepCount + kStepPos];
+                    if (pos < 0) {
+                        if (warp < QH) {
+                            const int64_t qb = (t * (int64_t) n_head + h0 + warp) * D;
+                            for (int r = 0; r < DPL; ++r) out[qb + r * kWarp + lane] = 0.0f;
+                        }
+                        return;
                     }
-                    const float inv = lall > 0.0f ? 1.0f / lall : 0.0f;
-                    for (int r = 0; r < DPL; ++r) {
-                        const int d = r * kWarp + lane;
-                        float sum = 0.0f;
-                        for (int k = 0; k < NW; ++k) sum += so[(size_t) k * D + (size_t) d] * wk[k];
-                        out[qbase + d] = sum * inv;
+                    const bool sparse = (int64_t) pos + 1 > (int64_t) top_k;
+                    const int64_t len = sparse ? (int64_t) top_k : (int64_t) pos + 1;
+                    const int32_t* id_row = sparse ? ids + t * (int64_t) top_k : nullptr;
+                    float qr[QH][DPL], acc[QH][DPL], m[QH], l[QH];
+                    for (int qh = 0; qh < QH; ++qh) {
+                        const int64_t qb = (t * (int64_t) n_head + h0 + qh) * D;
+                        for (int r = 0; r < DPL; ++r) {
+                            qr[qh][r] = q[qb + r * kWarp + lane] * scale;
+                            acc[qh][r] = 0.0f;
+                        }
+                        m[qh] = -INFINITY;
+                        l[qh] = 0.0f;
                     }
-                }
-            });
-    });
+                    for (int64_t j = warp; j < len; j += NW) {
+                        const int64_t c = sparse ? (int64_t) id_row[j] : j;
+                        const uint16_t* kc = k_cache + c * D;
+                        const uint16_t* vc = v_cache + c * D;
+                        float kr[DPL], vr[DPL];
+                        for (int r = 0; r < DPL; ++r) kr[r] = (float) sycl::bit_cast<sycl::half>(kc[r * kWarp + lane]);
+                        for (int r = 0; r < DPL; ++r) vr[r] = (float) sycl::bit_cast<sycl::half>(vc[r * kWarp + lane]);
+                        for (int qh = 0; qh < QH; ++qh) {
+                            float dot = 0.0f;
+                            for (int r = 0; r < DPL; ++r) dot += qr[qh][r] * kr[r];
+                            const float s = sycl::reduce_over_group(sg, dot, sycl::plus<float>());
+                            const float mn = sycl::fmax(m[qh], s);
+                            const float alpha = l[qh] > 0.0f ? sycl::exp(m[qh] - mn) : 0.0f;
+                            const float p = sycl::exp(s - mn);
+                            l[qh] = l[qh] * alpha + p;
+                            for (int r = 0; r < DPL; ++r) acc[qh][r] = acc[qh][r] * alpha + p * vr[r];
+                            m[qh] = mn;
+                        }
+                    }
+                    for (int qh = 0; qh < QH; ++qh) {
+                        if (lane == 0) {
+                            sm[(size_t) qh * NW + warp] = m[qh];
+                            sl[(size_t) qh * NW + warp] = l[qh];
+                        }
+                        for (int r = 0; r < DPL; ++r)
+                            so[((size_t) qh * NW + (size_t) warp) * D + (size_t) (r * kWarp + lane)] = acc[qh][r];
+                    }
+                    sycl::group_barrier(it.get_group());
+                    if (warp < QH) {
+                        const int qh = warp;
+                        float mall = -INFINITY;
+                        for (int k = 0; k < NW; ++k)
+                            if (sl[(size_t) qh * NW + k] > 0.0f) mall = sycl::fmax(mall, sm[(size_t) qh * NW + k]);
+                        float wk[NW];
+                        float lall = 0.0f;
+                        for (int k = 0; k < NW; ++k) {
+                            wk[k] = sl[(size_t) qh * NW + k] > 0.0f ? sycl::exp(sm[(size_t) qh * NW + k] - mall) : 0.0f;
+                            lall += sl[(size_t) qh * NW + k] * wk[k];
+                        }
+                        const float inv = lall > 0.0f ? 1.0f / lall : 0.0f;
+                        const int64_t qb = (t * (int64_t) n_head + h0 + qh) * D;
+                        for (int r = 0; r < DPL; ++r) {
+                            const int d = r * kWarp + lane;
+                            float sum = 0.0f;
+                            for (int k = 0; k < NW; ++k) sum += so[((size_t) qh * NW + (size_t) k) * D + (size_t) d] * wk[k];
+                            out[qb + d] = sum * inv;
+                        }
+                    }
+                });
+        });
+    };
+    const auto event = (n_head % 4 == 0) ? launch.template operator()<4>() : launch.template operator()<1>();
     sync_if_needed(stream, event, "nemochonk_mqa_attn");
 }
 

@@ -369,7 +369,7 @@ static int64_t time_int8_rows_below(const kernels::cpu::NativeFmt& f, size_t blo
         // gate/up, the SwiGLU and its rows to int8, down (PlainModel's prompt_routed, Qwen3.8-Flash-Next's groups)
         auto run8 = [&](int64_t r, int64_t n) {
             const int64_t R = n * r;
-            quantize(zx, ident, xq, f.gu_type, NE, NE, R, s);
+            quantize(zx, ident, xq, no_gate ? f.up_type : f.gu_type, NE, NE, R, s);
             for (int64_t e0 = 0; e0 < n; e0 += G8) {
                 const int g = (int) std::min<int64_t>(G8, n - e0);
                 const int64_t r0 = e0 * r, nr = g * r;
@@ -387,7 +387,7 @@ static int64_t time_int8_rows_below(const kernels::cpu::NativeFmt& f, size_t blo
                 a.w_cols = NE; a.n = g; a.xq = xq; a.bounds = bounds + e0;
                 a.ids = ident; a.total_rows = R; a.max_rows = r; a.rows = nr; a.dst = gu;
                 a.ld_dst = no_gate ? FF : 2 * FF;
-                a.wtab = wt; a.woff = 0;
+                a.wtab = wt; a.woff = no_gate ? f.up_off : 0;
                 if (!no_gate && mixed) {
                     a.w_rows = FF;
                     ctx.run(a, s);

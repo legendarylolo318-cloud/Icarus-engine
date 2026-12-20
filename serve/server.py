@@ -13454,7 +13454,8 @@ def _main() -> int:
         else:
             eargs = engine_args(cfg) + (effort_end or [])
             cards = cfg.get("gpu_helpers")
-            if isinstance(cards, list) and cards and not cfg.get("split_pci"):   # the PC's other GPUs (local_helpers)
+            has_layer_split = any(a == "--layer-split" or a.startswith("--layer-split=") for a in eargs)
+            if isinstance(cards, list) and cards and not cfg.get("split_pci") and not has_layer_split:   # the PC's other GPUs (local_helpers)
                 import atexit
 
                 from serve import local_helpers

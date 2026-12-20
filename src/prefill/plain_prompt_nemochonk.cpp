@@ -169,11 +169,8 @@ bool PlainModel::prompt_chunks_nemochonk(const int32_t* tokens, int64_t n, int64
                     k::glm5_kda_conv(P.nc_q, conv, cw_q, P.nc_qc, qdim, T, true, cs);
                     k::glm5_kda_conv(P.nc_k, conv + hq, cw_k, P.nc_kc, kdim, T, true, cs);
                     k::glm5_kda_conv(P.nc_v, conv + hq + hk, cw_v, P.nc_vc, vdim, T, true, cs);
-                    k::glm5_l2_heads(P.nc_qc, GH, kL2Eps, T, cs);
-                    k::glm5_l2_heads(P.nc_kc, GH * R, kL2Eps, T, cs);
-                    k::nemochonk_gdp_gate(P.nc_alpha, b.dt, b.a, (float) s.ssm_decay_min, P.nc_gate, GH, T, cs);
-                    for (int64_t r = 0; r < GH * R * T; r += 65535)
-                        k::native_gdn_beta_gate(P.nc_beta + r, (int) std::min<int64_t>(65535, GH * R * T - r), cs);
+                    k::nemochonk_gdp_prep(P.nc_qc, P.nc_kc, P.nc_alpha, b.dt, b.a, (float) s.ssm_decay_min, P.nc_gate,
+                                          P.nc_beta, GH, R, kL2Eps, T, cs);
                     k::nemochonk_gdp_scan(state, P.nc_qc, P.nc_kc, P.nc_vc, P.nc_gate, P.nc_beta, P.nc_o, GH, V, R, T, cs);
                     k::nemochonk_gdp_out(P.nc_o, P.nc_ogate, b.o_norm, eps, P.nc_oy, GH, V, T, cs);
                     dense(b.o, P.nc_oy, P.mix, T);
@@ -251,23 +248,78 @@ bool PlainModel::prompt_chunks_nemochonk(const int32_t* tokens, int64_t n, int64
                 err = std::string("plain prompt: the rows to the next GPU: ") + strata::gpu::last_error();
                 return false;
             }
+            const bool mtp_chunk = has_mtp_ && p0 + T < opt_.max_cells;
+            const int64_t hrows = mtp_chunk ? T : 1;
+            if (last() && (mtp_chunk || c0 + T >= n))
+                k::nemochonk_hc_read_rms(P.g_hs + (T - hrows) * kHC * N, nc_head_read_, out_norm_, P.hn, N, hrows, eps, cs);
             if (last() && c0 + T >= n) {
-                k::nemochonk_hc_read_rms(P.g_hs + (T - 1) * kHC * N, nc_head_read_, out_norm_, P.hn, N, 1, eps, cs);
+                const float* last_row = P.hn + (hrows - 1) * N;
                 if (head_.type == kBF16) {
-                    k::bf16_gemv_fp32_mmvf_multi(P.hn, head_.n_in, static_cast<const uint16_t*>(head_.data), logits_,
+                    k::bf16_gemv_fp32_mmvf_multi(last_row, head_.n_in, static_cast<const uint16_t*>(head_.data), logits_,
                                                  head_.n_out, head_.n_in, head_.n_out, 1, cs);
                 } else if (head_.type == kF32) {
-                    k::f32_gemv_fp32_mmvf_multi(P.hn, head_.n_in, static_cast<const float*>(head_.data), logits_,
+                    k::f32_gemv_fp32_mmvf_multi(last_row, head_.n_in, static_cast<const float*>(head_.data), logits_,
                                                 head_.n_out, head_.n_in, head_.n_out, 1, cs);
                 } else {
-                    k::native_quantize_q8_1(P.hn, xq_, head_.n_in, 1, cs);
+                    k::native_quantize_q8_1(last_row, xq_, head_.n_in, 1, cs);
                     k::native_mmvq(head_.type, head_.data, xq_, logits_, head_.n_in, head_.n_out, 1, cs);
                 }
                 pick(logits_, 1, p0 + T - 1, m_out_, cs);
+                if (mtp_chunk && !strata::gpu::copy_async(mtp_h_, last_row, (size_t) N * 4, cs)) {
+                    err = std::string("plain prompt: the MTP layer's input: ") + strata::gpu::last_error();
+                    return false;
+                }
+            }
+            if (mtp_chunk) {
+                const NcBlock& b = ncmtp_;
+                const size_t d = (size_t) b.idx;
+                // Exact llama.cpp DRAFT_MTP pairing: pos 0 pairs token[0] with h = 0; pos p > 0 pairs token[p] with
+                // trunk_h[p - 1] (for chunk c0 > 0, row 0 uses the previous chunk's last trunk row saved in mtp_h_).
+                if (!strata::gpu::stream_sync(cs)) {
+                    err = std::string("plain prompt: ") + strata::gpu::last_error();
+                    return false;
+                }
+                if (c0 == 0 && p0 == 0) {
+                    if (!strata::gpu::memset(P.mix, 0, (size_t) N * 4)) {
+                        err = std::string("plain prompt: MTP zero h0: ") + strata::gpu::last_error();
+                        return false;
+                    }
+                    if (T > 1)
+                        k::native_qsa_rms_norm_weighted(P.hn, mtp_hnorm_, P.mix + N, (int) N, (int) (T - 1), eps, cs);
+                } else {
+                    k::native_qsa_rms_norm_weighted(mtp_h_, mtp_hnorm_, P.mix, (int) N, 1, eps, cs);
+                    if (T > 1)
+                        k::native_qsa_rms_norm_weighted(P.hn, mtp_hnorm_, P.mix + N, (int) N, (int) (T - 1), eps, cs);
+                }
+                if (c0 + T < n && !strata::gpu::copy_async(mtp_h_, P.hn + (T - 1) * N, (size_t) N * 4, cs)) {
+                    err = std::string("plain prompt: MTP carry h: ") + strata::gpu::last_error();
+                    return false;
+                }
+                for (int64_t t = 0; t < T; ++t) {
+                    if (!embed(tokens[c0 + t], p0 + t, P.emb + t * N)) {
+                        err = "plain prompt: a token is out of the vocabulary";
+                        return false;
+                    }
+                    k::qsa_step_fill(P.h_steps + t * k::kStepCount, p0 + t, qs);
+                }
+                if (!strata::gpu::copy_async(P.x, P.emb, (size_t) (T * N) * 4, cs) ||
+                    !strata::gpu::copy_async(P.steps, P.h_steps, (size_t) (T * k::kStepCount) * 4, cs)) {
+                    err = std::string("plain prompt: MTP staging: ") + strata::gpu::last_error();
+                    return false;
+                }
+                k::native_qsa_rms_norm_weighted(P.x, mtp_enorm_, P.hn, (int) N, (int) T, eps, cs);
+                k::concat_rows(P.qfull, P.hn, P.mix, N, T, cs);
+                dense(mtp_eh_, P.qfull, P.x, T);
+                k::native_qsa_rms_norm_weighted(P.x, b.attn_norm, P.hn, (int) N, (int) T, eps, cs);
+                dense(b.mk, P.hn, P.nc_mk, T);
+                dense(b.mv, P.hn, P.nc_mv, T);
+                dense(b.idx_k, P.hn, P.nc_ik, T);
+                k::nemochonk_kv_store(P.nc_mk, P.nc_mv, P.steps, T, HD, nc_k_cache_[d], nc_v_cache_[d], cs);
+                k::nemochonk_idx_append(P.nc_ik, b.idx_k_norm, b.idx_k_norm_b, ln_eps, P.steps, T, nc_idx_cache_[d], cs);
             }
             mark(6);
             if (!routes.empty()) {
-                for (int64_t ml : moe_local_)
+                for (int64_t ml : trunk_layers_)
                     for (int64_t i = 0; i < T * K; ++i)
                         ++prompt_routed_[(size_t) (ml * E + routes[(size_t) (ml * P.T * K + i)])];
             }
@@ -289,6 +341,7 @@ bool PlainModel::prompt_chunks_nemochonk(const int32_t* tokens, int64_t n, int64
                              "experts %.1f, FFN %.1f, staging %.1f, head %.1f, rest %.1f; missed %lld, CPU %lld (%lld rows)\n",
                      (long long) n, stage_ms[0], stage_ms[1], stage_ms[2], stage_ms[3], stage_ms[4], stage_ms[5],
                      stage_ms[6], stage_ms[7], (long long) rst.miss_n, (long long) rst.cpu_n, (long long) rst.cpu_rows);
+    mtp_h_set_ = has_mtp_ && pos + n < opt_.max_cells;
     if (!last()) return true;
     *out = ((volatile int32_t*) h_out_)[0];
     if (logits != nullptr && !strata::gpu::copy(logits, logits_, (size_t) n_vocab_ * 4)) {

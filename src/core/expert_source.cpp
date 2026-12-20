@@ -1299,8 +1299,10 @@ bool FileExpertSource::open_gguf(std::string& err) {
         for (int r = 0; r < 3; ++r) {
             if (per[r] == 0) continue;
             const size_t i = (size_t) (3 * l + r);
-            const std::string path = lay.gguf_file.size() > i && !lay.gguf_file[i].empty() ? dir + lay.gguf_file[i]
-                                                                                            : gguf_;
+            const std::string path = lay.gguf_file.size() > i && !lay.gguf_file[i].empty()
+                                         ? (std::filesystem::path(lay.gguf_file[i]).is_absolute() ? lay.gguf_file[i]
+                                                                                                   : dir + lay.gguf_file[i])
+                                         : gguf_;
             auto it = index.find(path);
             if (it == index.end()) {
                 Map m;
@@ -4943,6 +4945,7 @@ namespace {
 std::string expert_gguf_file(const std::string& gguf, const strata::kernels::cpu::ExpertLayout& lay, int64_t l, int r) {
     const size_t i = (size_t) (3 * l + r);
     if (lay.gguf_file.size() <= i || lay.gguf_file[i].empty()) return gguf;
+    if (std::filesystem::path(lay.gguf_file[i]).is_absolute()) return lay.gguf_file[i];
     const size_t cut = gguf.find_last_of("/\\");
     return (cut == std::string::npos ? std::string() : gguf.substr(0, cut + 1)) + lay.gguf_file[i];
 }
@@ -4963,7 +4966,8 @@ void ExpertSource::record_inputs(const std::string& pack_experts, const std::str
 }
 
 bool expert_layout_from_gguf(const std::string& gguf, const std::vector<int64_t>& moe_blocks, int64_t n_expert,
-                             int64_t n_embd, int64_t n_ff, std::string& err, bool folded_ok, bool no_gate) {
+                             int64_t n_embd, int64_t n_ff, std::string& err, bool folded_ok, bool no_gate,
+                             const std::string& extra_gguf) {
     using namespace strata::kernels::cpu;
     static const char* roles[3] = {"gate", "up", "down"};
     if (moe_blocks.empty() || n_expert <= 0 || n_embd <= 0 || n_ff <= 0) {
@@ -4971,7 +4975,10 @@ bool expert_layout_from_gguf(const std::string& gguf, const std::vector<int64_t>
         return false;
     }
     try {
-        const strata::GgufModel model = strata::GgufModel::open(gguf);
+        strata::GgufModel model = strata::GgufModel::open(gguf);
+        if (!extra_gguf.empty()) model.attach_extra(extra_gguf);
+        const size_t gcut = gguf.find_last_of("/\\");
+        const std::string gdir = gcut == std::string::npos ? std::string() : gguf.substr(0, gcut + 1);
         if (!folded_ok && model.shard(0).metadata().count("prism.hadamard.version")) {   // APR: hadamard.txt comes with a pack only
             err = "experts from the GGUF: its experts are Hadamard-folded (prism.hadamard); make a pack with "
                   "tools/iq_pack.py";
@@ -5032,7 +5039,10 @@ bool expert_layout_from_gguf(const std::string& gguf, const std::vector<int64_t>
                 L.gguf_off[(size_t) (3 * l + r)] = file.data_start() + t[r]->offset;
                 const std::string& path = file.path();
                 const size_t cut = path.find_last_of("/\\");
-                L.gguf_file[(size_t) (3 * l + r)] = cut == std::string::npos ? path : path.substr(cut + 1);
+                const std::string pdir = cut == std::string::npos ? std::string() : path.substr(0, cut + 1);
+                L.gguf_file[(size_t) (3 * l + r)] =
+                    pdir == gdir ? (cut == std::string::npos ? path : path.substr(cut + 1))
+                                 : std::filesystem::absolute(path).string();
             }
             L.offset[(size_t) l] = at;
             L.bytes[(size_t) l] = f.bytes;
@@ -5143,7 +5153,8 @@ LoadStats load_experts_gguf(const std::string& gguf, const std::vector<uint8_t*>
     const std::string dir = cut == std::string::npos ? std::string() : gguf.substr(0, cut + 1);
     auto file_of = [&](int64_t l, int r) -> std::string {
         if (lay.gguf_file.empty() || lay.gguf_file[(size_t) (3 * l + r)].empty()) return gguf;
-        return dir + lay.gguf_file[(size_t) (3 * l + r)];
+        const std::string& entry = lay.gguf_file[(size_t) (3 * l + r)];
+        return std::filesystem::path(entry).is_absolute() ? entry : dir + entry;
     };
     auto worker = [&]() {
         std::ifstream f;
@@ -5218,7 +5229,8 @@ LoadStats load_expert_units(const std::string& path, const std::string& gguf, bo
     auto file_of = [&](int64_t l, int r) -> std::string {
         if (!from_gguf) return path;
         if (lay.gguf_file.empty() || lay.gguf_file[(size_t) (3 * l + r)].empty()) return gguf;
-        return dir + lay.gguf_file[(size_t) (3 * l + r)];
+        const std::string& entry = lay.gguf_file[(size_t) (3 * l + r)];
+        return std::filesystem::path(entry).is_absolute() ? entry : dir + entry;
     };
     std::atomic<int64_t> next{0};
     std::atomic<bool> bad{false};

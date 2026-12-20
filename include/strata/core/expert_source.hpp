@@ -1285,7 +1285,7 @@ bool check_experts_gguf(const std::string& gguf, const strata::kernels::cpu::Exp
 /// only a pack can run them.
 bool expert_layout_from_gguf(const std::string& gguf, const std::vector<int64_t>& moe_blocks, int64_t n_expert,
                              int64_t n_embd, int64_t n_ff, std::string& err, bool folded_ok = false,
-                             bool no_gate = false);
+                             bool no_gate = false, const std::string& extra_gguf = {});
 /// What keeps the process-wide expert layout's layers off the GPU, a line a layer (empty: nothing): types
 /// native_expert_supported has no kernels for, or (`mixed_gu` false: Qwen3.8's experts, which take one gate/up type)
 /// a gate and up of different types.  Both engines check it at startup, before anything is allocated (upstream

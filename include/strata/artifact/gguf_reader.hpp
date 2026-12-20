@@ -712,6 +712,16 @@ public:
     }
     /// Opens every shard of the model that `any_shard` belongs to (throws when one is missing).
     static GgufModel open(const std::string& any_shard) { return GgufModel(gguf_split_paths(any_shard)); }
+    /// Attaches a companion GGUF (such as a standalone MTP head file): adds its shards and indexes any tensor names
+    /// not already present in the main model (so shared token_embd/output remain the main model's).
+    void attach_extra(const std::string& any_shard) {
+        const auto paths = gguf_split_paths(any_shard);
+        for (const auto& p : paths) {
+            const size_t idx = shards_.size();
+            shards_.push_back(std::make_unique<GgufFile>(p));
+            for (const auto& t : shards_[idx]->tensors()) index_.emplace(t.name, std::make_pair(idx, &t));
+        }
+    }
 
     size_t size() const { return shards_.size(); }
     const GgufFile& shard(size_t i) const { return *shards_[i]; }

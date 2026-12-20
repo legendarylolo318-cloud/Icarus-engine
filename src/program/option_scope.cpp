@@ -32,7 +32,7 @@ const char* const kQwen38Only[] = {
     "--prefill", "--prefill-until", "--no-prefill-borrow", "--prefill-experts",
     "--expert-cache-per-layer",
     "--expert-cache-cpu-order",
-    "--mtp", "--mtp-max-t", "--mtp-window", "--draft-fallback", "--draft-mtp-spec",
+    "--mtp-max-t", "--mtp-window", "--draft-fallback", "--draft-mtp-spec",
     "--stream-token", "--check-logits", "--stats", "--stage-timing",
     "--spec-split", "--no-spec-split", "--spec-oracle", "--spec-corrupt", "--gpu-stages", "--gpu-only-full",
     "--logits-stride", "--graph-only", "--no-capture", "--no-token-graph", "--no-pool",

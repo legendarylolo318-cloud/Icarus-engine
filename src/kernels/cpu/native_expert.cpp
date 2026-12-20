@@ -12,8 +12,10 @@
 #include "strata/kernels/cpu/iq_avx2.hpp"
 #include "strata/kernels/cpu/iq_pack.hpp"
 #include "strata/kernels/cpu/kq_avx.hpp"
+#include "strata/kernels/cpu/mxfp4_avx2.hpp"
 #include "strata/kernels/cpu/nvfp4_avx2.hpp"
 #include "strata/kernels/cpu/nvfp4_avx512.hpp"
+#include "strata/kernels/mxfp4.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
 #include "strata/kernels/nvfp4.hpp"
 #include "strata/kernels/swiglu_clamp.hpp"
@@ -397,6 +399,14 @@ namespace {
 // and the group is large enough, else ggml-cpu's dot)
 void part_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt, float* const* out,
                int r0, int r1, int mt_min) {
+    if (type == mxfp4::kType) {
+        static const bool mx256 = cpu_avx2_ok() && strata::env_get("NO_MXFP4_256") == nullptr;
+        if (mx256 && mxfp4_256_fits(n)) {
+            for (int base = 0; base < nt; base += 8)
+                mxfp4_256_rows(w, row_bytes, n, act + base, (nt - base) < 8 ? (nt - base) : 8, out + base, r0, r1, 1.f);
+            return;
+        }
+    }
     if (nt >= kq_mt_min(type, mt_min) && kq_on(type)) {
         for (int base = 0; base < nt; base += 8) {
             const int c = (nt - base) < 8 ? (nt - base) : 8;
@@ -443,10 +453,17 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
         return;
     }
     if (f.no_gate) {   // ungated experts (NemoChonk): up projection only, then clamped squared ReLU
-        const int mt = native_gu_mt_min(f.up_type);
-        part_rows(f.up_type, blob + f.up_off, f.up_row, (int) f.n_embd, act, nt, ff, r0, r1, mt);
         const float rlim = expert_relu_clamp();
         const float su = nvfp4::tail_scale(blob, f.tail_off, 1);
+        static const bool mx256 = cpu_avx2_ok() && strata::env_get("NO_MXFP4_256") == nullptr;
+        if (f.up_type == mxfp4::kType && mx256 && mxfp4_256_fits((int) f.n_embd)) {
+            for (int base = 0; base < nt; base += 8)
+                mxfp4_256_no_gate_rows(blob + f.up_off, f.up_row, (int) f.n_embd, act + base,
+                                       (nt - base) < 8 ? (nt - base) : 8, ff + base, r0, r1, su, rlim);
+            return;
+        }
+        const int mt = native_gu_mt_min(f.up_type);
+        part_rows(f.up_type, blob + f.up_off, f.up_row, (int) f.n_embd, act, nt, ff, r0, r1, mt);
         for (int t = 0; t < nt; ++t)
             for (int r = r0; r < r1; ++r) ff[t][r] = relu_clamp_sqr_host(ff[t][r] * su, rlim);
         return;
@@ -482,6 +499,15 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
     // NVFP4 (Edge0's latent experts): rows that decode a block once for every token, ggml's arithmetic, from one token
     // on (ggml-cpu's own NVFP4 dot is scalar on x86); the expert's s_gate and s_up from the blob's tail
     const float sg = nvfp4::tail_scale(blob, f.tail_off, 0), su = nvfp4::tail_scale(blob, f.tail_off, 1);
+    if (f.gu_type == mxfp4::kType) {
+        static const bool mx256 = cpu_avx2_ok() && strata::env_get("NO_MXFP4_256") == nullptr;
+        if (mx256 && mxfp4_256_fits((int) f.n_embd)) {
+            for (int base = 0; base < nt; base += 8)
+                mxfp4_256_gu_rows(blob, f.gu_row, f.up_off, (int) f.n_embd, act + base, (nt - base) < 8 ? (nt - base) : 8,
+                                  ff + base, r0, r1, sg, su);
+            return;
+        }
+    }
     if (f.gu_type == nvfp4::kType) {
         static const bool nv512 = cpu_avx512_ok() && strata::env_get("NO_NVFP4_512") == nullptr;
         static const bool nv256 = cpu_avx2_ok() && strata::env_get("NO_NVFP4_256") == nullptr;
@@ -589,6 +615,15 @@ void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const
         return;
     }
     const float sd = nvfp4::tail_scale(blob, f.tail_off, 2);   // NVFP4: the expert's s_down, on the output
+    if (f.d_type == mxfp4::kType) {
+        static const bool mx256 = cpu_avx2_ok() && strata::env_get("NO_MXFP4_256") == nullptr;
+        if (mx256 && mxfp4_256_fits((int) f.n_ff)) {
+            for (int base = 0; base < nt; base += 8)
+                mxfp4_256_rows(blob + f.down_off, f.d_row, (int) f.n_ff, hq + base,
+                               (nt - base) < 8 ? (nt - base) : 8, out + base, r0, r1, sd);
+            return;
+        }
+    }
     if (f.d_type == nvfp4::kType) {   // as the gate/up rows
         static const bool nv512 = cpu_avx512_ok() && strata::env_get("NO_NVFP4_512") == nullptr;
         static const bool nv256 = cpu_avx2_ok() && strata::env_get("NO_NVFP4_256") == nullptr;

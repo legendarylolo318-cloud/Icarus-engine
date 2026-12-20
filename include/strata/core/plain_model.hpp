@@ -205,6 +205,8 @@ struct PlainOptions {
     /// A ranking of (MoE layer, expert) pairs (expert_cache.hpp's profile format) the VRAM tier is filled from at load,
     /// each layer up to its slots; empty: the tier starts empty and the adaptive rule fills it.
     std::string profile;
+    /// Optional companion MTP GGUF (e.g. NemoChonk standalone MTP head, --mtp PATH).
+    std::string mtp_path;
     /// The MTP layer's drafts over a token subset (int32 ids, tools/draft_vocab.py's data/draft_vocab*.bin): a head of
     /// those rows only, so a draft reads a part of the vocabulary; a token outside it is never drafted.  Empty: the
     /// whole head.
@@ -1130,10 +1132,10 @@ private:
         const float* hc_moe_read = nullptr;
         const float *attn_norm = nullptr, *ffn_norm = nullptr, *ffn_pre_exp_norm = nullptr;
         // GDP
-        W q, k, v, o, ogate, alpha, beta;
+        W q, k, v, o, ogate, alpha, beta, gdp_all;
         const float *conv1d = nullptr, *dt = nullptr, *a = nullptr, *o_norm = nullptr;
         // MQA + lightning indexer
-        W mq, mk, mv, mo;
+        W mq, mk, mv, mo, mqa_all;
         W idx_q_b, idx_k;
         const float *idx_q_norm = nullptr, *idx_q_norm_b = nullptr;
         const float *idx_k_norm = nullptr, *idx_k_norm_b = nullptr, *idx_proj = nullptr;
@@ -1143,16 +1145,21 @@ private:
         const float *routed_norm = nullptr, *router = nullptr, *router_b = nullptr;
     };
     std::vector<NcBlock> ncblocks_;
+    NcBlock ncmtp_;                            ///< NemoChonk MTP layer (has_mtp_): 1-stream MQA + latent MoE
     const float* nc_head_read_ = nullptr;     ///< hc_head_read.weight [3]
     std::vector<uint16_t*> nc_k_cache_, nc_v_cache_, nc_idx_cache_;
     // NemoChonk window scratch buffers (device)
     float *nc_shortcut_ = nullptr, *nc_lat_in_ = nullptr, *nc_lat_out_ = nullptr;
     float *nc_alpha_ = nullptr, *nc_ogate_ = nullptr;
     float *nc_mq_ = nullptr, *nc_mk_ = nullptr, *nc_mv_ = nullptr, *nc_mqa_out_ = nullptr, *nc_iq_in_ = nullptr;
+    float *nc_gdp_proj_ = nullptr, *nc_mqa_proj_ = nullptr, *nc_qkv_c_ = nullptr, *nc_eh_ = nullptr;
+    bool upload_concat(const GgufModel& m, const std::vector<std::string>& names, W& all,
+                       const std::vector<W*>& parts, std::string& err);
     bool load_nemochonk(std::string& err);
-    bool load_ncblock(const GgufModel& m, int64_t l, NcBlock& b, std::string& err);
+    bool load_ncblock(const GgufModel& m, int64_t l, NcBlock& b, std::string& err, bool mtp = false);
     bool reset_nemochonk(std::string& err);
     bool record_window_nemochonk(int T, strata::gpu::Stream cs, std::string& err);
+    bool record_mtp_nemochonk(int T, strata::gpu::Stream cs, std::string& err);
     bool record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ring, std::vector<strata::gpu::Graph*>& segs,
                         strata::gpu::Stream cs, std::string& err);
     void ncproj(const W& w, const float* x, float* y, int T, bool quantized, strata::gpu::Stream cs);
