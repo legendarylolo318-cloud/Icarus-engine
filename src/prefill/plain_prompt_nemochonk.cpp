@@ -25,6 +25,7 @@
 #include "strata/prefill/moe_mmq.hpp"
 #include "strata/prefill/prefill.hpp"
 #include "strata/platform/env.hpp"
+#include "gdp_chunk.hpp"
 #include "plain_prompt.hpp"
 
 #include <algorithm>
@@ -155,35 +156,63 @@ bool PlainModel::prompt_chunks_nemochonk(const int32_t* tokens, int64_t n, int64
                 if (b.gdp) {
                     float* state = gdn_state_[(size_t) b.idx];
                     float* conv = gdn_conv_[(size_t) b.idx];
-                    const int64_t qdim = GH * GD, kdim = qdim * R, vdim = GV * R;
+                    const int64_t qdim = GH * GD, kdim = qdim * R, vdim = GV * R, ch = qdim + kdim + vdim;
                     const int64_t hq = qdim * (s.ssm_d_conv - 1), hk = kdim * (s.ssm_d_conv - 1);
-                    dense(b.q, P.hn, P.nc_q, T);
-                    dense(b.k, P.hn, P.nc_k, T);
-                    dense(b.v, P.hn, P.nc_v, T);
-                    dense(b.ogate, P.hn, P.nc_ogate, T);
-                    dense(b.alpha, P.hn, P.nc_alpha, T);
-                    dense(b.beta, P.hn, P.nc_beta, T);
-                    const float* cw_q = b.conv1d;
-                    const float* cw_k = cw_q + qdim * s.ssm_d_conv;
-                    const float* cw_v = cw_k + kdim * s.ssm_d_conv;
-                    k::glm5_kda_conv(P.nc_q, conv, cw_q, P.nc_qc, qdim, T, true, cs);
-                    k::glm5_kda_conv(P.nc_k, conv + hq, cw_k, P.nc_kc, kdim, T, true, cs);
-                    k::glm5_kda_conv(P.nc_v, conv + hq + hk, cw_v, P.nc_vc, vdim, T, true, cs);
-                    k::nemochonk_gdp_prep(P.nc_qc, P.nc_kc, P.nc_alpha, b.dt, b.a, (float) s.ssm_decay_min, P.nc_gate,
-                                          P.nc_beta, GH, R, kL2Eps, T, cs);
-                    k::nemochonk_gdp_scan(state, P.nc_qc, P.nc_kc, P.nc_vc, P.nc_gate, P.nc_beta, P.nc_o, GH, V, R, T, cs);
-                    k::nemochonk_gdp_out(P.nc_o, P.nc_ogate, b.o_norm, eps, P.nc_oy, GH, V, T, cs);
+                    if (b.gdp_qkvo.data != nullptr) {
+                        const int64_t qkvo_str = ch + GV;
+                        const int64_t ab_str = GH + GH * R;
+                        dense(b.gdp_qkvo, P.hn, P.nc_gdp_proj, T);
+                        dense(b.gdp_ab, P.hn, P.nc_ab, T);
+                        k::nemochonk_gdp_conv_split(P.nc_gdp_proj, qkvo_str, conv, b.conv1d, P.nc_qc, P.nc_kc, P.nc_vc,
+                                                    qdim, kdim, vdim, T, cs);
+                        k::nemochonk_gdp_prep(P.nc_qc, P.nc_kc, P.nc_ab, b.dt, b.a, (float) s.ssm_decay_min, P.nc_gate,
+                                              P.nc_ab + GH, GH, R, kL2Eps, T, cs, ab_str, ab_str, P.nc_beta);
+                        prefill::gdp_prompt_scan(state, P.nc_qc, P.nc_kc, P.nc_vc, P.nc_gate, P.nc_beta, P.nc_o, GH, V,
+                                                 R, T, cs);
+                        k::nemochonk_gdp_out(P.nc_o, P.nc_gdp_proj + ch, b.o_norm, eps, P.nc_oy, GH, V, T, cs,
+                                             qkvo_str);
+                    } else {
+                        dense(b.q, P.hn, P.nc_q, T);
+                        dense(b.k, P.hn, P.nc_k, T);
+                        dense(b.v, P.hn, P.nc_v, T);
+                        dense(b.ogate, P.hn, P.nc_ogate, T);
+                        dense(b.alpha, P.hn, P.nc_alpha, T);
+                        dense(b.beta, P.hn, P.nc_beta, T);
+                        const float* cw_q = b.conv1d;
+                        const float* cw_k = cw_q + qdim * s.ssm_d_conv;
+                        const float* cw_v = cw_k + kdim * s.ssm_d_conv;
+                        k::glm5_kda_conv(P.nc_q, conv, cw_q, P.nc_qc, qdim, T, true, cs);
+                        k::glm5_kda_conv(P.nc_k, conv + hq, cw_k, P.nc_kc, kdim, T, true, cs);
+                        k::glm5_kda_conv(P.nc_v, conv + hq + hk, cw_v, P.nc_vc, vdim, T, true, cs);
+                        k::nemochonk_gdp_prep(P.nc_qc, P.nc_kc, P.nc_alpha, b.dt, b.a, (float) s.ssm_decay_min,
+                                              P.nc_gate, P.nc_beta, GH, R, kL2Eps, T, cs);
+                        prefill::gdp_prompt_scan(state, P.nc_qc, P.nc_kc, P.nc_vc, P.nc_gate, P.nc_beta, P.nc_o, GH, V,
+                                                 R, T, cs);
+                        k::nemochonk_gdp_out(P.nc_o, P.nc_ogate, b.o_norm, eps, P.nc_oy, GH, V, T, cs);
+                    }
                     dense(b.o, P.nc_oy, P.mix, T);
                     mark(0);
                 } else {
                     const size_t d = (size_t) b.idx;
-                    dense(b.mq, P.hn, P.nc_mq, T);
-                    dense(b.mk, P.hn, P.nc_mk, T);
-                    dense(b.mv, P.hn, P.nc_mv, T);
-                    dense(b.idx_k, P.hn, P.nc_ik, T);
-                    k::nemochonk_kv_store(P.nc_mk, P.nc_mv, P.steps, T, HD, nc_k_cache_[d], nc_v_cache_[d], cs);
-                    k::nemochonk_idx_append(P.nc_ik, b.idx_k_norm, b.idx_k_norm_b, ln_eps, P.steps, T,
-                                            nc_idx_cache_[d], cs);
+                    const int64_t mqa_tot = NH * HD + 2 * HD + ID;
+                    const float *mqp = P.nc_mq, *mkp = P.nc_mk, *mvp = P.nc_mv, *ikp = P.nc_ik;
+                    int64_t mqa_str = 0;
+                    if (b.mqa_all.data != nullptr) {
+                        dense(b.mqa_all, P.hn, P.nc_mqa_proj, T);
+                        mqp = P.nc_mqa_proj;
+                        mkp = mqp + NH * HD;
+                        mvp = mkp + HD;
+                        ikp = mvp + HD;
+                        mqa_str = mqa_tot;
+                    } else {
+                        dense(b.mq, P.hn, P.nc_mq, T);
+                        dense(b.mk, P.hn, P.nc_mk, T);
+                        dense(b.mv, P.hn, P.nc_mv, T);
+                        dense(b.idx_k, P.hn, P.nc_ik, T);
+                    }
+                    k::nemochonk_kv_store(mkp, mvp, P.steps, T, HD, nc_k_cache_[d], nc_v_cache_[d], cs, mqa_str);
+                    k::nemochonk_idx_append(ikp, b.idx_k_norm, b.idx_k_norm_b, ln_eps, P.steps, T, nc_idx_cache_[d],
+                                            cs, mqa_str);
                     if (need_indexer) {
                         k::f32_gemm_rows(P.hn, N, b.idx_proj, P.nc_iw, IH, N, IH, T, cs);
                         k::scale_inplace(P.nc_iw, T * IH, 1.0f / std::sqrt((float) (ID * IH)), cs);
@@ -200,8 +229,8 @@ bool PlainModel::prompt_chunks_nemochonk(const int32_t* tokens, int64_t n, int64
                                                   (int) s.idx_top_k, P.nc_ids + t0 * s.idx_top_k, cs);
                         }
                     }
-                    k::nemochonk_mqa_attn(P.nc_mq, nc_k_cache_[d], nc_v_cache_[d], P.nc_ids, (int) s.idx_top_k,
-                                          P.steps, (int) NH, HD, 1.0f / std::sqrt((float) HD), T, P.nc_mqa_out, cs);
+                    k::nemochonk_mqa_attn(mqp, nc_k_cache_[d], nc_v_cache_[d], P.nc_ids, (int) s.idx_top_k, P.steps,
+                                          (int) NH, HD, 1.0f / std::sqrt((float) HD), T, P.nc_mqa_out, cs, mqa_str);
                     dense(b.mo, P.nc_mqa_out, P.mix, T);
                     mark(1);
                 }

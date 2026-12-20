@@ -182,6 +182,11 @@ bool PlainModel::load_ncblock(const GgufModel& m, int64_t l, NcBlock& b, std::st
             (uint64_t) b.ogate.n_in != N || b.ogate.n_out != GV || (uint64_t) b.alpha.n_in != N ||
             b.alpha.n_out != GH || (uint64_t) b.beta.n_in != N || b.beta.n_out != GH * R)
             return bad("GDP projections");
+        if (b.gdp_all.data != nullptr) {
+            const int64_t qkvo_rows = qdim + qdim * R + GV * R + GV;
+            b.gdp_qkvo = row_view(b.gdp_all, 0, qkvo_rows);
+            b.gdp_ab = row_view(b.gdp_all, qkvo_rows, b.gdp_all.n_out);
+        }
     } else {
         if (!upload_concat(m, {p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight", p + "indexer.attn_k.weight"},
                            b.mqa_all, {&b.mq, &b.mk, &b.mv, &b.idx_k}, err) ||
@@ -421,7 +426,6 @@ bool PlainModel::load_nemochonk(std::string& err) {
         !dev(&mix_, T * N * 4) || !dev(&g_xq_, xq) || !dev(&g_hs_, T * kHC * N * 4) ||
         !dev(&nc_shortcut_, T * N * 4) || !dev(&nc_lat_in_, T * ME * 4) || !dev(&nc_lat_out_, T * ME * 4) ||
         !dev(&nc_gdp_proj_, T * gdp_tot * 4) || !dev(&nc_mqa_proj_, T * mqa_tot * 4) ||
-        !dev(&nc_qkv_c_, T * (uint64_t) ch * 4) ||
         // GDP
         !dev(&g_q_, UQ * 4) || !dev(&g_k_, UK * 4) || !dev(&g_v_, UV * 4) ||
         !dev(&g_qc_, UQ * 4) || !dev(&g_kc_, UK * 4) || !dev(&g_vc_, UV * 4) ||
@@ -517,23 +521,25 @@ bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ri
         float* state = gdn_state_[(size_t) b.idx];
         float* conv = gdn_conv_[(size_t) b.idx];
         const int64_t qdim = GH * GD, kdim = qdim * R, vdim = GV * R, ch = qdim + kdim + vdim;
+        const int64_t gdp_tot = ch + GV + GH + GH * R;
         const int64_t hq = qdim * (s.ssm_d_conv - 1), hk = kdim * (s.ssm_d_conv - 1);
+        const int n_snaps = std::min(T - 1, n_snap_);
+        float* snaps[k::kGlm5MaxSnaps] = {};
+        float* csnaps[k::kGlm5MaxSnaps] = {};
+        for (int t = 0; t < n_snaps; ++t) {
+            snaps[t] = gdn_snap_[(size_t) b.idx][(size_t) t];
+            csnaps[t] = conv_snap_[(size_t) b.idx][(size_t) t];
+        }
         k::native_quantize_q8_1(hn_, g_xq_, (int) N, T, cs);
-        const bool fused1 = (T == 1 && b.gdp_all.data != nullptr);
-        float *qp = g_q_, *kp = g_k_, *vp = g_v_, *ogp = nc_ogate_, *alp = nc_alpha_, *bep = g_beta_;
-        float *qcp = g_qc_, *kcp = g_kc_, *vcp = g_vc_;
-        if (fused1) {
-            ncproj(b.gdp_all, hn_, nc_gdp_proj_, 1, true, cs);
-            qp = nc_gdp_proj_;
-            kp = qp + qdim;
-            vp = kp + kdim;
-            ogp = vp + vdim;
-            alp = ogp + GV;
-            bep = alp + GH;
-            qcp = nc_qkv_c_;
-            kcp = qcp + qdim;
-            vcp = kcp + kdim;
-            k::glm5_kda_conv(nc_gdp_proj_, conv, b.conv1d, nc_qkv_c_, ch, 1, true, cs);
+        if (b.gdp_all.data != nullptr) {
+            ncproj(b.gdp_all, hn_, nc_gdp_proj_, T, true, cs);
+            k::nemochonk_gdp_conv_split(nc_gdp_proj_, gdp_tot, conv, b.conv1d, g_qc_, g_kc_, g_vc_, qdim, kdim, vdim,
+                                        T, cs, csnaps, std::max(n_snaps, 0));
+            k::nemochonk_gdp_prep(g_qc_, g_kc_, nc_gdp_proj_ + ch + GV, b.dt, b.a, (float) s.ssm_decay_min, g_gate_,
+                                  nc_gdp_proj_ + ch + GV + GH, GH, R, kL2Eps, T, cs, gdp_tot, gdp_tot, g_beta_);
+            k::nemochonk_gdp_scan(state, g_qc_, g_kc_, g_vc_, g_gate_, g_beta_, g_o_, GH, V, R, T, cs, snaps,
+                                  std::max(n_snaps, 0));
+            k::nemochonk_gdp_out(g_o_, nc_gdp_proj_ + ch, b.o_norm, eps, g_oy_, GH, V, T, cs, gdp_tot);
         } else {
             const std::pair<const W*, float*> projs[] = {
                 {&b.q, g_q_}, {&b.k, g_k_}, {&b.v, g_v_}, {&b.ogate, nc_ogate_}, {&b.alpha, nc_alpha_}, {&b.beta, g_beta_}};
@@ -541,7 +547,6 @@ bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ri
             const float* cw_q = b.conv1d;
             const float* cw_k = cw_q + qdim * s.ssm_d_conv;
             const float* cw_v = cw_k + kdim * s.ssm_d_conv;
-            const int n_snaps = std::min(T - 1, n_snap_);
             if (n_snaps <= 0) {
                 k::glm5_kda_conv(g_q_, conv, cw_q, g_qc_, qdim, T, true, cs);
                 k::glm5_kda_conv(g_k_, conv + hq, cw_k, g_kc_, kdim, T, true, cs);
@@ -552,36 +557,37 @@ bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ri
                     k::glm5_kda_conv(g_k_ + (size_t) t * kdim, conv + hq, cw_k, g_kc_ + (size_t) t * kdim, kdim, 1, true, cs);
                     k::glm5_kda_conv(g_v_ + (size_t) t * vdim, conv + hq + hk, cw_v, g_vc_ + (size_t) t * vdim, vdim, 1, true, cs);
                     if (t < n_snaps)
-                        k::copy_from_mapped(conv_snap_[(size_t) b.idx][(size_t) t], conv, (int64_t) (conv_bytes_ / 4), cs);
+                        k::copy_from_mapped(csnaps[t], conv, (int64_t) (conv_bytes_ / 4), cs);
                 }
             }
+            k::nemochonk_gdp_prep(g_qc_, g_kc_, nc_alpha_, b.dt, b.a, (float) s.ssm_decay_min, g_gate_, g_beta_, GH, R,
+                                  kL2Eps, T, cs);
+            k::nemochonk_gdp_scan(state, g_qc_, g_kc_, g_vc_, g_gate_, g_beta_, g_o_, GH, V, R, T, cs, snaps,
+                                  std::max(n_snaps, 0));
+            k::nemochonk_gdp_out(g_o_, nc_ogate_, b.o_norm, eps, g_oy_, GH, V, T, cs);
         }
-        const int n_snaps = std::min(T - 1, n_snap_);
-        float* snaps[k::kGlm5MaxSnaps] = {};
-        for (int t = 0; t < n_snaps; ++t) snaps[t] = gdn_snap_[(size_t) b.idx][(size_t) t];
-        k::nemochonk_gdp_prep(qcp, kcp, alp, b.dt, b.a, (float) s.ssm_decay_min, g_gate_, bep, GH, R, kL2Eps, T, cs);
-        k::nemochonk_gdp_scan(state, qcp, kcp, vcp, g_gate_, bep, g_o_, GH, V, R, T, cs, snaps,
-                              std::max(n_snaps, 0));
-        k::nemochonk_gdp_out(g_o_, ogp, b.o_norm, eps, g_oy_, GH, V, T, cs);
         ncproj(b.o, g_oy_, mix_, T, false, cs);
     } else {
         const size_t d = (size_t) b.idx;
         k::native_quantize_q8_1(hn_, g_xq_, (int) N, T, cs);
+        const int64_t mqa_tot = NH * HD + 2 * HD + ID;
         float *mqp = nc_mq_, *mkp = nc_mk_, *mvp = nc_mv_, *ikp = g_ik_;
-        if (T == 1 && b.mqa_all.data != nullptr) {
-            ncproj(b.mqa_all, hn_, nc_mqa_proj_, 1, true, cs);
+        int64_t mqa_str = 0;
+        if (b.mqa_all.data != nullptr) {
+            ncproj(b.mqa_all, hn_, nc_mqa_proj_, T, true, cs);
             mqp = nc_mqa_proj_;
             mkp = mqp + NH * HD;
             mvp = mkp + HD;
             ikp = mvp + HD;
+            mqa_str = mqa_tot;
         } else {
             ncproj(b.mq, hn_, nc_mq_, T, true, cs);
             ncproj(b.mk, hn_, nc_mk_, T, true, cs);
             ncproj(b.mv, hn_, nc_mv_, T, true, cs);
             ncproj(b.idx_k, hn_, g_ik_, T, true, cs);
         }
-        k::nemochonk_kv_store(mkp, mvp, step_, T, HD, nc_k_cache_[d], nc_v_cache_[d], cs);
-        k::nemochonk_idx_append(ikp, b.idx_k_norm, b.idx_k_norm_b, ln_eps, step_, T, nc_idx_cache_[d], cs);
+        k::nemochonk_kv_store(mkp, mvp, step_, T, HD, nc_k_cache_[d], nc_v_cache_[d], cs, mqa_str);
+        k::nemochonk_idx_append(ikp, b.idx_k_norm, b.idx_k_norm_b, ln_eps, step_, T, nc_idx_cache_[d], cs, mqa_str);
         if (!qsa_short_) {
             k::f32_gemv_fp32_mmvf_multi(hn_, N, b.idx_proj, g_iw_, IH, N, IH, T, cs);
             k::scale_inplace(g_iw_, (int64_t) T * IH, 1.0f / std::sqrt((float) (ID * IH)), cs);
@@ -592,7 +598,7 @@ bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ri
             k::nemochonk_idx_topk(g_scores_, step_, T, opt_.max_cells, (int) s.idx_top_k, g_ids_, cs);
         }
         k::nemochonk_mqa_attn(mqp, nc_k_cache_[d], nc_v_cache_[d], g_ids_, (int) s.idx_top_k, step_, (int) NH, HD,
-                              1.0f / std::sqrt((float) HD), T, nc_mqa_out_, cs);
+                              1.0f / std::sqrt((float) HD), T, nc_mqa_out_, cs, mqa_str);
         ncproj(b.mo, nc_mqa_out_, mix_, T, false, cs);
     }
     k::nemochonk_hc_write(g_hs_, b.hc_attn_mix, b.hc_attn_write, mix_, N, T, cs);
@@ -660,21 +666,24 @@ bool PlainModel::record_mtp_nemochonk(int T, strata::gpu::Stream cs, std::string
     // MQA + lightning indexer on plain 1-stream residual
     k::native_qsa_rms_norm_weighted(x_, b.attn_norm, hn_, (int) N, T, eps, cs);
     k::native_quantize_q8_1(hn_, g_xq_, (int) N, T, cs);
+    const int64_t mqa_tot = NH * HD + 2 * HD + ID;
     float *mqp = nc_mq_, *mkp = nc_mk_, *mvp = nc_mv_, *ikp = g_ik_;
-    if (T == 1 && b.mqa_all.data != nullptr) {
-        ncproj(b.mqa_all, hn_, nc_mqa_proj_, 1, true, cs);
+    int64_t mqa_str = 0;
+    if (b.mqa_all.data != nullptr) {
+        ncproj(b.mqa_all, hn_, nc_mqa_proj_, T, true, cs);
         mqp = nc_mqa_proj_;
         mkp = mqp + NH * HD;
         mvp = mkp + HD;
         ikp = mvp + HD;
+        mqa_str = mqa_tot;
     } else {
         ncproj(b.mq, hn_, nc_mq_, T, true, cs);
         ncproj(b.mk, hn_, nc_mk_, T, true, cs);
         ncproj(b.mv, hn_, nc_mv_, T, true, cs);
         ncproj(b.idx_k, hn_, g_ik_, T, true, cs);
     }
-    k::nemochonk_kv_store(mkp, mvp, step_, T, HD, nc_k_cache_[d], nc_v_cache_[d], cs);
-    k::nemochonk_idx_append(ikp, b.idx_k_norm, b.idx_k_norm_b, ln_eps, step_, T, nc_idx_cache_[d], cs);
+    k::nemochonk_kv_store(mkp, mvp, step_, T, HD, nc_k_cache_[d], nc_v_cache_[d], cs, mqa_str);
+    k::nemochonk_idx_append(ikp, b.idx_k_norm, b.idx_k_norm_b, ln_eps, step_, T, nc_idx_cache_[d], cs, mqa_str);
     k::f32_gemv_fp32_mmvf_multi(hn_, N, b.idx_proj, g_iw_, IH, N, IH, T, cs);
     k::scale_inplace(g_iw_, (int64_t) T * IH, 1.0f / std::sqrt((float) (ID * IH)), cs);
     k::nemochonk_layer_norm(hn_, b.idx_q_norm, b.idx_q_norm_b, ln_eps, nc_iq_in_, N, T, cs);
@@ -683,7 +692,7 @@ bool PlainModel::record_mtp_nemochonk(int T, strata::gpu::Stream cs, std::string
                             (int) s.idx_top_k, g_scores_, cs);
     k::nemochonk_idx_topk(g_scores_, step_, T, opt_.max_cells, (int) s.idx_top_k, g_ids_, cs);
     k::nemochonk_mqa_attn(mqp, nc_k_cache_[d], nc_v_cache_[d], g_ids_, (int) s.idx_top_k, step_, (int) NH, HD,
-                          1.0f / std::sqrt((float) HD), T, nc_mqa_out_, cs);
+                          1.0f / std::sqrt((float) HD), T, nc_mqa_out_, cs, mqa_str);
     ncproj(b.mo, nc_mqa_out_, mix_, T, false, cs);
     k::add_inplace(x_, mix_, (int64_t) T * N, cs);
 

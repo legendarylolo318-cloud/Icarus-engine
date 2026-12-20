@@ -1003,6 +1003,7 @@ private:
         float *g_ffg = nullptr, *g_ffu = nullptr;
         // NemoChonk (plain_prompt_nemochonk.cpp): pre-attention shortcut, latent MoE input/output, GDP and MQA+indexer
         float *nc_shortcut = nullptr, *nc_lat_in = nullptr, *nc_lat_out = nullptr;
+        float *nc_gdp_proj = nullptr, *nc_ab = nullptr, *nc_mqa_proj = nullptr;
         float *nc_q = nullptr, *nc_k = nullptr, *nc_v = nullptr, *nc_qc = nullptr, *nc_kc = nullptr, *nc_vc = nullptr;
         float *nc_alpha = nullptr, *nc_gate = nullptr, *nc_beta = nullptr, *nc_ogate = nullptr, *nc_o = nullptr, *nc_oy = nullptr;
         float *nc_mq = nullptr, *nc_mk = nullptr, *nc_mv = nullptr, *nc_mqa_out = nullptr;
@@ -1132,7 +1133,7 @@ private:
         const float* hc_moe_read = nullptr;
         const float *attn_norm = nullptr, *ffn_norm = nullptr, *ffn_pre_exp_norm = nullptr;
         // GDP
-        W q, k, v, o, ogate, alpha, beta, gdp_all;
+        W q, k, v, o, ogate, alpha, beta, gdp_all, gdp_qkvo, gdp_ab;
         const float *conv1d = nullptr, *dt = nullptr, *a = nullptr, *o_norm = nullptr;
         // MQA + lightning indexer
         W mq, mk, mv, mo, mqa_all;
@@ -1152,7 +1153,7 @@ private:
     float *nc_shortcut_ = nullptr, *nc_lat_in_ = nullptr, *nc_lat_out_ = nullptr;
     float *nc_alpha_ = nullptr, *nc_ogate_ = nullptr;
     float *nc_mq_ = nullptr, *nc_mk_ = nullptr, *nc_mv_ = nullptr, *nc_mqa_out_ = nullptr, *nc_iq_in_ = nullptr;
-    float *nc_gdp_proj_ = nullptr, *nc_mqa_proj_ = nullptr, *nc_qkv_c_ = nullptr, *nc_eh_ = nullptr;
+    float *nc_gdp_proj_ = nullptr, *nc_mqa_proj_ = nullptr, *nc_eh_ = nullptr;
     bool upload_concat(const GgufModel& m, const std::vector<std::string>& names, W& all,
                        const std::vector<W*>& parts, std::string& err);
     bool load_nemochonk(std::string& err);

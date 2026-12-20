@@ -955,6 +955,7 @@ if(STRATA_ENABLE_XE)
   # src/kernels/xe/iq_mmq.cpp is written for, and the FP16 GEMM path elsewhere.  Upstream 0.1.38's quantized and fused
   # expert products on the decode kernels' DP4a dots ran at 0.34x and 0.25x of it on the B70 and were dropped.
   add_library(strata_prefill STATIC src/prefill/gemm.cpp src/prefill/kernels.cpp src/prefill/gdn_chunk.cpp
+                                    src/prefill/gdp_chunk.cpp
                                     src/prefill/prefill.cpp src/prefill/moe_mmq.cpp src/prefill/plain_prompt.cpp
                                     src/prefill/plain_prompt_glm5.cpp src/prefill/plain_prompt_nemochonk.cpp)
   target_include_directories(strata_prefill PUBLIC include)
@@ -1502,6 +1503,11 @@ if(STRATA_ENABLE_XE)
   target_link_libraries(gdn_chunk_parity PRIVATE strata_prefill)
   add_test(NAME gdn_chunk_parity COMMAND gdn_chunk_parity)
   set_tests_properties(gdn_chunk_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+  # the chunked rank-3 GDP scan (src/prefill/gdp_chunk.cpp) against an FP64 recurrence
+  add_executable(gdp_chunk_parity src/prefill/gdp_chunk_parity.cpp)
+  target_link_libraries(gdp_chunk_parity PRIVATE strata_prefill)
+  add_test(NAME gdp_chunk_parity COMMAND gdp_chunk_parity)
+  set_tests_properties(gdp_chunk_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   add_executable(strata-image-mf-probe src/image/mf_probe.cpp)
   target_link_libraries(strata-image-mf-probe PRIVATE strata_image)
   add_executable(strata-image-seedvr2-probe src/upscale/seedvr2_probe.cpp)

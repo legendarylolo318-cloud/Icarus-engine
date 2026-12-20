@@ -118,12 +118,54 @@ void nemochonk_gdp_gate(const float* alpha, const float* dt_bias, const float* s
     sync_if_needed(stream, event, "nemochonk_gdp_gate");
 }
 
+void nemochonk_gdp_conv_split(const float* proj, int64_t proj_stride, float* conv_state, const float* w, float* qc,
+                              float* kc, float* vc, int64_t qdim, int64_t kdim, int64_t vdim, int64_t n_tokens,
+                              void* stream, float* const* conv_snaps, int n_snaps) {
+    constexpr int K = 4;
+    if (n_tokens <= 0 || qdim <= 0 || kdim <= 0 || vdim <= 0) return;
+    if (n_snaps < 0 || n_snaps > kGlm5MaxSnaps) throw core::DeviceError("nemochonk_gdp_conv_split: too many snapshots");
+    const int64_t ch = qdim + kdim + vdim;
+    const int64_t pstr = proj_stride > 0 ? proj_stride : ch;
+    const int64_t T = n_tokens;
+    const int NS = (int) std::min<int64_t>(n_snaps, T);
+    const auto launch = [&]<int CAP>() {
+        struct Snaps { float* p[CAP]; } sn{};
+        for (int i = 0; i < n_snaps; ++i) sn.p[i] = conv_snaps[i];
+        return queue_for(stream).parallel_for(sycl::range<1>((size_t) ch), [=](sycl::id<1> id) {
+            const int64_t c = (int64_t) id[0];
+            float* dst = c < qdim ? qc : (c < qdim + kdim ? kc : vc);
+            const int64_t dstr = c < qdim ? qdim : (c < qdim + kdim ? kdim : vdim);
+            const int64_t lc = c < qdim ? c : (c < qdim + kdim ? c - qdim : c - qdim - kdim);
+            float win[K];
+            for (int j = 0; j < K - 1; ++j) win[j] = conv_state[c * (K - 1) + j];
+            const float* wc = w + c * K;
+            for (int64_t t = 0; t < T; ++t) {
+                win[K - 1] = proj[t * pstr + c];
+                float sum = 0.0f;
+                for (int j = 0; j < K; ++j) sum += win[j] * wc[j];
+                dst[t * dstr + lc] = sum / (1.0f + sycl::exp(-sum));
+                for (int j = 0; j < K - 1; ++j) win[j] = win[j + 1];
+                if (t < NS)
+                    for (int j = 0; j < K - 1; ++j) sn.p[t][c * (K - 1) + j] = win[j];
+            }
+            for (int j = 0; j < K - 1; ++j) conv_state[c * (K - 1) + j] = win[j];
+        });
+    };
+    const auto event = n_snaps <= kVerifyNarrowT ? launch.template operator()<kVerifyNarrowT>()
+                                                 : launch.template operator()<kGlm5MaxSnaps>();
+    sync_if_needed(stream, event, "nemochonk_gdp_conv_split");
+}
+
 void nemochonk_gdp_prep(float* q, float* k, const float* alpha, const float* dt_bias, const float* ssm_a,
                         float decay_min, float* g, float* beta, int64_t n_heads, int64_t n_updates, float l2_eps,
-                        int64_t n_tokens, void* stream) {
+                        int64_t n_tokens, void* stream, int64_t alpha_stride, int64_t beta_stride, float* beta_out) {
     constexpr int S = 128;
     if (n_tokens <= 0 || n_heads <= 0 || n_updates <= 0) return;
-    const int64_t H = n_heads, q_groups = n_tokens * H, total_groups = q_groups * (1 + n_updates);
+    const int64_t H = n_heads, R = n_updates, RH = R * H;
+    const int64_t astr = alpha_stride > 0 ? alpha_stride : H;
+    const int64_t bstr = beta_stride > 0 ? beta_stride : RH;
+    float* bout = beta_out != nullptr ? beta_out : beta;
+    const int64_t q_groups = n_tokens * H, total_groups = q_groups * (1 + R);
     const auto event = queue_for(stream).parallel_for(
         sycl::nd_range<1>((size_t) total_groups * S, S), [=](sycl::nd_item<1> it) {
             const int64_t grp = (int64_t) it.get_group(0);
@@ -134,8 +176,8 @@ void nemochonk_gdp_prep(float* q, float* k, const float* alpha, const float* dt_
                 const float sum = sycl::reduce_over_group(it.get_group(), xi * xi, sycl::plus<float>());
                 v[i] = xi * (1.0f / sycl::fmax(sycl::sqrt(sum), l2_eps));
                 if (i == 0) {
-                    const int64_t h = grp % H;
-                    const float x = alpha[grp] + dt_bias[h];
+                    const int64_t t = grp / H, h = grp % H;
+                    const float x = alpha[t * astr + h] + dt_bias[h];
                     const float sp = x > 20.0f ? x : sycl::log1p(sycl::exp(x));
                     float val = sp * ssm_a[h];
                     if (decay_min < 0.0f) val = sycl::fmin(0.0f, sycl::fmax(decay_min, val));
@@ -147,7 +189,10 @@ void nemochonk_gdp_prep(float* q, float* k, const float* alpha, const float* dt_
                 const float xi = v[i];
                 const float sum = sycl::reduce_over_group(it.get_group(), xi * xi, sycl::plus<float>());
                 v[i] = xi * (1.0f / sycl::fmax(sycl::sqrt(sum), l2_eps));
-                if (i == 0) beta[kg] = 1.0f / (1.0f + sycl::exp(-beta[kg]));
+                if (i == 0) {
+                    const int64_t t = kg / RH, rh = kg % RH;
+                    bout[kg] = 1.0f / (1.0f + sycl::exp(-beta[t * bstr + rh]));
+                }
             }
         });
     sync_if_needed(stream, event, "nemochonk_gdp_prep");
@@ -157,8 +202,13 @@ void nemochonk_gdp_scan(float* state, const float* q, const float* k, const floa
                         const float* beta, float* out, int64_t n_heads, int64_t v_dim, int64_t n_updates,
                         int64_t n_tokens, void* stream, float* const* snaps, int n_snaps) {
     constexpr int D = 128;
-    constexpr int COLS = 4;
-    if (n_heads <= 0 || n_heads > 65535 || v_dim <= 0 || v_dim % COLS != 0 || n_updates <= 0)
+    constexpr int CB = 8;        // 8 value columns per warp (lanes c = lane & 7)
+    constexpr int RG = 4;        // 4 row-groups per warp (rg = lane >> 3), each owning RPG = 32 rows of S
+    constexpr int RPG = D / RG;  // 32 rows per thread in registers -> only 2 XOR shuffles per reduction!
+    constexpr int WPB = 2;       // 2 warps (64 threads, 16 cols) per WG -> 96 WGs for H=24, V=64 (fills 60 CUs / 38 SMs)
+    constexpr int BT = 8;        // tokens staged in LDS per tile in prefill (16.1 KiB LDS)
+    static_assert(CB * RG == kWarp && RG * RPG == D, "warp layout");
+    if (n_heads <= 0 || n_heads > 65535 || v_dim <= 0 || v_dim % CB != 0 || n_updates <= 0)
         throw core::DeviceError("nemochonk_gdp_scan: invalid dimensions");
     if (n_snaps < 0 || n_snaps > kGlm5MaxSnaps) throw core::DeviceError("nemochonk_gdp_scan: too many snapshots");
     if (n_tokens <= 0) return;
@@ -166,44 +216,145 @@ void nemochonk_gdp_scan(float* state, const float* q, const float* k, const floa
     const int H = (int) n_heads, V = (int) v_dim, R = (int) n_updates;
     const int64_t T = n_tokens;
     const float scale = 1.0f / sycl::sqrt((float) D);
+
+    // Prefill path: 8 cols x 4 row-groups per warp (32 rows/thread, 2 XOR shuffles, 0 intra-tile barriers) +
+    // BT-token LDS staging of k, q, g, beta shared across 16 columns per WG (16x fewer global k/q reads).
+    if (n_snaps == 0 && T >= 16 && V % (WPB * CB) == 0 && R <= 4) {
+        constexpr int NT = WPB * kWarp;   // 64 threads
+        const size_t n_wg_col = (size_t) (V / (WPB * CB));
+        const auto event = queue_for(stream).submit([&](sycl::handler& hd) {
+            sycl::local_accessor<float, 1> sk(sycl::range<1>((size_t) BT * (size_t) R * D), hd);
+            sycl::local_accessor<float, 1> sq(sycl::range<1>((size_t) BT * D), hd);
+            sycl::local_accessor<float, 1> sg_arr(sycl::range<1>(BT), hd);
+            sycl::local_accessor<float, 1> sb_arr(sycl::range<1>((size_t) BT * (size_t) R), hd);
+            hd.parallel_for(
+                sycl::nd_range<2>({(size_t) H, n_wg_col * NT}, {1, NT}),
+                [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(kWarp)]] {
+                    const sycl::sub_group sg = it.get_sub_group();
+                    const int head = (int) it.get_group(0);
+                    const int lane = (int) sg.get_local_linear_id();
+                    const int warp = (int) sg.get_group_linear_id();
+                    const int tid = warp * kWarp + lane;
+                    const int c = lane & (CB - 1);
+                    const int rg = lane / CB;
+                    const int col = ((int) it.get_group(1) * WPB + warp) * CB + c;
+                    const size_t rs = (size_t) H * (size_t) V;
+                    float* sbase = state + ((size_t) (rg * RPG) * (size_t) H + (size_t) head) * (size_t) V + col;
+                    float s[RPG];
+#pragma unroll
+                    for (int r = 0; r < RPG; ++r) s[r] = sbase[(size_t) r * rs];
+
+                    const int k4_tot = BT * R * (D / 4);
+                    const int q4_tot = BT * (D / 4);
+                    for (int64_t t0 = 0; t0 < T; t0 += BT) {
+                        const int nt = (int) sycl::min((int64_t) BT, T - t0);
+                        const int64_t s0 = t0 * R;
+                        const int ns = nt * R;
+                        for (int p = tid; p < k4_tot; p += NT) {
+                            const int step_l = p / (D / 4), d4 = (p % (D / 4)) * 4;
+                            if (step_l < ns) {
+                                const sycl::float4 kv = *reinterpret_cast<const sycl::float4*>(
+                                    k + ((s0 + step_l) * H + head) * D + d4);
+                                const size_t off = (size_t) step_l * D + d4;
+                                sk[off + 0] = kv.x(); sk[off + 1] = kv.y(); sk[off + 2] = kv.z(); sk[off + 3] = kv.w();
+                            }
+                        }
+                        for (int p = tid; p < q4_tot; p += NT) {
+                            const int tl = p / (D / 4), d4 = (p % (D / 4)) * 4;
+                            if (tl < nt) {
+                                const sycl::float4 qv = *reinterpret_cast<const sycl::float4*>(
+                                    q + ((t0 + tl) * H + head) * D + d4);
+                                const size_t off = (size_t) tl * D + d4;
+                                sq[off + 0] = qv.x(); sq[off + 1] = qv.y(); sq[off + 2] = qv.z(); sq[off + 3] = qv.w();
+                            }
+                        }
+                        if (tid < nt) sg_arr[tid] = sycl::exp(g[(t0 + tid) * H + head]);
+                        if (tid < ns) sb_arr[tid] = beta[(s0 + tid) * H + head];
+                        sycl::group_barrier(it.get_group());
+
+                        for (int tl = 0; tl < nt; ++tl) {
+                            const float dec = sg_arr[tl];
+#pragma unroll
+                            for (int r = 0; r < RPG; ++r) s[r] *= dec;
+                            for (int u = 0; u < R; ++u) {
+                                const int step_l = tl * R + u;
+                                const size_t kbase = (size_t) step_l * D + (size_t) (rg * RPG);
+                                float kv = 0.0f;
+#pragma unroll
+                                for (int r = 0; r < RPG; ++r) kv = sycl::fma(s[r], sk[kbase + r], kv);
+                                kv += sycl::permute_group_by_xor(sg, kv, 8);
+                                kv += sycl::permute_group_by_xor(sg, kv, 16);
+                                const float delta = (v[((s0 + step_l) * H + head) * V + col] - kv) * sb_arr[step_l];
+#pragma unroll
+                                for (int r = 0; r < RPG; ++r) s[r] = sycl::fma(sk[kbase + r], delta, s[r]);
+                            }
+                            const size_t qbase = (size_t) tl * D + (size_t) (rg * RPG);
+                            float o = 0.0f;
+#pragma unroll
+                            for (int r = 0; r < RPG; ++r) o = sycl::fma(s[r], sq[qbase + r], o);
+                            o += sycl::permute_group_by_xor(sg, o, 8);
+                            o += sycl::permute_group_by_xor(sg, o, 16);
+                            if (rg == 0) out[((t0 + tl) * H + head) * V + col] = o * scale;
+                        }
+                        sycl::group_barrier(it.get_group());
+                    }
+#pragma unroll
+                    for (int r = 0; r < RPG; ++r) sbase[(size_t) r * rs] = s[r];
+                });
+        });
+        sync_if_needed(stream, event, "nemochonk_gdp_scan");
+        return;
+    }
+
+    // Decode / verify / snapshot path: 8 cols x 4 row-groups per warp (only 2 XOR shuffles per reduction)
+    const int n_warps = V / CB;
+    const int wpb = (n_warps % WPB == 0) ? WPB : 1;
     const auto launch = [&]<int CAP>() {
         struct Snaps { float* p[CAP]; } sn{};
         for (int i = 0; i < n_snaps; ++i) sn.p[i] = snaps[i];
         return queue_for(stream).parallel_for(
-            sycl::nd_range<2>({(size_t) H, (size_t) V * kWarp}, {1, (size_t) COLS * kWarp}),
+            sycl::nd_range<2>({(size_t) H, (size_t) n_warps * kWarp}, {1, (size_t) wpb * kWarp}),
             [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(kWarp)]] {
                 const sycl::sub_group sg = it.get_sub_group();
                 const int head = (int) it.get_group(0);
                 const int lane = (int) sg.get_local_linear_id();
-                const int col = (int) it.get_group(1) * COLS + (int) sg.get_group_linear_id();
-                float s[4];
-                for (int r = 0; r < 4; ++r) s[r] = state[((size_t) (r * kWarp + lane) * H + head) * V + col];
+                const int c = lane & (CB - 1);
+                const int rg = lane / CB;
+                const int col = ((int) it.get_group(1) * wpb + (int) sg.get_group_linear_id()) * CB + c;
+                const size_t rs = (size_t) H * (size_t) V;
+                const size_t soff = ((size_t) (rg * RPG) * (size_t) H + (size_t) head) * (size_t) V + col;
+                float s[RPG];
+#pragma unroll
+                for (int r = 0; r < RPG; ++r) s[r] = state[soff + (size_t) r * rs];
                 for (int64_t t = 0; t < T; ++t) {
                     const float dec = sycl::exp(g[t * H + head]);
-                    for (int r = 0; r < 4; ++r) s[r] *= dec;
+#pragma unroll
+                    for (int r = 0; r < RPG; ++r) s[r] *= dec;
                     for (int u = 0; u < R; ++u) {
                         const int64_t step = t * R + u;
-                        const float* kt = k + (step * H + head) * D;
-                        float kr[4];
+                        const float* kt = k + (step * H + head) * D + rg * RPG;
                         float kv = 0.0f;
-                        for (int r = 0; r < 4; ++r) {
-                            kr[r] = kt[r * kWarp + lane];
-                            kv += s[r] * kr[r];
-                        }
-                        kv = sycl::reduce_over_group(sg, kv, sycl::plus<float>());
+#pragma unroll
+                        for (int r = 0; r < RPG; ++r) kv = sycl::fma(s[r], kt[r], kv);
+                        kv += sycl::permute_group_by_xor(sg, kv, 8);
+                        kv += sycl::permute_group_by_xor(sg, kv, 16);
                         const float delta = (v[(step * H + head) * V + col] - kv) * beta[step * H + head];
-                        for (int r = 0; r < 4; ++r) s[r] += kr[r] * delta;
+#pragma unroll
+                        for (int r = 0; r < RPG; ++r) s[r] = sycl::fma(kt[r], delta, s[r]);
                     }
-                    const float* qt = q + (t * H + head) * D;
+                    const float* qt = q + (t * H + head) * D + rg * RPG;
                     float o = 0.0f;
-                    for (int r = 0; r < 4; ++r) o += s[r] * qt[r * kWarp + lane];
-                    o = sycl::reduce_over_group(sg, o, sycl::plus<float>());
-                    if (lane == 0) out[(t * H + head) * V + col] = o * scale;
+#pragma unroll
+                    for (int r = 0; r < RPG; ++r) o = sycl::fma(s[r], qt[r], o);
+                    o += sycl::permute_group_by_xor(sg, o, 8);
+                    o += sycl::permute_group_by_xor(sg, o, 16);
+                    if (rg == 0) out[(t * H + head) * V + col] = o * scale;
                     if (t < NS)
-                        for (int r = 0; r < 4; ++r)
-                            sn.p[t][((size_t) (r * kWarp + lane) * H + head) * V + col] = s[r];
+#pragma unroll
+                        for (int r = 0; r < RPG; ++r) sn.p[t][soff + (size_t) r * rs] = s[r];
                 }
-                for (int r = 0; r < 4; ++r) state[((size_t) (r * kWarp + lane) * H + head) * V + col] = s[r];
+#pragma unroll
+                for (int r = 0; r < RPG; ++r) state[soff + (size_t) r * rs] = s[r];
             });
     };
     const auto event = n_snaps <= kVerifyNarrowT ? launch.template operator()<kVerifyNarrowT>()
@@ -212,19 +363,21 @@ void nemochonk_gdp_scan(float* state, const float* q, const float* k, const floa
 }
 
 void nemochonk_gdp_out(const float* o, const float* gate, const float* ssm_norm, float rms_eps, float* y,
-                       int64_t n_heads, int64_t v_dim, int64_t n_tokens, void* stream) {
+                       int64_t n_heads, int64_t v_dim, int64_t n_tokens, void* stream, int64_t gate_stride) {
     if (n_tokens <= 0 || n_heads <= 0 || v_dim <= 0) return;
     constexpr int WG = 64;
     const int64_t H = n_heads, V = v_dim;
+    const int64_t gstr = gate_stride > 0 ? gate_stride : H * V;
     const auto event = queue_for(stream).parallel_for(
         sycl::nd_range<1>((size_t) (n_tokens * H) * WG, WG), [=](sycl::nd_item<1> it) {
             const int64_t gh = (int64_t) it.get_group(0);
-            const int64_t h = gh % H;
+            const int64_t t = gh / H, h = gh % H;
             const int64_t base = gh * V;
+            const int64_t gbase = t * gstr + h * V;
             const int lid = (int) it.get_local_id(0);
             float ss = 0.0f;
             for (int64_t j = lid; j < V; j += WG) {
-                const float gv = gate[base + j];
+                const float gv = gate[gbase + j];
                 const float z = o[base + j] * (gv / (1.0f + sycl::exp(-gv)));
                 y[base + j] = z;
                 ss += z * z;
@@ -263,16 +416,17 @@ void nemochonk_layer_norm(const float* x, const float* w, const float* b, float 
 }
 
 void nemochonk_idx_append(const float* k_raw, const float* ln_w, const float* ln_b, float ln_eps,
-                          const int32_t* steps, int64_t n_tokens, uint16_t* k_cache, void* stream) {
+                          const int32_t* steps, int64_t n_tokens, uint16_t* k_cache, void* stream, int64_t in_stride) {
     constexpr int D = 128;
     if (n_tokens <= 0) return;
+    const int64_t istr = in_stride > 0 ? in_stride : D;
     const auto event = queue_for(stream).parallel_for(
         sycl::nd_range<1>((size_t) n_tokens * D, D), [=](sycl::nd_item<1> it) {
             const int64_t t = (int64_t) it.get_group(0);
             const int c = (int) it.get_local_id(0);
             const int32_t pos = steps[t * kStepCount + kStepPos];
             if (pos < 0) return;
-            const float v = k_raw[t * D + c];
+            const float v = k_raw[t * istr + c];
             const float mean = sycl::reduce_over_group(it.get_group(), v, sycl::plus<float>()) * (1.0f / (float) D);
             const float d = v - mean;
             const float var = sycl::reduce_over_group(it.get_group(), d * d, sycl::plus<float>()) * (1.0f / (float) D);
@@ -283,16 +437,17 @@ void nemochonk_idx_append(const float* k_raw, const float* ln_w, const float* ln
 }
 
 void nemochonk_kv_store(const float* k, const float* v, const int32_t* steps, int64_t n_tokens, int64_t head_dim,
-                        uint16_t* k_cache, uint16_t* v_cache, void* stream) {
+                        uint16_t* k_cache, uint16_t* v_cache, void* stream, int64_t in_stride) {
     if (n_tokens <= 0 || head_dim <= 0) return;
     const int64_t D = head_dim;
+    const int64_t istr = in_stride > 0 ? in_stride : D;
     const auto event = queue_for(stream).parallel_for(
         sycl::range<1>((size_t) (n_tokens * D)), [=](sycl::id<1> id) {
             const int64_t i = (int64_t) id[0], t = i / D, d = i % D;
             const int32_t pos = steps[t * kStepCount + kStepPos];
             if (pos < 0) return;
-            k_cache[(int64_t) pos * D + d] = sycl::bit_cast<uint16_t>(sycl::half(k[i]));
-            v_cache[(int64_t) pos * D + d] = sycl::bit_cast<uint16_t>(sycl::half(v[i]));
+            k_cache[(int64_t) pos * D + d] = sycl::bit_cast<uint16_t>(sycl::half(k[t * istr + d]));
+            v_cache[(int64_t) pos * D + d] = sycl::bit_cast<uint16_t>(sycl::half(v[t * istr + d]));
         });
     sync_if_needed(stream, event, "nemochonk_kv_store");
 }
@@ -437,12 +592,13 @@ void nemochonk_idx_topk(const float* scores, const int32_t* steps, int64_t n_tok
 
 void nemochonk_mqa_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_cache, const int32_t* ids,
                         int top_k, const int32_t* steps, int n_head, int64_t head_dim, float scale, int64_t n_tokens,
-                        float* out, void* stream) {
+                        float* out, void* stream, int64_t q_stride) {
     constexpr int D = 256;
     constexpr int DPL = D / kWarp;   // 8 floats per lane
     constexpr int NW = 4;
     if (n_tokens <= 0 || n_head <= 0) return;
     if (head_dim != D) throw core::DeviceError("nemochonk_mqa_attn: only head_dim 256 is supported");
+    const int64_t qstr = q_stride > 0 ? q_stride : (int64_t) n_head * D;
     auto launch = [&]<int QH>() {
         return queue_for(stream).submit([&](sycl::handler& h) {
             sycl::local_accessor<float, 1> sm(sycl::range<1>((size_t) QH * NW), h);
@@ -469,7 +625,7 @@ void nemochonk_mqa_attn(const float* q, const uint16_t* k_cache, const uint16_t*
                     const int32_t* id_row = sparse ? ids + t * (int64_t) top_k : nullptr;
                     float qr[QH][DPL], acc[QH][DPL], m[QH], l[QH];
                     for (int qh = 0; qh < QH; ++qh) {
-                        const int64_t qb = (t * (int64_t) n_head + h0 + qh) * D;
+                        const int64_t qb = t * qstr + (h0 + qh) * D;
                         for (int r = 0; r < DPL; ++r) {
                             qr[qh][r] = q[qb + r * kWarp + lane] * scale;
                             acc[qh][r] = 0.0f;
