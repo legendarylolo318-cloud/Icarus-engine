@@ -141,7 +141,44 @@ TEKKEN_NUM3_PATTERN = (
     r"|\s+"
 )
 
-# The GGUF's `tokenizer.ggml.pre` -> (pattern, ignore_merges, where the pattern was transcribed from).  A `pre` not
+# `deepseek3` (DeepSeek-V3, V4.1-Flash; llama.cpp's LLAMA_VOCAB_PRE_TYPE_DEEPSEEK3_LLM, the list `joyai-llm` has too).  Not
+# one pattern but a sequence: each splits the pieces the one before it left, and a span it does not match stays a piece
+# of its own.  So digits (runs of 1 to 3) and CJK runs are cut out before the pattern of words and punctuation.
+DEEPSEEK3_PATTERNS = (
+    r"\p{N}{1,3}",
+    "[一-龥\u3040-ゟ゠-ヿ]+",
+    r"[!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+"
+    r"| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+)
+
+
+def pre_splitter(pattern):
+    """The function that splits a text by `pattern`: one regex's matches, or a sequence's (a tuple) as llama.cpp's
+    unicode_regex_split applies it."""
+    if isinstance(pattern, str):
+        return regex.compile(pattern).findall
+    seq = [regex.compile(p) for p in pattern]
+
+    def split(text: str) -> list[str]:
+        pieces = [text] if text else []
+        for pat in seq:
+            out = []
+            for piece in pieces:
+                pos = 0
+                for m in pat.finditer(piece):
+                    if m.start() > pos:
+                        out.append(piece[pos:m.start()])
+                    if m.group():
+                        out.append(m.group())
+                    pos = m.end()
+                if pos < len(piece):
+                    out.append(piece[pos:])
+            pieces = out
+        return pieces
+    return split
+
+
+# The GGUF's `tokenizer.ggml.pre` -> (pattern or sequence of them, ignore_merges, where the pattern was transcribed from).  A `pre` not
 # listed is refused: tokenizing it with another type's pattern gives plausible tokens the model was not trained on.
 PRE_TYPES = {
     "qwen35": (QWEN35_PATTERN, False, ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)"),
@@ -152,6 +189,8 @@ PRE_TYPES = {
     "glm4": (CHATGLM4_PATTERN, True, "llama.cpp de7fa0a3 src/llama-vocab.cpp L406 (LLAMA_VOCAB_PRE_TYPE_CHATGLM4)"),
     "glm5": (CHATGLM4_PATTERN, True, "llama.cpp de7fa0a3 src/llama-vocab.cpp L406 (LLAMA_VOCAB_PRE_TYPE_CHATGLM4)"),
     HUNYUANIMAGE3_PRE: (QWEN2_PATTERN, True, "tencent/HunyuanImage-3.0*'s tokenizer.json, 2026-10-24"),
+    "deepseek3": (DEEPSEEK3_PATTERNS, False, "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_DEEPSEEK3_LLM)"),
+    "joyai-llm": (DEEPSEEK3_PATTERNS, False, "llama.cpp src/llama-vocab.cpp (pre joyai-llm, the same list)"),
     "gpt2": (GPT2_PATTERN, False, "Hugging Face tokenizers' ByteLevel pre-tokenizer (byte_level.rs), GPT-2's"),
     "inkling2": (INKLING2_PATTERN, True, "strata-engine/Inkling-2-Mini-Strata's tokenizer.json (04996a1e), 2026-11-23"),
     "tekken": (TEKKEN_PATTERN, True, "llama.cpp src/llama-vocab.cpp (LLAMA_VOCAB_PRE_TYPE_TEKKEN, ignore_merges)"),
@@ -198,7 +237,7 @@ class Tokenizer:
         if pre not in PRE_TYPES:
             raise ValueError("pre-tokenizer %r is not supported (%s)" % (pre, ", ".join(sorted(PRE_TYPES))))
         pattern, self.ignore_merges, _ = PRE_TYPES[pre]
-        self._re = regex.compile(pattern)
+        self._split = pre_splitter(pattern)
 
         # The literals matched directly instead of being run through BPE.  GGUF token types: 3 = CONTROL,
         # 4 = USER_DEFINED.  The two classes behave DIFFERENTLY and llama.cpp's own tokenizer settled which:
@@ -282,7 +321,7 @@ class Tokenizer:
             raise ValueError("tokenizer.json's pre-tokenizer regex does not compile: %s" % e)
         hits = []
         for name, (pattern, im, _where) in PRE_TYPES.items():
-            if im != ignore_merges:
+            if im != ignore_merges or not isinstance(pattern, str):   # the file's is one regex
                 continue
             if all(theirs.findall(s) == regex.compile(pattern).findall(s) for s in _PRE_PROBES):
                 hits.append(name)
@@ -444,7 +483,7 @@ class Tokenizer:
         # A piece's ids depend on the piece alone, so repeated pieces (most of a resent conversation) are looked up
         # instead of merged again.  The ids are the ones _bpe gives: this only skips the work.
         cache = self._piece_ids
-        for piece in self._re.findall(text):
+        for piece in self._split(text):
             got = cache.get(piece)
             if got is None:
                 mapped = "".join(BYTE_TO_UNICODE[b] for b in piece.encode("utf-8"))
@@ -534,6 +573,9 @@ class Tokenizer:
             for ch in self.tokens[i]:
                 v = UNICODE_TO_BYTE.get(ch)
                 if v is None:
+                    if self.token_types and i < len(self.token_types) and self.token_types[i] in (3, 4):
+                        raw = self.tokens[i].encode("utf-8")   # a literal, not bytes: DeepSeek's `<\uff5cUser\uff5c>`
+                        break
                     raise KeyError("token %d contains a character outside the byte alphabet: %r" % (i, ch))
                 raw.append(v)
             b = cache[i] = bytes(raw)

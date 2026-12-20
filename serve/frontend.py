@@ -96,7 +96,9 @@ class ChatTemplate:
         # GLM's templates (GLM-5.3-Flash): a call is `<tool_call>NAME<arg_key>K</arg_key><arg_value>V</arg_value>...
         # </tool_call>`, read through GlmCallRewriter; Mistral v15 (NemoChonk): `[THINK]...[/THINK]` and
         # `[TOOL_CALLS]NAME[ARGS]{...}`, read through MistralOutputParser.
+        # DeepSeek-V4.1: `<｜DSML｜ invoke name="NAME">...`, read through DsmlOutputParser (serve/dsml.py).
         self.call_form = ("glm" if "<arg_key>" in self.source else
+                          "dsml" if "DSML｜" in self.source and "invoke name=" in self.source else
                           "mistral" if "[TOOL_CALLS]" in self.source and "[ARGS]" in self.source else "qwen")
         # Inkling-2-Mini's template: its replies are channel tokens (serve/inkling_dialect.py reads them), its calls'
         # arguments parsed objects, and no thinking (upstream inkling2's no-thinking mode)
@@ -243,6 +245,9 @@ class ChatTemplate:
                 found = re.findall(r"<tool_call>(strata_caps_call_\d+.*?)</tool_call>", prompt, re.S)
                 bodies = [glm_call_body(b) for b in found]
             else:
+                if self.call_form == "dsml":
+                    from serve.dsml import to_call_form   # it reads this module
+                    prompt = to_call_form(prompt)
                 bodies = re.findall(r"<tool_call>\s*(<function=strata_caps_call_\d+>.*?</function>)\s*</tool_call>",
                                     prompt, re.S)
             try:
@@ -254,9 +259,10 @@ class ChatTemplate:
 
         history = [user, {"role": "assistant", "content": "strata_caps_answer",
                           "reasoning_content": "strata_caps_reasoning"}, user]
-        form_tag = "<arg_key>" if self.call_form == "glm" else "<function="
+        form_tag = {"glm": "<arg_key>", "dsml": "invoke name="}.get(self.call_form, "<function=")
+        call_tag = "DSML｜" if self.call_form == "dsml" else "<tool_call>"
         return {"supports_tools": all(s in tool_prompt for s in
-                                      ("strata_caps_call_0", "strata_caps_description", "<tool_call>", form_tag)),
+                                      ("strata_caps_call_0", "strata_caps_description", call_tag, form_tag)),
                 "supports_tool_calls": calls_supported(1),
                 "supports_system_role": "strata_caps_system" in render(
                     [{"role": "system", "content": "strata_caps_system"}, user]),
@@ -1500,6 +1506,16 @@ def legacy_function_call(choice: dict) -> dict:
     return choice
 
 
+DSML_CALLS = "<｜DSML｜ calls>\n"     # DeepSeek-V4.1's (serve/dsml.py)
+
+
+def _named_call(name: str, form: str) -> str:
+    """The text that opens a call of `name` in the template's form."""
+    if form == "dsml":
+        return DSML_CALLS + f'<｜DSML｜ invoke name="{name}">\n'
+    return CALL_START + name if form == "glm" else CALL_START + f"\n<function={name}>\n"
+
+
 def forced_call(tool_choice, tools: list[dict] | None, form: str = "qwen",
                 callable_tools: list[dict] | None = None) -> str | None:
     """`tool_choice` -> the text that opens the call the reply must make, or None (the model decides).
@@ -1516,13 +1532,13 @@ def forced_call(tool_choice, tools: list[dict] | None, form: str = "qwen",
     if kind == "required" and names:
         # the model writes "<function=NAME>" itself: from a written "<function=", Qwen3.8 went on with names no tool
         # has, and the reply came back as text (upstream d7e555bdb)
-        return CALL_START if form == "glm" else CALL_START + "\n"
+        return DSML_CALLS if form == "dsml" else CALL_START if form == "glm" else CALL_START + "\n"
     # 台帳 0668: Anthropic の tool_addition が足した工具も tool_choice で指名できる。
     if kind == "named" and name not in names and any(
             isinstance(t, dict) and t.get("name") == name for t in callable_tools or []):
-        return CALL_START + str(name) if form == "glm" else CALL_START + f"\n<function={name}>\n"
+        return _named_call(str(name), form)
     if kind == "named" and name in names:
-        return CALL_START + str(name) if form == "glm" else CALL_START + f"\n<function={name}>\n"
+        return _named_call(str(name), form)
     if kind == "named":
         raise ValueError(f"tool_choice names {name!r}, which is not one of the request's tools")
     if kind == "required":

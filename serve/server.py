@@ -69,6 +69,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.sh) as well as a module
 SETUP_CMD = "icarus" if (ROOT / "PACKAGED").is_file() else "./setup.sh"   # a deb or rpm package's command (setup.py)
+from serve.dsml import DsmlOutputParser  # noqa: E402
 from serve.frontend import (CALL_START, THINK_END, ChatTemplate, Event, GlmOutputParser, HarmonyParser,  # noqa: E402
                             MistralOutputParser, OutputParser, ToolCall, allowed_tools, anthropic_format,
                             anthropic_to_messages,
@@ -6516,7 +6517,8 @@ class Service:
                 budget = max(1, max_new - reserve)
         call_form = getattr(self.template, "call_form", "qwen")
         reader = (GlmOutputParser if call_form == "glm" else
-                  MistralOutputParser if call_form == "mistral" else OutputParser)
+                  MistralOutputParser if call_form == "mistral" else
+                  DsmlOutputParser if call_form == "dsml" else OutputParser)
         # the Inkling reader wraps the parser and forwards its attributes; it shares no type with these two readers
         parser: Any = (HarmonyParser(thinking=thinking, tools=tools) if harmony else
                        reader(thinking=thinking, tools=with_history_tools(tools, sampling), stream_tools=True,
