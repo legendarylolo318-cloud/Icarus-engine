@@ -1539,6 +1539,8 @@ def _named_call(name: str, form: str) -> str:
     """The text that opens a call of `name` in the template's form."""
     if form == "dsml":
         return DSML_CALLS + f'<｜DSML｜ invoke name="{name}">\n'
+    if form == "mistral":
+        return f"{MISTRAL_CALL}{name}{MISTRAL_ARGS}"
     if form == "atem":
         return f' to={name}<|message|><atem:function_calls>\n<atem:invoke name="{html.escape(name)}">\n'
     return CALL_START + name if form == "glm" else CALL_START + f"\n<function={name}>\n"
@@ -1562,6 +1564,8 @@ def forced_call(tool_choice, tools: list[dict] | None, form: str = "qwen",
         # has, and the reply came back as text (upstream d7e555bdb)
         if form == "atem":
             return " to="          # the message's recipient, which the model names
+        if form == "mistral":
+            return MISTRAL_CALL
         return DSML_CALLS if form == "dsml" else CALL_START if form == "glm" else CALL_START + "\n"
     # 台帳 0668: Anthropic の tool_addition が足した工具も tool_choice で指名できる。
     if kind == "named" and name not in names and any(
@@ -3307,12 +3311,22 @@ class MistralOutputParser(OutputParser):
     switches into reasoning on `[THINK]`."""
 
     def __init__(self, *args, **kwargs):
+        expect_think = bool(kwargs.get("thinking", False))
         kwargs = {**kwargs, "thinking": False}
         super().__init__(*args, **kwargs)
         self._mbuf = ""
         self._in_think = False
+        self._expect_think = expect_think
         self._in_call = False
         self._dec = json.JSONDecoder()
+
+    @property
+    def clean(self) -> bool:
+        return not self.buf and not self._mbuf and not self._in_call
+
+    @property
+    def reasoning_now(self) -> bool:
+        return self._in_think or self._expect_think
 
     def _emit_call(self, raw_name: str, obj) -> list[Event]:
         name = raw_name.strip()
@@ -3386,21 +3400,24 @@ class MistralOutputParser(OutputParser):
                     events += super().feed(self._mbuf[:ti])
                 if self.buf:
                     events += super().feed("")
-                self.state, self._in_think = "reasoning", True
+                self.state, self._in_think, self._expect_think = "reasoning", True, False
                 self._mbuf = self._mbuf[ti + len(MISTRAL_THINK_START):]
                 continue
             if ci >= 0:
+                self._expect_think = False
                 if ci > 0:
                     events += super().feed(self._mbuf[:ci])
                 self._mbuf = self._mbuf[ci + len(MISTRAL_CALL):]
                 self._in_call = True
                 continue
             if final:
+                self._expect_think = False
                 events += super().feed(self._mbuf)
                 self._mbuf = ""
             else:
                 head, self._mbuf = self._hold_tail((MISTRAL_THINK_START, MISTRAL_CALL))
                 if head:
+                    self._expect_think = False
                     events += super().feed(head)
             break
         return events

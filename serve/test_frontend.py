@@ -452,3 +452,33 @@ class ThinkingLevels(unittest.TestCase):
         no_thinking = HARMONY_TURN + HARMONY_NO_THINKING + HARMONY_TURN
         self.assertTrue(self.render(t, **effort_kwargs("none")).endswith(no_thinking))
         self.assertTrue(self.render(t).endswith("hi" + HARMONY_TURN))
+
+    def test_mistral_forced_tool_choice_waits_for_think_end(self):
+        from serve.frontend import MISTRAL_ARGS, MISTRAL_CALL, MistralOutputParser, forced_call
+
+        tools = [{"name": "get_weather"}, {"name": "get_time"}]
+        self.assertEqual(forced_call("required", tools, form="mistral"), MISTRAL_CALL)
+        self.assertEqual(forced_call("required", [tools[0]], form="mistral"),
+                         f"{MISTRAL_CALL}get_weather{MISTRAL_ARGS}")
+        self.assertEqual(forced_call({"type": "function", "function": {"name": "get_weather"}}, tools, form="mistral"),
+                         f"{MISTRAL_CALL}get_weather{MISTRAL_ARGS}")
+
+        # With thinking=True, reasoning_now stays True until [/THINK] completes so a forced call waits for it.
+        p = MistralOutputParser(thinking=True, tools=tools)
+        self.assertTrue(p.reasoning_now)
+        for ch in "[THINK]I will look it up.":
+            p.feed(ch)
+            self.assertTrue(p.reasoning_now)
+        for ch in "[/THINK]":
+            p.feed(ch)
+        self.assertFalse(p.reasoning_now)
+        self.assertTrue(p.clean)
+        self.assertEqual(p.state, "content")
+
+        # Feeding the forced opener and JSON args yields the tool call cleanly.
+        evs = p.feed(forced_call({"type": "function", "function": {"name": "get_weather"}}, tools, form="mistral"))
+        evs += p.feed('{"city": "Rome"}') + p.finish()
+        calls = [e.call for e in evs if e.kind == "tool_call"]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].name, "get_weather")
+        self.assertEqual(calls[0].arguments, {"city": "Rome"})

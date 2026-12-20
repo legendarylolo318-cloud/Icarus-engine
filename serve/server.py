@@ -72,7 +72,8 @@ SETUP_CMD = "icarus" if (ROOT / "PACKAGED").is_file() else "./setup.sh"   # a de
 from serve import atem  # noqa: E402
 from serve.dsml import DsmlOutputParser  # noqa: E402
 from serve.frontend import (CALL_START, THINK_END, ChatTemplate, Event, GlmOutputParser, HarmonyParser,  # noqa: E402
-                            MistralOutputParser, OutputParser, ToolCall, allowed_tools, anthropic_format,
+                            MISTRAL_CALL, MISTRAL_THINK_END, MistralOutputParser, OutputParser, ToolCall, allowed_tools,
+                            anthropic_format,
                             anthropic_to_messages,
                             anthropic_tools, custom_tool_names, forced_call, images_of, legacy_function_call,
                             legacy_functions,
@@ -6521,9 +6522,10 @@ class Service:
                   MistralOutputParser if call_form == "mistral" else
                   DsmlOutputParser if call_form == "dsml" else
                   atem.AtemOutputParser if call_form == "atem" else OutputParser)
-        # what closes the thinking: Qwen's </think>, or Muse Glimmer's end of a message and the answer's header
+        # what closes the thinking: Qwen's </think>, Mistral v15's [/THINK], or Muse Glimmer's end of message
         is_atem = call_form == "atem"
-        think_close = atem.ANSWER if is_atem else REASONING_CLOSE
+        is_mistral = call_form == "mistral"
+        think_close = atem.ANSWER if is_atem else MISTRAL_THINK_END if is_mistral else REASONING_CLOSE
         # the Inkling reader wraps the parser and forwards its attributes; it shares no type with these two readers
         parser: Any = (HarmonyParser(thinking=thinking, tools=tools) if harmony else
                        reader(thinking=thinking, tools=with_history_tools(tools, sampling), stream_tools=True,
@@ -6571,7 +6573,7 @@ class Service:
         # a forced call waiting for the thinking to end: the model's own call opening (one token, Qwen's <tool_call>)
         # is not taken there, and the forced opening goes in its place - else the model's call, of a tool the force
         # does not name (one it made up), dropped the force and was refused as undeclared, and nothing was called
-        enc = self.tok.encode(CALL_START, parse_special=True) if force else []
+        enc = self.tok.encode(MISTRAL_CALL if is_mistral else CALL_START, parse_special=True) if force else []
         call_tok = enc[0] if len(enc) == 1 else None
         tail = ""                                       # the last characters written (the newlines before a call)
         one_done = False                                # one_call: the reply's one call has been written
@@ -6804,13 +6806,14 @@ class Service:
                                 if budget and parser.state == "reasoning":
                                     thought += 1
                                     # at a clean point: no tag held back, no character split across tokens
-                                    if thought >= budget and not parser.buf and not detok.pending():
+                                    if thought >= budget and getattr(parser, "clean", not parser.buf) and not detok.pending():
                                         wrap = True
                                         break
                                 if force:
                                     if any(ev.kind in ("tool_start", "tool_call") for ev in evs):
                                         force = None    # the model is writing a call of its own
-                                    elif parser.state == "content" and not parser.buf and not detok.pending():
+                                    elif (parser.state == "content" and getattr(parser, "clean", not parser.buf)
+                                          and not detok.pending() and not getattr(parser, "reasoning_now", False)):
                                         opens = True
                                         break
                                 if (sg is not None and not sg.active and parser.state not in ("reasoning", "rcall")
@@ -6976,13 +6979,18 @@ class Service:
                         # thinking ended, after the blank line the template puts before a call.
                         if wrap:
                             budget = st["thinking_budget"] = None
-                            text = REASONING_WRAP_UP + (force or "") if not is_atem else \
-                                REASONING_WRAP_UP.split("\n</think>")[0] + (atem.EOM + atem.START + force if force else
-                                                                             atem.ANSWER)
+                            if is_atem:
+                                text = REASONING_WRAP_UP.split("\n</think>")[0] + (
+                                    atem.EOM + atem.START + force if force else atem.ANSWER)
+                            elif is_mistral:
+                                text = REASONING_WRAP_UP.replace(THINK_END, MISTRAL_THINK_END) + (force or "")
+                            else:
+                                text = REASONING_WRAP_UP + (force or "")
                         elif is_atem:
                             text = parser.reopen() + force
                         else:
-                            text = "\n" * (2 - (len(tail) - len(tail.rstrip("\n")))) + force
+                            # NemoChonk writes [TOOL_CALLS] straight after [/THINK]: no Qwen-style blank line
+                            text = ("" if is_mistral else "\n" * (2 - (len(tail) - len(tail.rstrip("\n"))))) + force
                         force = None
                         extra = self.tok.encode(text, parse_special=True)
                         if max_new - n - len(extra) < 1:
