@@ -18,6 +18,7 @@
 #include "strata/kernels/cpu/expert_layout.hpp"
 #include "strata/platform/env.hpp"
 
+#include <limits>
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -97,15 +98,23 @@ inline int64_t adapt_swap_budget(int64_t cap, int64_t mib_per_token, int64_t tok
 /// windows route to most (a decayed count of 2 or more) of those neither in VRAM nor in the RAM copy take the RAM places
 /// of the copy's least routed ones (below 0.5), paired in that order; all the layers' pairs, the largest difference
 /// first.  `res` as choose_swaps'.
+/// `worth` (optional, [layers][n_expert]): what a routing of the expert saves when this RAM holds it, 1 where it would
+/// be read from the file and less where a network worker computes it - so the copy neither doubles what a worker has
+/// nor gives up for it what no other machine has.
 inline std::vector<TierSwap> choose_ram_swaps(const float* usage, const int32_t* res, int64_t layers, int64_t n_expert,
-                                              const FileExpertSource& src) {
+                                              const FileExpertSource& src, const float* worth = nullptr) {
     constexpr float kRouted = 2.0f, kUnused = 0.5f;
     constexpr size_t kPerLayer = 4;
+    static const float lead = [] {   // XESTRATA_RAM_ADAPT_LEAD: or a count this much over the copy's one, used or not
+        const char* v = strata::env_get("RAM_ADAPT_LEAD");
+        return v != nullptr && v[0] != '\0' ? std::strtof(v, nullptr) : std::numeric_limits<float>::infinity();
+    }();
     std::vector<TierSwap> swaps;
     std::vector<int32_t> ins, outs;
     for (int64_t l = 0; l < layers; ++l) {
         const float* u = usage + l * n_expert;
         const int32_t* r = res + l * n_expert;
+        const auto v = [&](int32_t e) { return worth != nullptr ? u[e] * worth[l * n_expert + e] : u[e]; };
         ins.clear();
         outs.clear();
         for (int32_t e = 0; e < (int32_t) n_expert; ++e) {
@@ -115,11 +124,12 @@ inline std::vector<TierSwap> choose_ram_swaps(const float* usage, const int32_t*
         }
         const size_t ni = std::min(ins.size(), kPerLayer), no = std::min(outs.size(), kPerLayer);
         std::partial_sort(ins.begin(), ins.begin() + (std::ptrdiff_t) ni, ins.end(),
-                          [&](int32_t a, int32_t b) { return u[a] > u[b]; });
+                          [&](int32_t a, int32_t b) { return v(a) > v(b); });
         std::partial_sort(outs.begin(), outs.begin() + (std::ptrdiff_t) no, outs.end(),
-                          [&](int32_t a, int32_t b) { return u[a] < u[b]; });
-        for (size_t i = 0; i < ni && i < no && u[outs[i]] < kUnused; ++i)
-            swaps.push_back({u[ins[i]] - u[outs[i]], (int32_t) l, ins[i], outs[i]});
+                          [&](int32_t a, int32_t b) { return v(a) < v(b); });
+        for (size_t i = 0; i < ni && i < no && 
+                           ((v(outs[i]) < kUnused && v(ins[i]) > v(outs[i])) || v(ins[i]) >= v(outs[i]) + lead); ++i)
+            swaps.push_back({v(ins[i]) - v(outs[i]), (int32_t) l, ins[i], outs[i]});
     }
     std::sort(swaps.begin(), swaps.end(), [](const TierSwap& a, const TierSwap& b) { return a.gain > b.gain; });
     return swaps;

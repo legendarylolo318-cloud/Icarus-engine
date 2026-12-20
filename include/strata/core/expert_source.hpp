@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstddef>
@@ -108,7 +109,8 @@ void set_ram_reserve_bytes(uint64_t bytes);
 
 /// A headroom kept free beside a RAM copy or cache, raised to the RAM reserve: the copy (an engine's experts, the
 /// image engine's streamed layers) takes less, so the reserve stays free.
-inline uint64_t ram_headroom(uint64_t headroom) { return std::max(headroom, ram_reserve_bytes()); }
+/// XESTRATA_RAM_HEADROOM_GIB=N (measuring): N GiB in place of `headroom`, still no less than the reserve.
+uint64_t ram_headroom(uint64_t headroom);
 
 /// #4051 (upstream 07d5ecfac): wait for the RAM an arena needs to come back.  An engine that was still exiting (or a
 /// program that was ending) holds memory a few seconds longer than its process; loading into that shortfall sent a 60 GiB
@@ -212,6 +214,8 @@ public:
     /// stays valid for the layer it was asked in and the next one or two; a consumer that keeps a blob longer (the
     /// prompt path's stager queues a whole chunk) copies it with `copy_blob` instead.
     virtual bool transient(int64_t layer, int64_t expert) const { (void) layer; (void) expert; return false; }
+    /// The expert is in the RAM copy of what VRAM does not hold (FileExpertSource's); false for a source without one.
+    virtual bool has_resident(int64_t, int64_t) const { return false; }
     /// #1353 (upstream 83a7dbc0): of the bytes `transient` experts would be copied from, the share whose pages are in
     /// RAM right now (a GGUF read in place whose page cache is warm), measured on a sample of up to `samples` experts;
     /// -1 when this source cannot tell (not a file source, or no residency query on this OS).  The prompt path's stager
@@ -293,6 +297,13 @@ public:
     /// Layer `layer`'s MoE input for `n_tok` tokens (host floats): predict and warm layer + 1.  Never waits: a
     /// prediction still running for an earlier layer makes this one skip.
     void submit(int64_t layer, const float* x, int64_t n_tok, const int32_t* host_res);
+    /// Before the first submit, where the choice is more than the largest product: `bias[l]` (n_expert) is added to
+    /// sqrt(softplus(product)), and `unscale[l]` (n_embd) takes layer l's own norm weights off its input - the routers
+    /// given to start() then have theirs multiplied in.
+    void set_choice(std::vector<std::vector<float>> bias, std::vector<std::vector<float>> unscale) {
+        bias_ = std::move(bias);
+        unscale_ = std::move(unscale);
+    }
     /// How many layers ahead of `layer` are predicted and warmed (STRATA_IO_PREFETCH_DEPTH; default 1, the next layer).
     /// A deeper one predicts layer + j from layer's input, which is less exact the further it looks.
     void set_depth(int d) { depth_ = d < 1 ? 1 : d > 4 ? 4 : d; }
@@ -304,6 +315,7 @@ public:
 private:
     void run();
     std::vector<std::vector<uint16_t>> routers_;
+    std::vector<std::vector<float>> bias_, unscale_;
     int64_t n_embd_ = 0, n_expert_ = 0;
     int k_ = 10;
     int depth_ = 1;
@@ -636,6 +648,11 @@ void set_tail_skip_rank(int r);
 /// more cached, or --batch slots)
 bool tail_skip_auto();
 /// `w` (n_tok x k, optional): the router's weights, for the network worker's weighted sums (NetGroup::begin).
+/// XESTRATA_TIER_STATS=1: the one-token windows' entries by where they were computed, and their time; else empty.
+std::string tier_stats_report(int64_t n_layers);
+/// Adds the time since `from` to the report's line `part` (a one-token window's work outside its layers) and sets `from`
+/// to now.  Nothing without XESTRATA_TIER_STATS.
+void tier_stats_part(const char* part, std::chrono::steady_clock::time_point& from);
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
                                 float* out, const float* w = nullptr);
 /// The routing counts expert_pool_dispatch_multi keeps for layer d.layers (d.usage, or d.route_rec by window), for a
@@ -763,7 +780,7 @@ public:
     // STRATA_EXCHANGE_ROTATE=1 can instead transfer buffer ownership (fully pinned/mapped slots; a pack whose layers
     // differ in block size keeps spares per size).
     /// Whether the compact copy holds `(layer, expert)`.
-    bool has_resident(int64_t layer, int64_t expert) const;
+    bool has_resident(int64_t layer, int64_t expert) const override;
     /// Host room for `n` evicted blobs (page-locked when possible).  Idempotent for the same or a smaller `n`.
     /// `bounce`: how many of the last buffers are only staged through and never hold an exchange (STRATA_EXCHANGE_ROTATE
     /// keeps those in the largest block size alone).
@@ -783,6 +800,7 @@ public:
     /// from RAM - it is resident on the GPU - while `out` is still read from its exchange buffer), then `commit_flip`
     /// (the caller's thread, between windows) points `out` there and drops the staging.  Returns how many were applied.
     void commit_copies();
+    bool exchanges_staged() const { return !staged_.empty(); }
     int64_t commit_flip();
     /// The compact copy's blob of `(layer, expert)`, or null; not counted as a read (any thread).
     const uint8_t* resident_blob(int64_t layer, int64_t expert) const;
@@ -796,6 +814,20 @@ public:
     /// STRATA_RAM_ADAPT: the same move as replace_resident, but `in` is copied out of the finished stage buffer a
     /// demand read left it in (no file read).  False, nothing changed, when `in` is not staged or still filling.
     bool replace_resident_staged(int64_t layer, int64_t in, int64_t out);
+    /// replace_resident in two steps, for a read on another thread (ExpertMover): `out` leaves the copy now and its place
+    /// is the caller's to fill (null: refused, nothing changed); end_replace gives the place to `in`.
+    uint8_t* begin_replace(int64_t layer, int64_t in, int64_t out, uint64_t& at);
+    void end_replace(int64_t layer, int64_t in, uint64_t at);
+    /// The bytes of an expert a recent read left in its buffer.  False: not there (any more).  Any thread.
+    bool copy_staged(int64_t layer, int64_t expert, uint8_t* dst);
+    /// copy_blob for a read nobody waits for (ExpertMover): past the page cache its slices go one at a time, each only
+    /// while no window's read is under way and `hold_behind` is off.
+    bool copy_blob_behind(int64_t layer, int64_t expert, uint8_t* dst);
+    /// Copies of the model's experts, each expert in one piece, one copy a drive: a read takes an equal part from every
+    /// copy at once.  `paths`: the files, ':' between them; `build`: write those that are missing (the experts' size
+    /// each).  Linux, the GGUF in place.  False: `err` says why, and the experts are read from the GGUF as before.
+    bool open_stripes(const std::string& paths, bool build, std::string& err);
+    void hold_behind(bool on);
     int64_t ram_adapts() const { return ram_adapts_; }
     int64_t ram_staged() const { return ram_staged_; }   ///< of ram_adapts(): copied out of a stage buffer
     /// STRATA_EXCHANGE_ROTATE=1 (opt-in, upstream 1e6cec80): a swap hands the exchange buffer over instead of copying
@@ -978,7 +1010,9 @@ private:
     uint64_t expert_bytes() const;
     /// The claim half of `prefetch` (the blobs this call must fill); `zc`: leave the experts the page cache holds whole
     /// in the mapping (their keys in zc_keys_).
-    void claim_todo(int64_t layer, const int64_t* experts, int64_t n, std::vector<Fill>& todo, bool zc);
+    /// `coming` (optional): the buffers another thread is filling with experts asked for here.
+    void claim_todo(int64_t layer, const int64_t* experts, int64_t n, std::vector<Fill>& todo, bool zc,
+                    std::vector<Fill>* coming = nullptr);
     std::vector<int64_t> zc_keys_;            ///< the keys the last prefetch_begin left in the mapping
     std::vector<int64_t> pending_keys_;       ///< keys currently being fetched by async_fill_
     std::thread async_fill_;                  ///< overlaps cold file reads with ready CPU experts
@@ -1034,6 +1068,34 @@ private:
         int fd = -1;
     };
     std::vector<Map> maps_;
+    // (the reads past the page cache are Linux's: elsewhere these stay empty)
+    /// XESTRATA_EXPERT_DIRECT=1: per file of maps_, a descriptor that reads past the page cache (O_DIRECT), or -1.
+    mutable std::vector<int> odirect_;
+    mutable std::once_flag odirect_once_;
+    int odirect_fd(size_t file) const;
+    /// open_stripes' files: a descriptor each (O_DIRECT), and where each layer's expert 0 starts in all of them.
+    std::vector<int> stripe_fd_;
+    std::vector<uint64_t> stripe_at_;
+    uint64_t stripe_blob(int64_t layer) const;     ///< an expert's bytes: its gate, up and down rows
+    uint64_t stripe_step(int64_t layer) const { return (stripe_blob(layer) + 4095) / 4096 * 4096; }
+    bool read_stripes(int64_t layer, int64_t expert, uint8_t* dst) const;
+    /// The threads that read every copy but the first (the reading thread takes that one), and the copies' speeds.
+    struct StripeReaders;
+    std::string stripe_report() const;
+    mutable std::shared_ptr<StripeReaders> stripe_readers_;
+    bool write_stripes(const std::vector<std::string>& paths, const std::vector<uint8_t>& head, uint64_t size,
+                       std::string& err) const;
+    /// The aligned buffers no read uses: kept, so a read neither faults nor clears megabytes first.
+    mutable std::mutex room_mu_;
+    mutable std::vector<std::pair<std::unique_ptr<uint8_t[]>, uint64_t>> rooms_;
+    mutable std::atomic<uint64_t> odirect_us_{0}, odirect_n_{0}, behind_n_{0};
+    mutable std::mutex behind_mu_;
+    mutable std::condition_variable behind_cv_;
+    mutable int wanted_ = 0;                  ///< the windows' reads under way (behind_mu_)
+    bool behind_held_ = false;
+    void want(int d) const;
+    /// `n` bytes at `at` of the file, through an aligned buffer.  False: the caller reads them otherwise.
+    bool read_odirect(int fd, uint64_t at, uint64_t n, uint8_t* dst) const;
     std::vector<const uint8_t*> role_ptr_;    ///< 3 x n_layers: gate / up / down of the layer's expert 0
     std::vector<uint64_t> role_bytes_;        ///< 3 x n_layers: bytes per expert of that role
     // the blobs assembled for `blob()`: a small pool of buffers, one per recent (layer, expert).  A buffer is
@@ -1053,6 +1115,7 @@ private:
     std::unordered_map<int64_t, size_t> stage_of_;
     uint64_t stage_blob_ = 0;
     uint64_t stage_seq_ = 0;
+    std::atomic<uint64_t> from_stage_{0};     ///< copy_staged's
     int64_t ram_adapts_ = 0;                  ///< replace_resident(_staged): experts moved into the compact copy
     int64_t ram_staged_ = 0;                  ///< replace_resident_staged: of those, copied out of a stage buffer
     std::vector<uint8_t> ram_adapt_buf_;      ///< ...one blob, read here before it replaces another

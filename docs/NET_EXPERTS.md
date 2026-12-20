@@ -154,6 +154,7 @@ On the host, the usual engine options and:
 
 - `--gpu-experts N|auto`: experts in the helper's VRAM. Without it the helper uses its CPU alone.
 - `--ram-gib G`: at most G GiB of experts in the helper's RAM. The default is the RAM that is free, less 2 GiB.
+- `--keep-ram`: the experts stay in this machine's RAM after the host disconnects. The next start sends only the ones that are missing, after comparing hashes. The RAM stays in use until the worker stops or another model replaces them.
 - `--offer-gib G`: of that RAM, at most G GiB for the experts as they are stored. The rest holds the most used ones in a layout the processor reads faster, 1.4 to 1.7 times the size (IQ1_S, IQ2_XXS, IQ2_XS, IQ2_S and IQ3_XXS). It pays where the processor is slow for its memory: on one with AVX but no AVX2 an expert takes about two thirds of the time, on a fast quad-core with two memory channels nothing is gained.
 - `--workers N`: the helper computes on N threads and the one that reads the network. Leave that one a thread of its own: N as large as the number of hardware threads makes an expert take two to three times as long.
 - `--allow ADDRESS[,ADDRESS...]`: only these IPv4 addresses may connect, besides being paired. `any` takes every address.

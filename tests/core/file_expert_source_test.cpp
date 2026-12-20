@@ -524,12 +524,22 @@ void test_replace_resident(bool pin) {
     // and back, then an exchange with the VRAM tier still works on the moved place
     require(src.replace_resident(0, 1, 4) && holds(1) && src.blob(0, 1) == place && !src.has_resident(0, 4),
             "replace back wrong");
+    // the same move in two steps, the bytes read between them (ExpertMover)
+    uint64_t at = 0;
+    require(src.begin_replace(0, 1, 4, at) == nullptr && src.begin_replace(0, 4, 4, at) == nullptr, "a wrong pair accepted");
+    uint8_t* const free_place = src.begin_replace(0, 4, 1, at);
+    require(free_place == place && !src.has_resident(0, 1) && !src.has_resident(0, 4), "begin_replace wrong");
+    require(holds(1), "the outgoing expert is not read from the file meanwhile");
+    require(src.copy_blob_behind(0, 4, free_place), "the read behind the windows failed");
+    src.end_replace(0, 4, at);
+    require(src.has_resident(0, 4) && holds(4) && holds(2), "end_replace wrong");
+    require(src.replace_resident(0, 1, 4) && holds(1), "replace after the two steps wrong");
     require(strata::gpu::copy(src.exchange_buffer(0), cache.device_slot(1), bytes), "D2H eviction failed");
     require(src.stage_exchange(0, 1, 3, 0), "stage after replace rejected");
     require(cache.fill_slot_blocking(1, truth[1].data(), err), err);
     require(src.commit_exchanges() == 1 && src.has_resident(0, 3) && holds(3) && !src.has_resident(0, 1),
             "exchange after replace wrong");
-    require(src.ram_adapts() == 2, "accounting wrong");
+    require(src.ram_adapts() == 4, "accounting wrong");
     std::cout << "replace_resident: pinned=" << pin << " exact_bytes=PASS\n";
 }
 

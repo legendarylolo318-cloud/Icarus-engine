@@ -507,10 +507,12 @@ inline float warp_sum(const sycl::sub_group& sg, float x) {
     return x;
 }
 
+// `group_rows` (ROWS = 1, no second matrix): the matrix is one of group_rows rows after the other, a product each.
 template<typename F, int NCOLS, int NW, int ROWS>
 sycl::event launch_kernel(sycl::queue& q, const void* weights, const void* x_q8_1, float* y, int n_in, int n_out,
-                          size_t groups, const void* weights2 = nullptr, float* y2 = nullptr, int n_out2 = 0) {
-    const auto* x = static_cast<const Q81Block*>(x_q8_1);
+                          size_t groups, const void* weights2 = nullptr, float* y2 = nullptr, int n_out2 = 0,
+                          int group_rows = 0) {
+    const auto* x_all = static_cast<const Q81Block*>(x_q8_1);
     const int m2 = weights2 ? (n_out2 > 0 ? n_out2 : n_out) : 0;
     constexpr int PW = NW - 1 > 0 ? NW - 1 : 1;
     return q.submit([&](sycl::handler& h) {
@@ -536,6 +538,17 @@ sycl::event launch_kernel(sycl::queue& q, const void* weights, const void* x_q8_
             const auto* w = static_cast<const typename F::Block*>(wsrc);
             const int blocks_per_row = n_in / F::DIV;
             const int x_stride = n_in / Q8K;                   // Q8_1 blocks per activation column
+            const Q81Block* x = x_all;
+            int out0 = row0;
+            if constexpr (ROWS == 1) {
+                if (group_rows > 0) {   // each `group_rows` rows read activations of their own and write columns of their own
+                    const int g = row0 / group_rows;
+                    x += std::size_t(g) * NCOLS * x_stride;
+                    ydst += std::size_t(g) * NCOLS * group_rows;
+                    out0 = row0 - g * group_rows;
+                }
+            }
+            const int out_rows = group_rows > 0 ? group_rows : n_out_cur;
             float tmp[NCOLS][ROWS] = {};
             for (int kbx = tid / F::T; kbx < blocks_per_row; kbx += BPI) {
                 const int kby = kbx * F::KBY;
@@ -573,7 +586,7 @@ sycl::event launch_kernel(sycl::queue& q, const void* weights, const void* x_q8_
                 for (int i = 0; i < ROWS; ++i) {
                     for (int l = 0; l < NW - 1; ++l) tmp[j][i] += at(l, j, i, tx);
                     tmp[j][i] = warp_sum(sg, tmp[j][i]);
-                    if (tx == i && row0 + i < n_out_cur) ydst[std::size_t(j) * n_out_cur + row0 + i] = tmp[j][i];
+                    if (tx == i && row0 + i < n_out_cur) ydst[std::size_t(j) * out_rows + out0 + i] = tmp[j][i];
                 }
             }
         });

@@ -813,12 +813,18 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
         const char* v = strata::env_get("NET_WORKER_SPIN");
         return v == nullptr || v[0] != '0';
     }();
+    // XESTRATA_NET_WORKER_AWAKE_MS=N: look for the next request for N ms before sleeping.  A processor whose clock drops
+    // between requests computes the next one several times slower (E3-1240 v5, powersave: 4.7 ms an expert against 0.9)
+    static const int awake_us = [] {
+        const char* v = strata::env_get("NET_WORKER_AWAKE_MS");
+        return v == nullptr ? 0 : 1000 * (int) std::clamp(std::strtol(v, nullptr, 10), 0L, 10000L);
+    }();
     const auto opened = Clock::now();
     while (!stop.load()) {
         int spin_us = 0;
         if (mid_window && worker_spin) {
             spin_us = (int) std::clamp(gap_ema_us * 1.5, 100.0, 2000.0);
-            const auto deadline = Clock::now() + std::chrono::microseconds(spin_us);
+            const auto deadline = Clock::now() + std::chrono::microseconds(std::max(spin_us, awake_us));
             bool ready = false;
             while (!stop.load()) {
                 if (s.wait_readable(0)) { ready = true; break; }
@@ -1643,12 +1649,15 @@ bool net_pack_layers_on() {
 std::vector<std::pair<int32_t, int32_t>> NetExperts::pack_local_ranking(
     const std::vector<std::pair<int32_t, int32_t>>& ranking, int64_t n_layers, int64_t n_expert,
     const std::function<bool(int64_t, int64_t)>& in_vram,
-    const std::function<uint64_t(int64_t, int64_t)>& bytes) {
+    const std::function<uint64_t(int64_t, int64_t)>& bytes, uint64_t room) {
     if (!net_pack_layers_on() || n_layers <= 0 || n_expert <= 0) return ranking;
     std::vector<uint64_t> outside_bytes((size_t) n_layers, 0);
     for (int64_t l = 0; l < n_layers; ++l)
         for (int64_t e = 0; e < n_expert; ++e)
             if (!in_vram(l, e)) outside_bytes[(size_t) l] += bytes(l, e);
+    uint64_t outside = 0;
+    for (const uint64_t b : outside_bytes) outside += b;
+    if (room < outside / 2) return ranking;
 
     std::vector<std::vector<int32_t>> by_layer((size_t) n_layers);
     std::vector<uint8_t> seen((size_t) (n_layers * n_expert), 0);
@@ -2003,6 +2012,10 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
 
         // Measure per-layer ms/expert on each online worker.
         const size_t W = w_.size();
+        std::vector<std::vector<uint8_t>> here(W, std::vector<uint8_t>((size_t) L * E, 0));   // --keep-ram's, from the Hello
+        for (size_t i = 0; i < W; ++i)
+            for (uint32_t l = 0; w_[i]->online() && l < L; ++l)
+                for (uint32_t e = 0; e < E; ++e) here[i][(size_t) l * E + e] = w_[i]->holds(l, (int32_t) e) ? 1 : 0;
         std::vector<std::vector<float>> t_exp(W);
         std::vector<double> rtt(W, 0.25);
         std::vector<uint64_t> rem_cap(W, 0);
@@ -2076,7 +2089,8 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                     double best_finish = 1e30;
                     for (size_t i = from_worker; i < w_.size(); ++i) {
                         if (!w_[i]->online() || cap[i] < b) continue;
-                        const double f = (load[i][(size_t) l] + hw) * stab_t[i][(size_t) l];
+                        double f = (load[i][(size_t) l] + hw) * stab_t[i][(size_t) l];
+                        if (here[i][(size_t) l * E + (size_t) e]) f *= 0.5;   // in its RAM since the last run: nothing to send
                         if (best < 0 || f < best_finish - 1e-9) {
                             best = (int) i;
                             best_finish = f;

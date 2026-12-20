@@ -238,6 +238,13 @@ void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, i
                 if (!sqrt_softplus) return sigmoid(v);
                 return sycl::sqrt(v > 20.0f ? v : sycl::log1p(sycl::exp(v)));
             };
+            // the lane's scores, once: the passes below read each of them k times
+            constexpr int kHeld = 32;
+            const bool held = n_expert <= kHeld * WARP;
+            float own[kHeld];
+            auto biased = [=](int e) { return (bias_on_logits ? l[e] : score(l[e])) + bias[e]; };
+            if (held)
+                for (int e = lane, j = 0; e < n_expert; e += WARP, ++j) own[j] = biased(e);
             // pass i: the best below pass i - 1's pick in the order (larger biased score, then lower index)
             float pv = INFINITY, mine = 0.0f;
             int pi = -1;
@@ -245,7 +252,7 @@ void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, i
                 float bv = -INFINITY;
                 int bi = n_expert;
                 for (int e = lane; e < n_expert; e += WARP) {
-                    const float v = (bias_on_logits ? l[e] : score(l[e])) + bias[e];
+                    const float v = held ? own[e / WARP] : biased(e);
                     if ((v < pv || (v == pv && e > pi)) && (v > bv || (v == bv && e < bi))) { bv = v; bi = e; }
                 }
                 for (int off = WARP / 2; off > 0; off >>= 1) {

@@ -7805,9 +7805,13 @@ int main(int argc, char** argv) {
         const std::vector<std::pair<int32_t, int32_t>>* ram_rank = stages.empty() ? &profile : &profile_all;
         if (net_experts.online()) {
             const auto& lay_n = strata::kernels::cpu::expert_layout();
+            const auto mem = strata::core::sample_host_memory();
+            const uint64_t keep = strata::core::detail::ram_headroom(copy_headroom);
+            uint64_t room = mem ? (mem->available > keep ? mem->available - keep : 0) : UINT64_MAX;
+            if (budget != strata::core::FileExpertSource::kResidentWhatFits) room = std::min<uint64_t>(room, budget);
             net_ram_rank = strata::core::NetExperts::pack_local_ranking(
                 *ram_rank, g.n_layers, g.n_expert, in_vram,
-                [&](int64_t l, int64_t e) { return lay_n.blob_bytes(l, e); });
+                [&](int64_t l, int64_t e) { return lay_n.blob_bytes(l, e); }, room);
             ram_rank = &net_ram_rank;
         }
         if (!src.pin_cache_complement(xcache, err, pin, other_gpus, lend_from,

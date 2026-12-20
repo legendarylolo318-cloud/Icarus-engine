@@ -3480,6 +3480,21 @@ int plain_main(int argc, char** argv) {
             pos += n_emit;
             continue;
         }
+        // XESTRATA_FOLLOW_ROWS=N (measuring, with --spec-follow): the continuation in windows of N tokens, what a
+        // verify window of that size takes when every draft is accepted
+        static const int rows = [] { const char* v = strata::env_get("FOLLOW_ROWS"); return v != nullptr ? std::atoi(v) : 1; }();
+        if (const size_t at = produced.size(); rows > 1 && rows <= T && at + (size_t) rows <= follow.size()) {
+            std::vector<int32_t> xs{produced.back()};
+            xs.insert(xs.end(), follow.begin() + (std::ptrdiff_t) at, follow.begin() + (std::ptrdiff_t) at + rows - 1);
+            if (!model.forward(xs.data(), rows, pos, out.data(), lg, err)) {
+                std::fprintf(stderr, "icarus (%s): %s\n", arch.c_str(), err.c_str());
+                return 1;
+            }
+            pos += rows;
+            for (int j = 0; j < rows; ++j)
+                if (!emit(j)) return 1;
+            continue;
+        }
         const int32_t x = produced.back();
         if (!model.forward(&x, 1, pos, out.data(), lg, err)) {
             std::fprintf(stderr, "icarus (%s): %s\n", arch.c_str(), err.c_str());
@@ -3514,6 +3529,8 @@ int plain_main(int argc, char** argv) {
     if (const strata::core::NetGroup* net = model.net_experts(); net != nullptr)   // the whole run, by token
         std::fprintf(stderr, "icarus (%s): network experts, a generated token: %s\n", arch.c_str(),
                      net->report({}, (double) std::max<size_t>(1, produced.size())).c_str());
+    if (const std::string t = strata::core::tier_stats_report(model.spec().n_moe_layers()); !t.empty())
+        std::fprintf(stderr, "icarus (%s): %s", arch.c_str(), t.c_str());
     if (model.ram_adapts() > 0)
         std::fprintf(stderr, "icarus (%s): %lld experts moved into the RAM copy in the places of unused ones, %lld of "
                              "them out of a stage buffer (XESTRATA_RAM_ADAPT)\n", arch.c_str(),

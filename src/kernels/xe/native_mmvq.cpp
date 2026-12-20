@@ -594,6 +594,55 @@ bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void*
     }
 }
 
+namespace {
+template<typename F>
+bool mmvq_groups(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int n_groups, int ncols,
+                 void* stream) {
+    validate_shape(n_in, ncols, F::DIV);
+    validate_pointer(weights);
+    validate_pointer(x_q8_1);
+    validate_pointer(y);
+    auto& q = validate_stream(stream);
+    const int rows = n_out * n_groups;
+    auto go = [&]<int NCOLS>(std::integral_constant<int, NCOLS>) {
+        launch_kernel<F, NCOLS, WARPS, 1>(q, weights, x_q8_1, y, n_in, rows, (std::size_t) rows, nullptr, nullptr, 0, n_out);
+    };
+    switch (ncols) {
+        case 1: go(std::integral_constant<int, 1>{}); return true;
+        case 2: go(std::integral_constant<int, 2>{}); return true;
+        case 3: go(std::integral_constant<int, 3>{}); return true;
+        case 4: go(std::integral_constant<int, 4>{}); return true;
+        default: return false;
+    }
+}
+}  // namespace
+
+void native_mmvq_groups(int ggml_type, const void* weights, const void* x_q8_1, float* y,
+                        int n_in, int n_out, int n_groups, int ncols, void* stream) {
+    if (n_out <= 0 || n_groups <= 0 || (int64_t) n_out * n_groups > INT32_MAX)
+        throw std::invalid_argument("native MMVQ groups require n_out > 0 and n_groups > 0");
+    // XESTRATA_MMVQ_GROUPS=0: a launch a group (to compare the two)
+    static const bool merge = [] { const char* v = strata::env_get("MMVQ_GROUPS"); return v == nullptr || v[0] != '0'; }();
+    bool done = false;
+    if (n_groups > 1 && merge) {
+        if (ggml_type == kNativeQ8Rows && native_q8_0_rows_ok(n_in))
+            done = mmvq_groups<Q80RowTraits>(weights, x_q8_1, y, n_in, n_out, n_groups, ncols, stream);
+        else if (ggml_type == kNativeQ6KRows && native_q6_k_rows_ok(n_in))
+            done = mmvq_groups<Q6KRowTraits>(weights, x_q8_1, y, n_in, n_out, n_groups, ncols, stream);
+        else if (ggml_type == 14)
+            done = mmvq_groups<Q6KTraits>(weights, x_q8_1, y, n_in, n_out, n_groups, ncols, stream);
+        else if (ggml_type == 12)
+            done = mmvq_groups<Q4KTraits>(weights, x_q8_1, y, n_in, n_out, n_groups, ncols, stream);
+    }
+    if (done) return;
+    const int file = ggml_type == kNativeQ8Rows ? 8 : ggml_type == kNativeQ6KRows ? 14 : ggml_type;
+    const std::size_t slice = native_mmvq_weight_bytes(file, n_in, n_out);
+    for (int g = 0; g < n_groups; ++g)
+        native_mmvq(ggml_type, static_cast<const uint8_t*>(weights) + std::size_t(g) * slice,
+                    static_cast<const uint8_t*>(x_q8_1) + native_q8_1_rows_bytes(n_in, (int64_t) g * ncols),
+                    y + std::size_t(g) * ncols * n_out, n_in, n_out, ncols, stream);
+}
+
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream) {
     switch (ggml_type) {

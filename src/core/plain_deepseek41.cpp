@@ -26,6 +26,7 @@
 
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/core/runtime.hpp"
+#include "strata/kernels/verify_kernels.hpp"
 #include "strata/kernels/bf16_gemv.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
 #include "strata/kernels/deepseek41.hpp"
@@ -229,6 +230,7 @@ bool PlainModel::load_deepseek41(std::string& err) {
         !mapped(T * (H + (uint64_t) attn_shapes().n_head_kv) * 4, (void**) &h_pos_, (void**) &m_pos_) ||
         !mapped(T * 4 + 16, (void**) &h_out_, (void**) &m_out_) || !mapped(16, (void**) &h_prob_, (void**) &m_prob_) ||
         !mapped(n_eg * T * EG * 4, (void**) &h_eg_, (void**) &m_eg_) ||
+        !mapped(std::max<uint64_t>(n_eg, 1) * 64, (void**) &h_eg_ready_, (void**) &m_eg_ready_) ||
         !mapped(cells * 4, (void**) &h_tokens_, (void**) &m_tokens_)) {
         err = "plain model: mapped staging allocation failed";
         return false;
@@ -281,21 +283,36 @@ bool PlainModel::load_deepseek41(std::string& err) {
 
 // The n-gram rows of the window's tokens: every row's page asked for at once, then each dequantized (48 rows a token of
 // a table that does not fit in RAM)
-bool PlainModel::stage_engram(const int32_t* tokens, int T, int64_t pos, std::string& err) {
+bool PlainModel::stage_engram(const int32_t* tokens, int T, int64_t pos, std::string& err, bool beside) {
+    engram_join();
     const ModelSpec& s = spec_;
     const size_t R = (size_t) s.engram_rows(), D = (size_t) s.engram_dim, n_eg = s.engram_layers.size();
     std::copy_n(tokens, T, h_tokens_ + pos);
     std::vector<int64_t> rows(n_eg * (size_t) T * R);
     for (size_t e = 0; e < n_eg; ++e)
         for (int t = 0; t < T; ++t) k::engram_rows(s, e, h_tokens_, pos + t, rows.data() + (e * (size_t) T + (size_t) t) * R);
-    for (const int64_t r : rows) strata::platform::advise_willneed(eg_table_ + (size_t) r * eg_row_, eg_row_);
-    for (size_t e = 0; e < n_eg; ++e)
-        for (size_t i = 0; i < (size_t) T * R; ++i)
-            if (!k::cpu::native_row_to_float(eg_type_, eg_table_ + (size_t) rows[e * (size_t) T * R + i] * eg_row_,
-                                             h_eg_ + (e * (size_t) opt_.max_t * R + i) * D, (int64_t) D)) {
-                err = "plain model: an n-gram row could not be dequantized";
-                return false;
-            }
+    auto read = [this, T, R, D, n_eg, rows = std::move(rows)] {
+        for (const int64_t r : rows) strata::platform::advise_willneed(eg_table_ + (size_t) r * eg_row_, eg_row_);
+        bool ok = true;
+        for (size_t e = 0; e < n_eg; ++e) {
+            for (size_t i = 0; i < (size_t) T * R; ++i)
+                ok = k::cpu::native_row_to_float(eg_type_, eg_table_ + (size_t) rows[e * (size_t) T * R + i] * eg_row_,
+                                                 h_eg_ + (e * (size_t) opt_.max_t * R + i) * D, (int64_t) D) && ok;
+            eg_failed_ = !ok;
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            *(volatile uint32_t*) (h_eg_ready_ + e * 16) = 1;   // a cache line each
+        }
+        hold_moves(false);
+        return ok;
+    };
+    for (size_t e = 0; e < n_eg; ++e) *(volatile uint32_t*) (h_eg_ready_ + e * 16) = 0;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (beside) {
+        eg_thread_ = std::thread(std::move(read));
+    } else if (!read()) {
+        err = "plain model: an n-gram row could not be dequantized";
+        return false;
+    }
     ds_end_ = pos + T;
     ds_from_ = pos == 0 ? 0 : std::max(ds_from_, ds_end_ - ds_ring_);
     return true;
@@ -354,12 +371,9 @@ void PlainModel::record_deepseek41_attn(const DBlock& b, int64_t l, int T, strat
     k::deepseek41_rotate_round(g_vo_, step_, T, H, L, freqs, true, 0, Round::Float8, cs);
     // the output: each group of heads through its own rows of o_a, then all of them through o_b
     const int64_t G = s.o_groups, GI = H * L / G, OR = s.o_lora_rank;
-    const size_t slice = k::native_mmvq_weight_bytes(file_type(b.o_a.type), (int) GI, (int) OR);
     k::glm5_transpose_abd(g_vo_, g_voT_, T, G, GI, cs);
     k::native_quantize_q8_1_rows(g_voT_, g_xq_, (int) GI, G * T, cs);
-    for (int64_t g = 0; g < G; ++g)
-        k::native_mmvq(b.o_a.type, (const uint8_t*) b.o_a.data + (size_t) g * slice,
-                       g_xq_ + k::native_q8_1_rows_bytes((int) GI, g * T), g_o_ + g * T * OR, (int) GI, (int) OR, T, cs);
+    k::native_mmvq_groups(b.o_a.type, b.o_a.data, g_xq_, g_o_, (int) GI, (int) OR, (int) G, T, cs);
     k::glm5_transpose_abd(g_o_, g_oy_, G, T, OR, cs);
     gproj(b.o, g_oy_, mix_, T, false, cs);
     (void) N;
@@ -389,6 +403,7 @@ bool PlainModel::record_window_deepseek41(int T, strata::gpu::Stream cs, std::st
     for (int64_t l = 0; l < s.n_layer; ++l) {
         const DBlock& b = dblocks_[(size_t) l];
         if (b.engram >= 0) {
+            k::wait_flag_ge(m_eg_ready_ + (size_t) b.engram * 16, 1, cs);
             k::copy_from_mapped(ds_eg_, m_eg_ + (size_t) b.engram * opt_.max_t * EG, (int64_t) T * EG, cs);
             gproj(b.eg_kv, ds_eg_, ds_egkv_, T, false, cs);
             k::deepseek41_engram_gate(g_hs_, ds_egkv_, b.eg_gate, eps, N, T, cs);

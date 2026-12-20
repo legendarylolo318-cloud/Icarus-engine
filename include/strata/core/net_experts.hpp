@@ -442,10 +442,12 @@ public:
     /// Reorders `ranking` for the host's local RAM complement when a network helper is online: completes as many full
     /// layers as possible in local RAM (cheapest non-VRAM byte count first, ties by layer index) so those layers incur
     /// zero network RTTs, concentrating remote experts into the fewest layers.  XESTRATA_NET_PACK_LAYERS=0 disables it.
+    /// `room`: the bytes the copy can take.  Below half of what VRAM does not hold, few layers would be whole and the
+    /// copy would hold mostly experts that are rarely routed to: the ranking's own order stays.
     static std::vector<std::pair<int32_t, int32_t>> pack_local_ranking(
         const std::vector<std::pair<int32_t, int32_t>>& ranking, int64_t n_layers, int64_t n_expert,
         const std::function<bool(int64_t, int64_t)>& in_vram,
-        const std::function<uint64_t(int64_t, int64_t)>& bytes);
+        const std::function<uint64_t(int64_t, int64_t)>& bytes, uint64_t room = UINT64_MAX);
 
 private:
     bool connect_to(net::Client& c, std::string& err, int timeout_ms) const;

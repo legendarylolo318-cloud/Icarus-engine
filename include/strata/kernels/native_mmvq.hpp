@@ -127,6 +127,11 @@ void native_iq4_nl_f32(const void* weights, const float* x, void* scratch_q8_1,
 // capability query returns false.
 bool native_mmvq_supported(int ggml_type) noexcept;
 std::size_t native_mmvq_weight_bytes(int ggml_type, int n_in, int n_out);
+/// `n_groups` matrices of n_in x n_out one after the other in `weights`, each times its own `ncols` columns
+/// (x_q8_1 [n_groups][ncols][n_in], y [n_groups][ncols][n_out]): in one launch where the type and ncols take it, the
+/// rows' arithmetic that of native_mmvq's work-group layout, else a launch each.
+void native_mmvq_groups(int ggml_type, const void* weights, const void* x_q8_1, float* y,
+                        int n_in, int n_out, int n_groups, int ncols, void* stream);
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream);
 /// native_mmvq of two matrices of one type and input width over the same activations in one launch (upstream b08cf3e1's

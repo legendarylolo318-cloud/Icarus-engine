@@ -33,6 +33,7 @@
 
 #include "strata/artifact/model_spec.hpp"
 #include "strata/core/draft_head.hpp"
+#include "strata/core/expert_mover.hpp"
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/expert_source.hpp"
 #include "strata/core/expert_tier.hpp"
@@ -812,7 +813,7 @@ private:
     /// `emb` false: no embeddings (a later stage's window, which reads the rows handed on).
     /// `rows_pos`: row t at rows_pos[t] instead (a batch window's rows)
     bool stage(const int32_t* tokens, int T, int64_t pos, std::string& err, bool emb = true,
-               const int64_t* rows_pos = nullptr);
+               const int64_t* rows_pos = nullptr, bool beside = false);
     /// `segs`: where a segmented window's graphs go (null: segs_[T])
     bool record_window(int T, strata::gpu::Stream cs, std::string& err, std::vector<strata::gpu::Graph*>* segs = nullptr);
     /// The control vector after block b's FFN write, on T rows of x (kernels/cvec.hpp), where it covers the layer
@@ -1215,7 +1216,13 @@ private:
     std::string ds_dump_file_;                ///< XESTRATA_LAYER_DUMP
     bool load_deepseek41(std::string& err);
     bool load_deepseek41_block(const GgufModel& m, int64_t l, DBlock& b, std::string& err);
-    bool stage_engram(const int32_t* tokens, int T, int64_t pos, std::string& err);
+    /// `beside`: the rows are read on a thread while the window runs, and the GPU waits for each layer's at that layer
+    /// (h_eg_ready_, a flag a layer); engram_join after the window.
+    bool stage_engram(const int32_t* tokens, int T, int64_t pos, std::string& err, bool beside = false);
+    void engram_join() { if (eg_thread_.joinable()) eg_thread_.join(); }
+    std::thread eg_thread_;
+    uint32_t *h_eg_ready_ = nullptr, *m_eg_ready_ = nullptr;
+    bool eg_failed_ = false;                  ///< the thread's, read once it is joined
     bool record_window_deepseek41(int T, strata::gpu::Stream cs, std::string& err);
     void record_deepseek41_attn(const DBlock& b, int64_t l, int T, strata::gpu::Stream cs);
     bool dump_layers(int T, int64_t pos, std::string& err) const;
@@ -1489,6 +1496,33 @@ private:
     strata::gpu::Event* swap_ev_ = nullptr;
     struct PendingSwap { int32_t layer, expert, slot; };
     std::vector<PendingSwap> pending_;
+    // the experts a round brings in from the files, read beside the windows (expert_mover.hpp)
+    std::unique_ptr<ExpertMover> mover_;
+    std::vector<uint8_t*> move_bufs_;        ///< pinned, all of them
+    std::vector<uint8_t*> move_free_;        ///< those no read and no copy uses
+    std::vector<uint8_t*> move_landing_;     ///< those pending_'s copies read
+    bool open_mover();
+    /// What a routing costs less once this PC holds the expert (choose_ram_swaps' worth), empty without network workers.
+    const std::vector<float>& expert_worth();
+    std::vector<float> worth_;
+    int64_t worth_at_ = -1;                   ///< the window it was made at
+    void hold_moves(bool on);   ///< the drive is the window's own
+    /// The reads that are done: into the RAM copy at once, into VRAM by a copy on swap_cs_ (pending_).
+    bool take_moves(std::string& err);
+    /// A round's exchanges beside the windows: the evicted experts are copied back first while their slots still serve
+    /// (back_, back_ev_), and the incoming ones of a RAM copy that is not page-locked into exchange buffers of
+    /// their own (commit_); finish_back, between later windows, evicts them and starts the copies in (bring_in); once
+    /// those have landed, commit_ moves the evicted blobs to their places in the RAM copy.
+    struct BackSwap { TierSwap swap; int32_t slot; int64_t q; const uint8_t* from; };
+    std::vector<BackSwap> back_;
+    strata::gpu::Event* back_ev_ = nullptr;
+    std::thread commit_;
+    std::atomic<bool> commit_done_{false};
+    bool adapt_late_ = false;                ///< a round was due while the last one was still under way
+    bool finish_back(std::string& err);
+    /// `from` (optional): where each one's bytes are, page-locked.
+    bool bring_in(const std::vector<TierSwap>& swaps, bool beside, std::string& err,
+                  const std::vector<const uint8_t*>* from = nullptr);
     std::vector<strata::gpu::Graph*> exec_;                      ///< per T: the whole window
     std::vector<std::vector<strata::gpu::Graph*>> segs_;         ///< per T: the segments (MoeWindow::segmented)
     std::vector<strata::gpu::Graph*> sexec_;                     ///< per T: the whole window, qsa_short_'s form

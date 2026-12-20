@@ -155,9 +155,14 @@ PlainModel::~PlainModel() {
     }
     next_.clear();   // the later stages read the root's experts and pool
     lookahead_.reset();   // stop before freeing the expert source it warms
+    engram_join();
+    hold_moves(false);
+    mover_.reset();
+    if (commit_.joinable()) commit_.join();   // it writes the RAM copy
     const OnDevice on(dev_);
     if (route_dump_ != nullptr && root_ == this) std::fclose(route_dump_);
     if (swap_cs_ != nullptr) strata::gpu::stream_sync(swap_cs_);
+    for (uint8_t* b : move_bufs_) strata::gpu::free(b);
     if (cs_ != nullptr) strata::gpu::stream_sync(cs_);
     strata::gpu::free(tap_dev_);
     strata::gpu::free(ptap_dev_);
@@ -193,6 +198,7 @@ PlainModel::~PlainModel() {
                     (void*) hand_host_, (void*) h_rroute_})
         strata::gpu::free(p);
     if (swap_ev_ != nullptr) strata::gpu::event_destroy(swap_ev_);
+    if (back_ev_ != nullptr) strata::gpu::event_destroy(back_ev_);
     if (swap_cs_ != nullptr) strata::gpu::stream_destroy(swap_cs_);
     if (cs_ != nullptr) strata::gpu::stream_destroy(cs_);
 }
@@ -2206,6 +2212,13 @@ bool PlainModel::open_experts(std::string& err) {
             if (const char* v = strata::env_get("FETCH_THREADS"))   // the prompt's read-ahead threads, as generate.cpp
                 if (const long n = std::strtol(v, nullptr, 10); n > 0) file->set_fetch_threads((int) std::min<long>(n, 256));
             if (!file->open(std::string(), L, E, err)) return false;
+            if (const char* v = strata::env_get("EXPERT_STRIPES"); v != nullptr && v[0] != '\0') {
+                const char* b = strata::env_get("EXPERT_STRIPES_BUILD");
+                std::string why;
+                if (file->open_stripes(v, b != nullptr && b[0] == '1', why))
+                    std::fprintf(stderr, "icarus plain: the experts are read from their copies, a part of each at once (%s)\n", v);
+                else std::fprintf(stderr, "icarus plain: WARNING: XESTRATA_EXPERT_STRIPES: %s; reading the GGUF\n", why.c_str());
+            }
             const char* io_pf_env = strata::env_get("IO_PREFETCH");
             const bool io_pf_default = (io_pf_env == nullptr || io_pf_env[0] == '\0') && file->linux_io_defaults();
             if (io_pf_default || (io_pf_env != nullptr && std::strtol(io_pf_env, nullptr, 10) != 0)) {
@@ -2432,11 +2445,19 @@ bool PlainModel::open_experts(std::string& err) {
     disp_.host_res = res_.data();
     disp_.plan = win_.sink();
     disp_.pcie_num = 0;
-    if (root_ == this && !blocks_.empty() && src_ != nullptr && src_->warms() && opt_.split_at.empty() && moe_trunk_ > 1 &&
-        [] { const char* v = strata::env_get("LOOKAHEAD"); return v == nullptr || std::strtol(v, nullptr, 10) != 0; }()) {
+    if (root_ == this && (ds_ || !blocks_.empty()) && src_ != nullptr && src_->warms() && opt_.split_at.empty() && moe_trunk_ > 1 &&
+        [this] {   // DeepSeek-V4.1-Flash: only when asked for, its wrong guesses cost the drive what the right ones saved
+            const char* v = strata::env_get("LOOKAHEAD");
+            return v == nullptr ? ds_ == 0 : std::strtol(v, nullptr, 10) != 0;
+        }()) {
         const int64_t N = s.n_embd;
         std::vector<std::vector<uint16_t>> routers((size_t) moe_trunk_);
         std::vector<float> tmp((size_t) (E * N));
+        std::vector<std::vector<float>> bias, unscale;
+        if (ds_) {
+            bias.resize((size_t) moe_trunk_, std::vector<float>((size_t) E));
+            unscale.resize((size_t) moe_trunk_, std::vector<float>((size_t) N));
+        }
         bool ok = true;
         for (int64_t l = lb_; l < le_ && ok; ++l) {
             if (!s.layer_routes(l)) continue;
@@ -2446,6 +2467,14 @@ bool PlainModel::open_experts(std::string& err) {
             if (ml < 0 || ml >= moe_trunk_ || router == nullptr) { ok = false; break; }
             ok = strata::gpu::copy(tmp.data(), router, tmp.size() * sizeof(float));
             if (!ok) break;
+            if (ds_) {
+                std::vector<float>& u = unscale[(size_t) ml];
+                ok = strata::gpu::copy(u.data(), dblocks_[(size_t) l].ffn_norm, u.size() * sizeof(float)) &&
+                     strata::gpu::copy(bias[(size_t) ml].data(), dblocks_[(size_t) l].router_b, (size_t) E * sizeof(float));
+                if (!ok) break;
+                for (size_t i = 0; i < tmp.size(); ++i) tmp[i] *= u[i % (size_t) N];
+                for (float& v : u) v = v != 0.0f ? 1.0f / v : 0.0f;
+            }
             auto& dst = routers[(size_t) ml];
             dst.resize(tmp.size());
             for (size_t i = 0; i < tmp.size(); ++i) {
@@ -2458,6 +2487,7 @@ bool PlainModel::open_experts(std::string& err) {
         const int lk = kv ? (int) std::strtol(kv, nullptr, 10) : (int) s.n_expert_used;
         std::string lerr;
         auto la = std::make_unique<RouterLookahead>();
+        if (ds_) la->set_choice(std::move(bias), std::move(unscale));
         if (ok && la->start(std::move(routers), N, E, lk, src_, lerr)) {
             if (const char* dv = strata::env_get("IO_PREFETCH_DEPTH"); dv != nullptr && std::strtol(dv, nullptr, 10) > 0)
                 la->set_depth((int) std::strtol(dv, nullptr, 10));
@@ -2946,9 +2976,12 @@ void PlainModel::finish_experts() {
                 for (int32_t l = 0; l < (int32_t) n_moe_; ++l) order.emplace_back(l, e);
         if (net_ != nullptr && net_->online()) {
             const auto& lay_n = strata::kernels::cpu::expert_layout();
+            const auto mem = sample_host_memory();
+            uint64_t room = mem ? (mem->available > headroom ? mem->available - headroom : 0) : UINT64_MAX;
+            if (opt_.resident_gib > 0) room = std::min(room, (uint64_t) (opt_.resident_gib * 1073741824.0));
             order = NetExperts::pack_local_ranking(
                 order, n_moe_, E, [&](int64_t l, int64_t e) { return res_[(size_t) (l * E + e)] >= 0; },
-                [&](int64_t l, int64_t e) { return lay_n.blob_bytes(l, e); });
+                [&](int64_t l, int64_t e) { return lay_n.blob_bytes(l, e); }, room);
         }
         // STRATA_RESIDENT_PIN=0: never page-locked, 1: always; else as the RAM allows (#11), as generate.cpp
         using Pin = FileExpertSource::Pin;
@@ -5072,7 +5105,8 @@ bool PlainModel::run_window(int T, bool mtp, std::string& err) {
 }
 
 // The window's inputs in the mapped staging: the tokens' embedding rows, their step records and rotary positions.
-bool PlainModel::stage(const int32_t* tokens, int T, int64_t pos, std::string& err, bool emb, const int64_t* rows_pos) {
+bool PlainModel::stage(const int32_t* tokens, int T, int64_t pos, std::string& err, bool emb, const int64_t* rows_pos,
+                       bool beside) {
     const ModelSpec& s = spec_;
     const int64_t N = s.n_embd, NH = s.n_head;
     const k::QsaShapes qs = attn_shapes();
@@ -5088,7 +5122,7 @@ bool PlainModel::stage(const int32_t* tokens, int T, int64_t pos, std::string& e
         int32_t* pk = h_pos_ + (size_t) opt_.max_t * NH;
         for (int64_t h = 0; h < qs.n_head_kv; ++h) pk[(size_t) (t * qs.n_head_kv + h)] = (int32_t) p;
     }
-    if (ds_ && !stage_engram(tokens, T, pos, err)) return false;
+    if (ds_ && !stage_engram(tokens, T, pos, err, beside)) return false;
     return true;
 }
 
@@ -5281,7 +5315,15 @@ bool PlainModel::forward_run(const int32_t* tokens, int64_t n, int64_t pos, int3
 
 bool PlainModel::stage_forward(const int32_t* tokens, int T, int64_t pos, const float* hand_in, std::string& err,
                                bool defer) {
-    if (!settle_window(err) || !stage(tokens, T, pos, err, first())) return false;
+    auto part = std::chrono::steady_clock::now();
+    if (!settle_window(err)) return false;
+    if (T == 1) tier_stats_part("the last round's swaps", part);
+    hold_moves(true);
+    static const bool beside = [] { const char* v = strata::env_get("ENGRAM_BESIDE"); return v == nullptr || v[0] != '0'; }();
+    const bool staged = stage(tokens, T, pos, err, first(), nullptr, beside && ds_ && !dense_ && !win_.segmented() && next_.empty() && root_ == this);
+    if (!ds_ || !staged) hold_moves(false);   // else the n-gram rows' read does
+    if (!staged) return false;
+    if (T == 1) tier_stats_part("the token's rows", part);
     if (hand_in != nullptr) std::memcpy(h_in_, hand_in, (size_t) T * (size_t) hand_w_ * 4);
     ring_advance(pos, T);
     pcie_probe_before();
@@ -5300,7 +5342,9 @@ bool PlainModel::stage_forward(const int32_t* tokens, int T, int64_t pos, const 
                     : res ? launch_res(T, false, rexec_[(size_t) T], moe_trunk_, moe_local_.data(), err)
                           : launch_serve(ex[(size_t) T], sg[(size_t) T], moe_trunk_, moe_local_.data(), T, err);
     qsa_short_ = false;   // (the batch windows and the MTP layer record the full form)
+    engram_join();
     if (!ok) return false;
+    if (eg_failed_) { err = "plain model: an n-gram row could not be dequantized"; return false; }
     if (cpu_tail_ != nullptr && !tail_and_head(T, pos, err)) return false;
     if (last()) pick(logits_, T, pos, m_out_, cs_);
     if (!strata::gpu::stream_sync(cs_)) {
@@ -5522,6 +5566,7 @@ bool PlainModel::stage_slots(const int32_t* tokens, const int* slot, const int64
     if ((!eager && !capture(T, false, bexec_[set], bsegs_[set], err)) || !settle_window(err) ||
         !stage(tokens, T, 0, err, first(), pos))
         return false;
+    hold_moves(false);   // after_rows paused them until this window's rows were read
     if (hand_in != nullptr) std::memcpy(h_in_, hand_in, (size_t) T * (size_t) hand_w_ * 4);
     pcie_probe_before();
     const double pool0 = disp_.ms_plan + disp_.ms_actq + disp_.ms_jobs + disp_.ms_run;
@@ -5649,9 +5694,103 @@ bool PlainModel::after_rows(int rows, int64_t pos0, std::string& err) {
     }
     // a round at fixed positions of the text (window-invariant swaps, #152), a layer split's stages in turn
     // (adapt_phase_), so that one's copies land before the next's
+    auto part = std::chrono::steady_clock::now();
+    if (mover_ != nullptr) {
+        hold_moves(true);   // until the next window's rows are read
+        if (!settle_swaps(false, err) || !finish_back(err) || !take_moves(err)) return false;
+    }
+    if (rows == 1) tier_stats_part("moves", part);
     const int64_t period = root_->adapt_period_;
-    if (period > 0 && (pos0 + rows + adapt_phase_) / period != (pos0 + adapt_phase_) / period && !adapt(err)) return false;
+    if (period > 0 && (adapt_late_ || (pos0 + rows + adapt_phase_) / period != (pos0 + adapt_phase_) / period) && !adapt(err))
+        return false;
+    if (rows == 1) tier_stats_part("VRAM rounds", part);
     ram_adapt();
+    if (rows == 1) tier_stats_part("RAM rounds", part);
+    return true;
+}
+
+// XESTRATA_ADAPT_BESIDE=1: the rounds' file reads on a thread of their own, one at a time: the windows' reads share the
+// drive.  Not with --deterministic (a move would land when its read is done, not at a
+// place of the text), a layer split, or experts whose sizes differ within a layer.
+bool PlainModel::open_mover() {
+    if (mover_ != nullptr) return true;
+    static const bool on = [] {
+        const char* v = strata::env_get("ADAPT_BESIDE");
+        const char* d = strata::env_get("DETERMINISTIC");
+        return v != nullptr && v[0] == '1' && (d == nullptr || d[0] == '\0' || d[0] == '0');
+    }();
+    if (!on || !opt_.adapt_async || !next_.empty() || root_ != this || k::cpu::expert_layout().mixed()) return false;
+    constexpr int kBufs = 16;
+    while ((int) move_bufs_.size() < kBufs) {
+        uint8_t* b = nullptr;
+        if (!strata::gpu::alloc_host(&b, (size_t) k::cpu::expert_layout().max_blob)) break;
+        move_bufs_.push_back(b);
+    }
+    if (move_bufs_.empty() || (back_ev_ == nullptr && !strata::gpu::event_create(&back_ev_))) return false;
+    move_free_ = move_bufs_;
+    mover_ = std::make_unique<ExpertMover>([this, file = dynamic_cast<FileExpertSource*>(src_)](int64_t l, int64_t e, uint8_t* dst) {
+                                               return file != nullptr ? file->copy_blob_behind(l, e, dst) : src_->copy_blob(l, e, dst);
+                                           },
+                                           spec_.n_expert, 1);
+    return true;
+}
+
+const std::vector<float>& PlainModel::expert_worth() {
+    // a worker's reply against a read from the drive (XESTRATA_ADAPT_ELSEWHERE; 1: no difference made)
+    static const float share = [] {
+        const char* v = strata::env_get("ADAPT_ELSEWHERE");
+        return v != nullptr && v[0] != '\0' ? std::clamp(std::strtof(v, nullptr), 0.0f, 1.0f) : 1.0f;
+    }();
+    if (net_ == nullptr || !net_->configured() || share >= 1.0f) return worth_;
+    if (worth_at_ >= 0 && windows_ - worth_at_ < 32) return worth_;
+    worth_at_ = windows_;
+    worth_.resize(res_.size());
+    for (int64_t l = 0; l < n_moe_; ++l)
+        for (int64_t e = 0; e < spec_.n_expert; ++e)
+            worth_[(size_t) (l * spec_.n_expert + e)] = net_->holds(l, (int32_t) e) ? share : 1.0f;
+    return worth_;
+}
+
+void PlainModel::hold_moves(bool on) {
+    if (mover_ == nullptr) return;
+    mover_->pause(on);
+    if (auto* file = dynamic_cast<FileExpertSource*>(src_)) file->hold_behind(on);
+}
+
+bool PlainModel::take_moves(std::string& err) {
+    // one event for a batch of copies: the last batch lands first
+    if (!pending_.empty() || commit_.joinable()) return true;
+    for (const ExpertMover::Move& m : mover_->take()) {
+        if (!m.ok) { err = "plain model: an expert could not be read for the adaptive tier"; return false; }
+        if (!m.to_vram) {
+            complement_->end_replace(m.layer, m.in, m.at);
+            continue;
+        }
+        auto& f = free_[(size_t) m.layer];
+        int32_t* const r = res_.data() + (size_t) m.layer * (size_t) spec_.n_expert;
+        if (r[m.in] < 0 && m.out >= 0 && r[m.out] >= 0) {
+            f.push_back(r[m.out]);
+            r[m.out] = -1;
+        }
+        if (r[m.in] >= 0 || f.empty()) {   // another round was faster
+            move_free_.push_back(m.dst);
+            continue;
+        }
+        const int32_t slot = f.back();
+        if (!strata::gpu::copy_async(cache_.device_slot(slot), m.dst, k::cpu::expert_layout().blob_bytes(m.layer), swap_cs_)) {
+            err = std::string("plain model: the adaptive tier's copy: ") + strata::gpu::last_error();
+            return false;
+        }
+        f.pop_back();
+        pending_.push_back({m.layer, m.in, slot});
+        move_landing_.push_back(m.dst);
+        ++swaps_total_;
+    }
+    pending_age_ = 0;
+    if (!pending_.empty() && !strata::gpu::event_record(swap_ev_, swap_cs_)) {
+        err = std::string("plain model: the adaptive tier's copies: ") + strata::gpu::last_error();
+        return false;
+    }
     return true;
 }
 
@@ -5673,8 +5812,20 @@ void PlainModel::ram_adapt() {
         return e != nullptr ? std::max(0, (int) std::strtol(e, nullptr, 10)) : 0;
     }();
     if (n <= 0 || complement_ == nullptr || !complement_->complement_ready() || disp_.usage.empty() ||
-        !next_.empty() || root_ != this || !pending_.empty() || windows_ < 2)
+        !next_.empty() || root_ != this || windows_ < 2)
         return;
+    if (open_mover()) {
+        for (const TierSwap& x : choose_ram_swaps(disp_.usage.data(), res_.data(), n_moe_, spec_.n_expert, *complement_,
+                                                   expert_worth().empty() ? nullptr : worth_.data())) {
+            if (mover_->busy(x.layer, x.in)) continue;
+            if (mover_->in_flight() >= move_bufs_.size() + (size_t) n) break;
+            ExpertMover::Move m{x.layer, x.in, x.out, nullptr, 0, false, false};
+            m.dst = complement_->begin_replace(x.layer, x.in, x.out, m.at);
+            if (m.dst != nullptr) mover_->submit(m);
+        }
+        return;
+    }
+    if (!pending_.empty()) return;
     ram_adapt_round(disp_.usage.data(), res_.data(), n_moe_, spec_.n_expert, *complement_, n);
 }
 
@@ -6293,7 +6444,9 @@ bool PlainModel::adapt(std::string& err, int64_t max_swaps, int64_t max_evict) {
             if (!st->settle_swaps(true, err)) return false;
         }
     if (!settle_swaps(max_swaps > 0, err)) return false;
-    if (!pending_.empty()) return true;   // the last round's copies are still landing: no new round yet
+    // the last round's copies are still landing: no new round yet
+    adapt_late_ = mover_ != nullptr && (!pending_.empty() || !back_.empty() || commit_.joinable());
+    if (adapt_late_ || !pending_.empty()) return true;
     using Swap = TierSwap;   // out < 0: a free slot
     std::vector<Swap> swaps = choose_swaps(
         disp_.usage.data(), res_.data(), L, E, opt_.adapt_min_gain,
@@ -6313,6 +6466,16 @@ bool PlainModel::adapt(std::string& err, int64_t max_swaps, int64_t max_evict) {
                     }),
                     swaps.end());
     }
+    // an expert read from the files drops the one it evicts from this PC: it has to be worth more than that one
+    if (complement_ != nullptr && !expert_worth().empty())
+        swaps.erase(std::remove_if(swaps.begin(), swaps.end(), [&](const Swap& w) {
+                        if (w.out < 0 || complement_->has_resident(w.layer, w.in) || complement_->has_resident(w.layer, w.out))
+                            return false;
+                        const size_t at = (size_t) (w.layer * E);
+                        return disp_.usage[at + (size_t) w.in] * worth_[at + (size_t) w.in] <
+                               disp_.usage[at + (size_t) w.out] * worth_[at + (size_t) w.out];
+                    }),
+                    swaps.end());
     // and at most adapt_mib_per_token of copies for each token the windows read since the last round
     const int64_t cap = max_swaps > 0 ? max_swaps
                                       : adapt_swap_budget(opt_.adapt_swaps, opt_.adapt_mib_per_token, tokens_since_adapt_);
@@ -6323,6 +6486,44 @@ bool PlainModel::adapt(std::string& err, int64_t max_swaps, int64_t max_evict) {
                     swaps.end());
     }
     if ((int64_t) swaps.size() > cap) swaps.resize((size_t) cap);
+    const bool beside = open_mover();
+    if (beside && complement_ != nullptr && max_swaps <= 0) {   // the copies back beside the next window: finish_back
+        struct Lift { const uint8_t* from; uint8_t* to; uint64_t bytes; };
+        std::vector<Lift> lift;
+        std::vector<Swap> rest;
+        for (const Swap& w : swaps) {
+            const int32_t slot = w.out < 0 ? -1 : res_[(size_t) (w.layer * E + w.out)];
+            uint8_t* const to = complement_->exchange_buffer((int64_t) back_.size(), w.layer);
+            if (slot < 0 || !complement_->has_resident(w.layer, w.in) || complement_->has_resident(w.layer, w.out)) {
+                rest.push_back(w);
+                continue;
+            }
+            const int64_t q_in = complement_->exchange_capacity() - 1 - (int64_t) back_.size();
+            if (to == nullptr || q_in <= (int64_t) back_.size()) continue;
+            const uint8_t* from = complement_->resident_blob(w.layer, w.in);
+            if (!strata::gpu::is_host_usm(from) && !(dev_ >= 0 && src_->registered_on(dev_))) {
+                lift.push_back({from, complement_->exchange_buffer(q_in, w.layer), k::cpu::expert_layout().blob_bytes(w.layer)});
+                from = lift.back().to;
+            }
+            if (!strata::gpu::copy_async(to, cache_.device_slot(slot), k::cpu::expert_layout().blob_bytes(w.layer), swap_cs_)) {
+                err = std::string("plain model: the adaptive tier's copy back: ") + strata::gpu::last_error();
+                return false;
+            }
+            back_.push_back({w, slot, (int64_t) back_.size(), from});
+        }
+        if (!back_.empty() && !strata::gpu::event_record(back_ev_, swap_cs_)) {
+            err = std::string("plain model: the adaptive tier's copies back: ") + strata::gpu::last_error();
+            return false;
+        }
+        swaps.swap(rest);
+        if (!lift.empty()) {
+            commit_done_.store(false, std::memory_order_relaxed);
+            commit_ = std::thread([this, lift = std::move(lift)] {
+                for (const Lift& x : lift) std::memcpy(x.to, x.from, (size_t) x.bytes);
+                commit_done_.store(true, std::memory_order_release);
+            });
+        }
+    }
     // the RAM tier of what VRAM does not hold: an evicted expert goes back into the RAM copy, in the place of the one
     // that comes in (FileExpertSource's exchanges), read back from its slot before the slot is written; the copy
     // keeps it from the exchange buffer until the new one has landed (settle_swaps commits them)
@@ -6331,7 +6532,43 @@ bool PlainModel::adapt(std::string& err, int64_t max_swaps, int64_t max_evict) {
         err = std::string("plain model: the adaptive tier's copy back: ") + strata::gpu::last_error();
         return false;
     }
-    for (const Swap& w : swaps) {
+    if (!bring_in(swaps, beside, err)) return false;
+    for (float& v : disp_.usage) v *= opt_.adapt_decay;
+    return opt_.adapt_async || settle_swaps(true, err);
+}
+
+bool PlainModel::finish_back(std::string& err) {
+    if (back_.empty() || !pending_.empty() || !strata::gpu::event_query(back_ev_)) return true;
+    if (commit_.joinable()) {
+        if (!commit_done_.load(std::memory_order_acquire)) return true;
+        commit_.join();
+    }
+    std::vector<TierSwap> go;
+    std::vector<const uint8_t*> from;
+    for (const BackSwap& b : back_) {   // a read that landed meanwhile may have changed the pair: then it stays as it is
+        const int32_t* const r = res_.data() + (size_t) b.swap.layer * (size_t) spec_.n_expert;
+        if (r[b.swap.in] < 0 && r[b.swap.out] == b.slot &&
+            complement_->stage_exchange(b.swap.layer, b.swap.in, b.swap.out, b.q)) {
+            go.push_back(b.swap);
+            from.push_back(b.from);
+        }
+    }
+    back_.clear();
+    return bring_in(go, true, err, &from);
+}
+
+// The incoming experts of a round: their copies start (pending_), or their file reads (mover_), or they are read here.
+bool PlainModel::bring_in(const std::vector<TierSwap>& swaps, bool beside, std::string& err,
+                          const std::vector<const uint8_t*>* from) {
+    const int64_t E = spec_.n_expert;
+    for (size_t i = 0; i < swaps.size(); ++i) {
+        const TierSwap& w = swaps[i];
+        if (beside && src_->transient(w.layer, w.in)) {   // take_moves brings it in, when it is read
+            if (move_free_.empty() || mover_->busy(w.layer, w.in)) continue;
+            mover_->submit({w.layer, w.in, w.out, move_free_.back(), 0, true, false});
+            move_free_.pop_back();
+            continue;
+        }
         if (w.out < 0) {
             if (free_[(size_t) w.layer].empty()) continue;
         } else {   // the evicted expert's slot becomes the layer's free one, which the fill takes
@@ -6341,8 +6578,9 @@ bool PlainModel::adapt(std::string& err, int64_t max_swaps, int64_t max_evict) {
         }
         // from the pinned RAM copy on the copy stream, beside the next windows: the evicted expert is out of the plan
         // already, and the new one goes in once the copy is done (settle_swaps); else read into a slot and wait
-        const uint8_t* hb = src_->transient(w.layer, w.in) ? nullptr : src_->blob(w.layer, w.in);
-        if (hb != nullptr && (strata::gpu::is_host_usm(hb) || (dev_ >= 0 && src_->registered_on(dev_)))) {
+        const uint8_t* hb = from != nullptr ? (*from)[i]
+                            : src_->transient(w.layer, w.in) ? nullptr : src_->blob(w.layer, w.in);
+        if (hb != nullptr && (from != nullptr || strata::gpu::is_host_usm(hb) || (dev_ >= 0 && src_->registered_on(dev_)))) {
             auto& f = free_[(size_t) w.layer];
             const int32_t slot = f.back();
             if (!strata::gpu::copy_async(cache_.device_slot(slot), hb, k::cpu::expert_layout().blob_bytes(w.layer),
@@ -6362,8 +6600,7 @@ bool PlainModel::adapt(std::string& err, int64_t max_swaps, int64_t max_evict) {
         err = std::string("plain model: the adaptive tier's copies: ") + strata::gpu::last_error();
         return false;
     }
-    for (float& v : disp_.usage) v *= opt_.adapt_decay;
-    return opt_.adapt_async || settle_swaps(true, err);
+    return true;
 }
 
 // 3 windows, not Qwen3.8-Flash-Next's 2: a draft's MTP run and the drafts' head between two verify windows are short
@@ -6375,7 +6612,10 @@ constexpr int kPlainAdaptLag = 3;
 bool PlainModel::settle_window(std::string& err) {
     if (pending_.empty()) return settle_swaps(false, err);   // a round of blocking fills: its exchanges commit
     const int lag = adapt_lag(kPlainAdaptLag);
-    if (++pending_age_ < lag) return true;
+    ++pending_age_;
+    // beside the windows (open_mover): taken once they have landed, no window waits for them
+    if (mover_ != nullptr && pending_age_ < 16) return settle_swaps(false, err);
+    if (pending_age_ < lag) return true;
     // XESTRATA_ADAPT_LAG=auto: what the round's lag cost, the wait the window took for the copies or the swapped
     // experts' CPU work over the windows they waited (auto_pick.hpp)
     const size_t n_swaps = pending_.size();
@@ -6390,6 +6630,18 @@ bool PlainModel::settle_window(std::string& err) {
 }
 
 bool PlainModel::settle_swaps(bool wait, std::string& err) {
+    if (wait && !back_.empty()) {   // not evicted yet: the pairs stay as they are
+        if (!strata::gpu::event_sync(back_ev_)) {
+            err = std::string("plain model: the adaptive tier's copies back: ") + strata::gpu::last_error();
+            return false;
+        }
+        back_.clear();
+    }
+    if (commit_.joinable()) {
+        if (!wait && !commit_done_.load(std::memory_order_acquire)) return true;
+        commit_.join();
+        complement_->commit_flip();
+    }
     if (pending_.empty()) {   // a round of blocking fills: their copies have landed
         if (complement_ != nullptr) complement_->commit_exchanges();
         return true;
@@ -6401,6 +6653,16 @@ bool PlainModel::settle_swaps(bool wait, std::string& err) {
     }
     for (const PendingSwap& p : pending_) res_[(size_t) (p.layer * spec_.n_expert + p.expert)] = p.slot;
     pending_.clear();
+    move_free_.insert(move_free_.end(), move_landing_.begin(), move_landing_.end());
+    move_landing_.clear();
+    if (mover_ != nullptr && !wait && complement_ != nullptr && complement_->exchanges_staged()) {
+        commit_done_.store(false, std::memory_order_relaxed);
+        commit_ = std::thread([this] {
+            complement_->commit_copies();
+            commit_done_.store(true, std::memory_order_release);
+        });
+        return true;
+    }
     if (complement_ != nullptr) complement_->commit_exchanges();
     return true;
 }

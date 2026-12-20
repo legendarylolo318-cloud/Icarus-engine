@@ -715,6 +715,14 @@ With every expert in RAM, the move into the GPU driver's memory (host USM) for t
   The incoming expert was usually read for the window before; when its blob still sits in that read's stage buffer it is copied from there and no file is read. `n` caps only the pairs that need a file read. The log counts the experts moved and how many came out of a stage buffer.
   The RAM stays the same size; the routing, the weights and the VRAM tier's rule are untouched. It needs the adaptive tier (`--adapt-every`), and does nothing with `XESTRATA_EXCHANGE_ROTATE=1`, a layer split, a helper GPU or `--batch`.
   Upstream measured decode +16.5% on an RTX 3060 12 GB with 32 GB of RAM (IQ2_XS). On the B70, IQ3_XXS with a 6 GiB RAM budget, serve at 32K was equal: the file reads come from the OS file cache there.
+- For a model far larger than RAM and VRAM, whose experts a drive or helpers hold (all opt-in, measured with DeepSeek-V4.1-Flash on one machine with four helpers, one RX 9070 XT):
+  `XESTRATA_EXPERT_DIRECT=1` (Linux) reads experts past the page cache.
+  `XESTRATA_EXPERT_STRIPES=<file>[:<file>]` (Linux) reads each expert from copies on several drives, a part from each at once. `XESTRATA_EXPERT_STRIPES_BUILD=1` writes the copies that are missing, each as large as all the experts. A copy that does not match the model is refused, and the model file is read instead.
+  `XESTRATA_ADAPT_BESIDE=1` moves experts into VRAM and the RAM copy on a thread of its own, between the tokens' reads. It is off with `--deterministic` and a layer split.
+  `XESTRATA_ADAPT_ELSEWHERE=<0..1>` counts the use of an expert that a helper holds as this share, so VRAM prefers those that only the drive has (1: no difference, the default).
+  `XESTRATA_RAM_ADAPT_LEAD=<n>` lets `XESTRATA_RAM_ADAPT` also replace an expert that is still used, by one used n more.
+  `XESTRATA_RAM_HEADROOM_GIB=<n>` sets the RAM left free beside the copy.
+- To measure: `XESTRATA_TIER_STATS=1` prints where the experts of the generated tokens were computed and where the time went, and `XESTRATA_ROUTE_DUMP=<file>` writes every window's picks.
 - Otherwise they are read through the OS file cache (`--mmap-experts`), which re-reads them from the SSD as it runs: slower.
   Reading from the GGUF files, the prefill copies the experts with the SSD profile (many threads, a deep ring). When
   90% or more of the experts' pages are already in the page cache at the first prefill (Linux: a sample checked with
