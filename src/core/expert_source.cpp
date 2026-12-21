@@ -2421,7 +2421,8 @@ double FileExpertSource::cached_share(int64_t samples) const {
             const size_t i = (size_t) (3 * layer + r);
             if (role_ptr_[i] == nullptr || role_bytes_[i] == 0) continue;
             const uint8_t* p = role_ptr_[i] + (size_t) ((uint64_t) expert * role_bytes_[i]);
-            const uintptr_t pg = 4096, a = (uintptr_t) p & ~(pg - 1);
+            static const uintptr_t pg = (uintptr_t) sysconf(_SC_PAGESIZE);
+            const uintptr_t a = (uintptr_t) p & ~(pg - 1);
             const size_t len = (size_t) ((uintptr_t) p + role_bytes_[i] - a), np = (len + pg - 1) / pg;
             vec.assign(np, 0);
             if (mincore((void*) a, len, vec.data()) != 0) return -1.0;
@@ -4571,10 +4572,16 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     const auto c1 = std::chrono::steady_clock::now();
     if (!any_cpu) {
     } else if (native) {
-        for (int64_t t = 0; t < n_tok; ++t)
+        // Skip host activation quantization for any token whose routed experts all run off-CPU (VRAM, PCIe, helper, net, or skipped).
+        for (int64_t t = 0; t < n_tok; ++t) {
+            if (std::none_of(kind + t * k, kind + (t + 1) * k, [](int32_t v) { return v == -1; })) continue;
             native_quant_act(lay.fmt[(size_t) d.layers], x_f + (size_t) t * W, d.nact_multi[(size_t) t].bytes);
+        }
     } else {
-        for (int64_t t = 0; t < n_tok; ++t) act_quant_q8_1(x_f + (size_t) t * W, (int) W, d.act_multi[(size_t) t]);
+        for (int64_t t = 0; t < n_tok; ++t) {
+            if (std::none_of(kind + t * k, kind + (t + 1) * k, [](int32_t v) { return v == -1; })) continue;
+            act_quant_q8_1(x_f + (size_t) t * W, (int) W, d.act_multi[(size_t) t]);
+        }
     }
     const auto c2 = std::chrono::steady_clock::now();
     int64_t n_pending = 0;
@@ -5839,7 +5846,8 @@ void ArenaExpertSource::prefetch(int64_t layer, int64_t expert) {
     if (map_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_ || (uint64_t) (layer * n_expert_ + expert) >= blobs_) return;
     const auto& lay = strata::kernels::cpu::expert_layout();
     if (layer >= lay.n_layers) return;
-    const uint64_t off = lay.blob_offset(layer, expert) & ~(uint64_t) 4095;
+    static const uint64_t pg = (uint64_t) sysconf(_SC_PAGESIZE);   // 16 KiB on Apple silicon Linux: madvise refuses a 4 KiB-aligned range
+    const uint64_t off = lay.blob_offset(layer, expert) & ~(pg - 1);
     const uint64_t end = lay.blob_offset(layer, expert) + lay.blob_bytes(layer, expert);
     madvise((uint8_t*) map_ + off, (size_t) (end - off), MADV_WILLNEED);
 #endif
@@ -5859,8 +5867,9 @@ uint64_t ArenaExpertSource::release(int64_t layer, int64_t expert) {
     if (map_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_ || (uint64_t) (layer * n_expert_ + expert) >= blobs_) return 0;
     const auto& lay = strata::kernels::cpu::expert_layout();
     if (layer >= lay.n_layers) return 0;
-    const uint64_t off = (lay.blob_offset(layer, expert) + 4095) & ~(uint64_t) 4095;
-    const uint64_t end = (lay.blob_offset(layer, expert) + lay.blob_bytes(layer, expert)) & ~(uint64_t) 4095;
+    static const uint64_t pg = (uint64_t) sysconf(_SC_PAGESIZE);
+    const uint64_t off = (lay.blob_offset(layer, expert) + pg - 1) & ~(pg - 1);
+    const uint64_t end = (lay.blob_offset(layer, expert) + lay.blob_bytes(layer, expert)) & ~(pg - 1);
     if (end <= off) return 0;
     if (madvise((uint8_t*) map_ + off, (size_t) (end - off), MADV_DONTNEED) != 0) return 0;
     return end - off;
