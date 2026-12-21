@@ -87,8 +87,15 @@ If your main PC has a **second graphics card** (4 GB+ VRAM, any supported vendor
 - Can be combined with a helper on another PC.
 - Disable with `--no-gpu-helpers` (or edit `"gpu_helpers"` in the model config).
 
-### Multiple helper PCs
-You can pass up to 8 helpers manually via `--net-experts A:5555,B:5555`. Earlier helpers get the hottest experts; if one drops, the rest keep running.
+### Multiple helper PCs (up to 8)
+You can combine up to **8 helper PCs** at once:
+1. Run `icarus helper` on each helper PC.
+2. Pair each one from the main PC with `icarus --pair-helper <IP>`.
+3. Pass them comma-separated to the engine (or in your model config's `"args"`):
+   ```bash
+   --net-experts 192.168.1.20:5555,192.168.1.21:5555,192.168.1.22:5555
+   ```
+Earlier helpers in the list get the hottest experts. If one helper disconnects, the rest keep running.
 
 ---
 

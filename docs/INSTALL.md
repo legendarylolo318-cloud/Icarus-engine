@@ -114,7 +114,7 @@ Install only one variant at a time.
 
 | Question | What it controls |
 | --- | --- |
-| **Model &amp; size** | Which model to run ([Choosing a model](../README.md#choosing-a-model)) |
+| **Model &amp; size** | Which model to run ([MODELS.md](MODELS.md)) |
 | **Context** | How much conversation history fits at once (suggested for your GPU) |
 | **Images** | Whether the LLM can read uploaded pictures |
 | **Image models** | Optional local image generators (~60 GB for the default 3, or none — [IMAGE.md](IMAGE.md)) |
