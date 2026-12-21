@@ -7,261 +7,260 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
   <img src="docs/assets/banner.jpg" alt="Icarus: big models on two PCs. The Fall of Icarus by Peter Paul Rubens" width="100%">
 </p>
 
-# Icarus
+<h1 align="center">Icarus</h1>
 
 <p align="center">
-  <a href="#install">Install</a> | <a href="#add-a-second-pc">Add a second PC</a>
+  <b>Run AI models that are too big for one PC — by adding a second one.</b>
 </p>
+
 <p align="center">
-  <a href="#documentation"><img src="https://img.shields.io/badge/Docs-read_the_guides-FFD93D?style=for-the-badge" alt="Documentation"></a>
+  <a href="#install">Install</a> ·
+  <a href="#add-a-second-pc">Add a Second PC</a> ·
+  <a href="#models--speeds">Models &amp; Speeds</a> ·
+  <a href="#what-you-need">Requirements</a> ·
+  <a href="#use-it">Use It</a> ·
+  <a href="docs/README.md">Docs</a>
+</p>
+
+<p align="center">
+  <a href="docs/README.md"><img src="https://img.shields.io/badge/Docs-read_the_guides-FFD93D?style=for-the-badge" alt="Documentation"></a>
   <a href="COPYING.LESSER"><img src="https://img.shields.io/badge/License-LGPL_3.0+-green?style=for-the-badge" alt="License: LGPL 3.0 or later"></a>
   <a href="https://github.com/MistVVK/XeStrata"><img src="https://img.shields.io/badge/Built_on-XeStrata-blueviolet?style=for-the-badge" alt="Built on XeStrata"></a>
   <a href="https://github.com/Niko1221/Strata"><img src="https://img.shields.io/badge/Original_engine-Strata-CD7F32?style=for-the-badge" alt="Original engine: Strata"></a>
 </p>
 
-**Run AI models that are too big for one PC, by adding a second one.**
+---
 
-A spare laptop on a network cable holds part of the model and does part of the work. Your main PC does the rest. You chat
-in the browser or the terminal, or connect your coding agent. Mold your own set of wings.
+Connect a spare PC or laptop over an Ethernet cable to pool its RAM and GPU with your main machine. Chat in the browser or terminal, or plug in your coding agent — or run on a single PC for models that already fit. *Mold your own set of wings.*
 
-Icarus is a modified [XeStrata](https://github.com/MistVVK/XeStrata), which is a port of
-[Strata](https://github.com/Niko1221/Strata). Most of the engine is their work ([credits](#credits)).
+Icarus is a fork of [XeStrata](https://github.com/MistVVK/XeStrata), which ports [Strata](https://github.com/Niko1221/Strata) to Intel, AMD, and NVIDIA GPUs ([credits](#credits)).
 
 > [!WARNING]
-> Early software. The two-PC part works on the machines below, but has not been tested on other hardware.
+> **Early software.** Two-PC inference works on the tested setups below, but has not been verified across every hardware combination.
 
-<table>
-<tr><td><b>Two PCs, one model</b></td><td>Your PC and a spare one share the work. One is enough for models that fit it.</td></tr>
-<tr><td><b>Private</b></td><td>The link between the PCs is encrypted, and only PCs you paired can use it.</td></tr>
-<tr><td><b>Keeps going</b></td><td>If the helper goes away, the main PC carries on alone, more slowly.</td></tr>
-<tr><td><b>Chat and agents</b></td><td>A browser app, a terminal chat, picture reading, and an API compatible with OpenAI's and Anthropic's.</td></tr>
-<tr><td><b>More than text</b></td><td><a href="docs/IMAGE.md">Make pictures</a>, <a href="docs/TRANSLATE.md">translate</a>, make videos larger.</td></tr>
-</table>
+### Highlights
+
+| | |
+| --- | --- |
+| **Two PCs, one model** | A spare PC over Ethernet holds and computes overflow experts. One PC is enough for smaller models. |
+| **Encrypted &amp; private** | Helper connections use TLS 1.3 and one-time pairing codes — only paired machines can connect. |
+| **Fault-tolerant** | If the helper disconnects mid-reply, the main PC finishes on its own (more slowly) and reconnects automatically. |
+| **Chat, vision &amp; agents** | Built-in web UI, terminal chat, image reading, and OpenAI (`/v1/chat/completions`) + Anthropic (`/v1/messages`) APIs. |
+| **Beyond text** | [Generate images](docs/IMAGE.md), [translate locally](docs/TRANSLATE.md), train LoRAs, and upscale video. |
 
 <p align="center">
   <img src="docs/assets/screenshots/chat-thinking.png" alt="The browser app: a Qwen4-35B-A3B answer at 75 tok/s, with the Thinking level chosen in the message box" width="49%">
   <img src="docs/assets/screenshots/setup-wizard.png" alt="The first-run setup wizard in the browser app" width="49%">
 </p>
 
-## How fast is it?
-
-Two PCs, tokens per second while answering, eight 400-token replies (2026-12-02, one run per model):
-
-| Model | Speed |
-| --- | --- |
-| Qwen3.8-Flash-Next UD-IQ4_XS (125B, 4-bit, 94 GB download) | 43 |
-| Ornith-1.5-122B UD-IQ3_XXS (3-bit, 50 GB; installed from its GGUF files with `--gguf`) | 36 |
-
-Qwen4-35B-A3B on the same PCs (2026-12-04, warm, with MTP drafting): 95 tokens/s with UD-Q4_K_XL, 74 with UD-Q8_K_XL
-([every size](docs/MODELS.md#qwen4-35b-a3b)).
-
-The PCs: a desktop (Radeon RX 9070 XT 16 GB, 31 GB RAM, Core Ultra 7 270K Plus) and a laptop (GeForce RTX 4060 8 GB,
-about 15 GB RAM, i7-13620H), joined by a gigabit cable.
-
-## What you need
-
-| | Main PC | Helper PC (optional) |
-| --- | --- | --- |
-| System | Linux | Linux with systemd |
-| GPU | Intel Arc, AMD RDNA2 or later, or NVIDIA; 12 GB of VRAM or more recommended | optional, its VRAM is used too |
-| CPU | 64-bit with AVX2 (AVX alone works too, built from the source: [INSTALL](docs/INSTALL.md)) | the same |
-| RAM | 32 GB or more for the big models | the more, the better |
-| Disk | an NVMe SSD, 60-110 GB a model | up to 64 GB for its cache (the default) |
-| Network | a gigabit cable between the two, not Wi-Fi | |
-
-Full requirements and the list of AMD GPUs: [INSTALL](docs/INSTALL.md).
-
-**What has been tested with two PCs**
-
-| | Main PC | Helper PC |
-| --- | --- | --- |
-| AMD GPU | RX 9070 XT | RX 7800 XT |
-| NVIDIA GPU | RTX 3060 Ti | RTX 4060 Laptop |
-| Intel GPU | not yet | not yet |
-| AMD CPU | R7 5700G | not yet |
-| Windows | does not work yet | does not work yet |
-| A second GPU in one PC | not yet | RX 7800 XT/RTX 3060 Ti |
-| Two or more helper PCs | not yet | |
-
-XeStrata itself was tested on single PCs with Intel, AMD and NVIDIA GPUs.
+---
 
 ## Install
 
-You need a current Linux: Fedora 44 or 45, Arch, Debian unstable, Ubuntu 26.04, or newer (glibc 2.43 or later).
+Requires a current Linux distribution: **Fedora 44/45, Arch, Debian unstable, Ubuntu 26.04, or newer** (glibc 2.43+).
 
-### From a release
+### Option 1: From a Release (Recommended)
 
-Download from [Releases](../../releases) and check it against `SHA256SUMS`
-(`sha256sum -c SHA256SUMS --ignore-missing`). One package works for AMD, Intel and NVIDIA GPUs.
+Download from [Releases](../../releases) and verify with `sha256sum -c SHA256SUMS --ignore-missing`. One package supports AMD, Intel, and NVIDIA GPUs.
 
-- **Fedora 44 or 45:** `sudo dnf install ./icarus-contrib-cuda13.4-<version>.fc44.x86_64.rpm` (Fedora 45:
-  `cuda13.5`, `fc45`).
-- **Arch, Debian unstable and others:** unpack the `-linux-x86_64.tar.zst` archive and run `./install.sh` in its folder.
-  It needs no password and installs for your user.
+- **Fedora 44 / 45:**
+  ```bash
+  sudo dnf install ./icarus-contrib-cuda13.4-<version>.fc44.x86_64.rpm   # Fedora 45: cuda13.5, fc45
+  ```
+- **Arch, Debian unstable, Ubuntu 26.04 &amp; others** *(no root required)*:
+  ```bash
+  tar -xf icarus-contrib-cuda13.4-<version>-linux-x86_64.tar.zst
+  cd icarus-contrib-*/ && ./install.sh
+  ```
 
-Then run `icarus` to set a model up.
+Then run `icarus` to open the browser setup wizard.
 
-### Building from source
+### Option 2: Build from Source
 
-For Debian 13, older NVIDIA cards (GTX 10 series, V100) or the newest code, build it yourself. The setup script builds
-the engine for you. Step by step instructions, with a helper PC too: [COMPILE](docs/COMPILE.md).
+Use this for Debian 13, older NVIDIA cards (GTX 10 / V100), AVX-only CPUs, or the latest code. Setup handles installing build dependencies and compiling automatically (~20–40 min on first build; full walkthrough in [COMPILE.md](docs/COMPILE.md)).
 
 ```bash
 git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
 cd Icarus-engine
-./setup.sh                # a router shell comes up; the web UI's first-run wizard installs the model
+./setup.sh
 ```
 
-Setup offers to install the packages the build needs (it asks for your password). After the first run, `icarus` works
-from any folder. The shell is up in seconds; the first model takes a while: 20 to 40 minutes to compile, plus the model's download.
+> [!TIP]
+> Prefer the terminal over the browser wizard? Run `icarus --cli-install` (or `icarus --setup`) and press **Enter** to accept the recommended defaults. After first setup, `icarus` works from any folder.
 
-### Either way
-
-The first-run wizard in the browser walks through installing the first model; `--cli-install` (or `--setup`)
-asks the same in the terminal. Enter takes the recommended answer. If a GPU driver part is missing, it prints the command that installs
-it. Next time, `icarus` starts right away; load a model from the Models tab when you want one.
+### Common Commands
 
 | Command | What it does |
 | --- | --- |
-| `icarus` | start Icarus (the first time: set it up) |
-| `icarus change` | add a model or change settings |
-| `icarus add FILE` | add a model from GGUF files you already have |
-| `icarus helper` | make this PC a helper and show its pairing code |
-| `icarus connect` | connect this PC to a helper |
-| `icarus share` | let other devices on your network use it, with a key |
-| `icarus help` | this list; `icarus --help` lists every option |
+| `icarus` | Start Icarus (or run first-time setup) |
+| `icarus change` | Add a model or change settings |
+| `icarus add FILE` | Install a local GGUF model (file or folder) |
+| `icarus --inspect FILE` | Check if Icarus supports a GGUF file (reads headers only) |
+| `icarus helper` | Turn this PC into a helper and display its pairing code |
+| `icarus connect [IP]` | Pair and connect this PC to a helper |
+| `icarus share` | Expose Icarus on your LAN with an auto-generated API key |
+| `icarus chat` | Chat in the terminal (`--swarm N` for multi-agent swarms) |
+| `icarus monitor` | Watch live CPU/RAM/GPU stats for main &amp; helper PCs |
+| `icarus help` | Show commands (`icarus --help` lists every flag) |
 
-- Packages, Podman and Windows: [INSTALL](docs/INSTALL.md).
+More options (Podman, Windows, optional `icarus-gui` desktop window): [INSTALL.md](docs/INSTALL.md).
 
-## Add a second PC
+---
 
-The helper needs no model. It only lends its memory and GPU.
+## Add a Second PC
 
-**1. On the helper**, start the helper and show a pairing code:
+The helper PC needs **no model files** — it only lends its RAM and GPU over Ethernet.
 
+**1. On the helper PC** — start the service and get a one-time pairing code:
 ```bash
-./setup.sh helper    # from the source: compiles the engine the first time; later just: icarus helper
+./setup.sh helper      # from source the first time; afterward just: icarus helper
+```
+*(From the portable archive, `./install.sh --helper` does the same. If a firewall is active, run the port `5555` command it prints.)*
+
+**2. On the main PC** — connect and enter the code:
+```bash
+icarus connect                    # auto-finds the helper on your LAN
+# or specify its IP directly:
+icarus connect 192.168.1.20
 ```
 
-That is `--helper on` (compile and start the helper as a service) followed by `--helper pair` (show the code); each
-also works alone. With the archive, `./install.sh --helper` does the same. If a firewall is running, it prints the
-command that opens it.
+From then on, Icarus counts both PCs' memory, recommends models that fit, and uses the helper automatically (skipping it when a model fits and runs faster locally).
 
-**2. On the main PC**, connect and type the code:
+> [!TIP]
+> **Prefer the browser UI?** Open the **Monitor** tab's **Helper PC** card to start/stop the helper service, view pairing codes, **Scan LAN**, or **Pair**.
+>
+> **Have a second GPU in the same PC?** Setup detects and uses it automatically (even mixed vendors with the `contrib` build). Full details: [NET_EXPERTS.md](docs/NET_EXPERTS.md) and [MULTIGPU.md](docs/MULTIGPU.md).
 
-```bash
-icarus connect
-```
+---
 
-It looks for the helper on your network (or give its address: `icarus connect 192.168.1.20`). Setup counts both PCs'
-memory and recommends a model that fits. From then on it uses the helper by itself, and leaves it out for a model that runs faster without it.
+## Models &amp; Speeds
 
-Or from the browser: the Monitor tab's **Helper PC** card shows this PC's pairing code and starts or stops this PC's
-helper service, and the main PC pairs from its own card (**Pair** takes the helper's address and code; **Scan LAN**
-finds helpers).
+**Not sure what to pick?** Press **Enter** during setup — it automatically picks the best model that fits your RAM, VRAM, and helper PC.
 
-More: [NET_EXPERTS](docs/NET_EXPERTS.md).
+### Popular Choices
 
-**A second graphics card in the same PC** needs nothing: setup finds it and uses it too, even if it's from another maker
-(an NVIDIA card needs the contrib build).
-
-**A third graphics card in the same PC** should work the same way but has not been tested yet (at most two GPUs in
-one PC so far).
-
-## Choosing a model
-
-### Let setup pick
-
-**Not sure? Press Enter at setup's questions.** It picks a model that fits your RAM, your VRAM and the helper. Some of
-the choices:
-
-| Model | Good for |
+| Model | Best for |
 | --- | --- |
-| Qwen3.8-Flash-Next (125B), many versions and sizes | the best answers; 32 GB of RAM or more |
-| Sync-XS (125B) | 24 GB of RAM |
-| Inkling-2-Mini, SenseNova-Loop-9B | a single 12-24 GB card |
-| Qwen3.5 2B | a small GPU, or none |
+| **Qwen4-35B-A3B** | Fast everyday driver (24–45 GB RAM + VRAM, with MTP drafting &amp; vision) |
+| **Qwen3.8-Flash-Next (125B)** | Strongest answers (32 GB+ RAM, or two PCs) |
+| **Sync-XS (125B)** | Running a 125B model on 24 GB RAM |
+| **Ornith-1.5 (35B / 122B)** | Fast MoE with vision &amp; 262K context |
+| **Inkling-2-Mini**, **SenseNova-Loop-9B** | Single 12–24 GB GPU |
+| **Qwen3.5 2B** | Small GPU or CPU-only |
+| **Local GGUFs (`icarus add`)** | Also supports **NemoChonk-Nano-95B-A7B**, **DeepSeek-V4.1-Flash**, **Muse-Glimmer-1.5-30B**, and more |
 
-Qwen4-35B-A3B, Ornith-1.5 and Qwen3.8-Flash-Next with every size: [MODELS](docs/MODELS.md).
+Full model tables and sizes: [MODELS.md](docs/MODELS.md).
 
-### Your own model files
+### Measured Two-PC Speeds
 
-First check whether Icarus runs the model (it reads only the file's headers):
+Decode speed (tokens/s) on a desktop (**RX 9070 XT 16 GB**, 31 GB RAM, Core Ultra 7 270K Plus) + laptop helper (**RTX 4060 8 GB**, ~15 GB RAM, i7-13620H) over 1 GbE:
 
-```bash
-icarus --inspect /path/to/model    # a .gguf file or its folder
-```
+| Model | Quantization | Speed |
+| --- | --- | ---: |
+| **Qwen4-35B-A3B** *(warm, MTP)* | `UD-Q4_K_XL` / `UD-Q8_K_XL` | **95** / **74 tok/s** |
+| **Qwen3.8-Flash-Next (125B)** | `UD-IQ4_XS` (94 GB) | **43 tok/s** |
+| **Ornith-1.5-122B** *(`--gguf`)* | `UD-IQ3_XXS` (50 GB) | **36 tok/s** |
 
-Then install it:
+---
 
-```bash
-icarus add /path/to/model          # the .gguf file (the first shard of a split one) or its folder
-```
+## What You Need
 
-## Use it
+| Component | Main PC | Helper PC *(optional)* |
+| --- | --- | --- |
+| **OS** | Linux | Linux with `systemd` |
+| **GPU** | Intel Arc, AMD RDNA2+, or NVIDIA (12 GB+ VRAM recommended) | Optional (VRAM is used if present) |
+| **CPU** | 64-bit x86 with AVX2 *(AVX-only works built from source)* | Same |
+| **RAM** | 32 GB+ for large models | More is better |
+| **Disk** | NVMe SSD, 60–110 GB per model | Up to 64 GB for expert cache (default) |
+| **Network** | Wired Gigabit Ethernet (not Wi-Fi) | Same |
 
-The addresses below are the defaults; if you started it with `--host` or `--port`, use those instead.
+Full requirements and supported AMD GPUs: [INSTALL.md](docs/INSTALL.md).
 
-- **Browser:** <http://127.0.0.1:8095> - chat (the Thinking choice beside the message box sets how long the model
-  thinks), and the Models tab installs, sets up and loads models.  On a clean install its setup wizard takes you
-  from a model folder to a running model.
-- **Apps and coding agents:** an "OpenAI-compatible" provider at `http://127.0.0.1:8095/v1`, with any key and model name.
-- **From a phone:** start it with `icarus share`, then open the address it prints. It shows the key to give your
-  apps.
-- **A swarm:** several agents of the model at once, each on its own part of a task: `icarus chat --swarm 2 "a task"`
-  ([SWARM](docs/SWARM.md)).
-- **Watch the load** of both PCs: the Monitor tab in the browser, or `icarus monitor` in a terminal. On a helper,
-  `icarus helper status` says whether its service runs.
+<details>
+<summary>Tested two-PC hardware matrix</summary>
 
-Every option: [DETAILS](docs/DETAILS.md#using-it). Something wrong? [TROUBLESHOOTING](docs/TROUBLESHOOTING.md).
+| | Main PC | Helper PC |
+| --- | --- | --- |
+| **AMD GPU** | RX 9070 XT | RX 7800 XT |
+| **NVIDIA GPU** | RTX 3060 Ti | RTX 4060 Laptop |
+| **Intel GPU** | Not yet tested | Not yet tested |
+| **AMD CPU** | Ryzen 7 5700G | Not yet tested |
+| **Windows** | Not yet working | Not yet working |
+| **2nd GPU in same PC** | Not yet tested | RX 7800 XT + RTX 3060 Ti |
+| **2+ helper PCs** | Not yet tested | — |
 
-## How it works
+*(Single-PC XeStrata has been tested on Intel Arc, AMD, and NVIDIA GPUs.)*
 
-The model is a team of thousands of small specialists ("experts"). Each word needs only a few of them.
+</details>
 
-- The GPU keeps the most used experts, the RAM the next ones.
-- The helper PC keeps the ones that would otherwise be read from the slow SSD.
-- Each PC computes its own experts, so only small results cross the cable.
-- A small draft model guesses the next words and the big one checks them. That makes it faster without changing the answer.
+---
 
-The long version: [DETAILS](docs/DETAILS.md#how-it-works).
+## Use It
+
+Default address is `http://127.0.0.1:8095` (change with `--host` / `--port`):
+
+- **Web UI:** Open <http://127.0.0.1:8095> for chat, thinking-level controls, model management (**Models** tab), and live system stats (**Monitor** tab).
+- **Coding agents &amp; apps:** Point any OpenAI-compatible client to `http://127.0.0.1:8095/v1` (any API key/model name), or Anthropic-compatible clients to `/v1/messages`.
+- **Phone / other devices:** Run `icarus share` and open the URL + key it prints.
+- **Multi-agent swarm:** Run parallel agents of the same model with `icarus chat --swarm 2 "a task"` ([SWARM.md](docs/SWARM.md)).
+- **Live monitoring:** Use the browser **Monitor** tab, `icarus monitor`, or `icarus helper status` on a helper.
+
+Something not working? See [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
+---
+
+## How It Works
+
+Mixture-of-Experts (MoE) models are made of hundreds of small specialist networks ("experts"), and each token only activates a handful of them:
+
+1. Your **main GPU** keeps the most frequently used experts; **system RAM** holds the next tier.
+2. The **helper PC** holds the remaining experts that would otherwise stall on slow SSD reads.
+3. Each PC computes its own experts locally, so only tiny activation vectors cross the Ethernet cable.
+4. A small **draft model** (MTP / DFlash2) guesses upcoming tokens and the main model verifies them in parallel — speeding up replies without changing the answer.
+
+Deep dive: [DETAILS.md](docs/DETAILS.md#how-it-works).
+
+---
 
 ## Documentation
 
-| | |
+Browse the full [Documentation Hub](docs/README.md), or jump straight to a guide:
+
+| Guide | What's inside |
 | --- | --- |
-| [COMPILE](docs/COMPILE.md) | compile it yourself, step by step: the main PC and a helper |
-| [INSTALL](docs/INSTALL.md) | requirements, AMD GPUs, packages, Podman, Windows |
-| [NET_EXPERTS](docs/NET_EXPERTS.md) | the helper PC |
-| [MODELS](docs/MODELS.md) | Qwen4-35B-A3B, Ornith-1.5 and Qwen3.8-Flash-Next, every size |
-| [TROUBLESHOOTING](docs/TROUBLESHOOTING.md) | when something goes wrong |
-| [DETAILS](docs/DETAILS.md) | every option, speeds, internals |
-| [IMAGE](docs/IMAGE.md), [TRANSLATE](docs/TRANSLATE.md), [LORA_TRAIN](docs/LORA_TRAIN.md) | pictures, translation, training |
-| [MULTIGPU](docs/MULTIGPU.md), [BATCHING](docs/BATCHING.md) | several GPUs, several requests at once |
-| [BUILD](docs/BUILD.md), [CONTRIBUTING](CONTRIBUTING.md) | for developers |
+| [INSTALL.md](docs/INSTALL.md) | Requirements, AMD GPU matrix, Linux packages, Podman, Windows |
+| [COMPILE.md](docs/COMPILE.md) | Step-by-step source build for main &amp; helper PCs |
+| [NET_EXPERTS.md](docs/NET_EXPERTS.md) | Second PC (helper) setup, security, and tuning |
+| [MODELS.md](docs/MODELS.md) | Qwen4-35B-A3B, Ornith-1.5, and Qwen3.8-Flash-Next sizes &amp; speeds |
+| [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Quick fixes for common issues |
+| [DETAILS.md](docs/DETAILS.md) | Full reference: every flag, API endpoint, and engine detail |
+| [IMAGE.md](docs/IMAGE.md) · [TRANSLATE.md](docs/TRANSLATE.md) · [LORA_TRAIN.md](docs/LORA_TRAIN.md) | Image generation, local translation, and LoRA training |
+| [MULTIGPU.md](docs/MULTIGPU.md) · [BATCHING.md](docs/BATCHING.md) · [SWARM.md](docs/SWARM.md) | Multi-GPU, parallel slots, and multi-agent swarms |
+| [BUILD.md](docs/BUILD.md) · [CONTRIBUTING.md](CONTRIBUTING.md) | Manual builds, packaging, and developer guidelines |
+
+---
 
 ## Credits
 
-Icarus stands on other people's work:
+Icarus builds on the work of others:
 
-- **[Strata](https://github.com/Niko1221/Strata)** by Niko1221 and the Strata contributors: the original engine.
-- **[XeStrata](https://github.com/MistVVK/XeStrata)** by MistVVK and the XeStrata contributors: the port to Intel, AMD and
-  NVIDIA GPUs, the image engine, setup and much more. Icarus started from it on 2026-11-30.
-- **llama.cpp / ggml, oneMath, intel/llvm** and others: [third_party](third_party/main/README.md), [NOTICE](NOTICE).
-- **The painting** is *The Fall of Icarus* by Peter Paul Rubens (1636), in the public domain.
-- **The models' authors**, named in [MODELS](docs/MODELS.md) and [DETAILS](docs/DETAILS.md#credits-and-licenses).
+- **[Strata](https://github.com/Niko1221/Strata)** by Niko1221 and contributors — the original engine.
+- **[XeStrata](https://github.com/MistVVK/XeStrata)** by MistVVK and contributors — the Intel/AMD/NVIDIA SYCL port, image engine, setup, and UI (forked 2026-11-30).
+- **llama.cpp / ggml, oneMath, intel/llvm** and others — see [third_party](third_party/main/README.md) and [NOTICE](NOTICE).
+- **Banner art:** *The Fall of Icarus* by Peter Paul Rubens (1636, public domain).
+- **Model authors:** Listed in [MODELS.md](docs/MODELS.md) and [DETAILS.md](docs/DETAILS.md#credits-and-licenses).
 
-Neither project is responsible for Icarus. Please report Icarus's problems here, not to them.
+*Neither Strata nor XeStrata is responsible for Icarus — please open Icarus issues in this repository.*
 
-What Icarus adds:
+### What Icarus Adds
+- Encrypted, paired **helper PC** offloading (`icarus helper` / `icarus connect`) with `--keep-gpu` VRAM retention across reconnects and automatic role/placement balancing
+- Browser **first-run setup wizard**, router mode, and **Monitor** tab helper management
+- User-local portable installer (no root required)
+- AVX1 CPU support (built from source) and AMD low-RAM stall fixes
+- Support for newer GGUF models including **NemoChonk-Nano-95B-A7B**, **DeepSeek-V4.1-Flash**, and **Muse-Glimmer-1.5-30B**
 
-- the helper PC, with an encrypted link and pairing
-- setup's automatic mode for the helper
-- an installer that needs no administrator rights
-- fixes for AMD GPUs that stalled when RAM ran low
+---
 
 ## License
 
-Free software under the [GNU LGPL, version 3 or later](COPYING.LESSER). Code from Strata and ggml / llama.cpp stays under
-MIT, and other parts under their own licenses; [NOTICE](NOTICE) has the notices and an additional permission for GPU makers'
-libraries. Each model has its own license.
+Free software under the [GNU LGPL v3 or later](COPYING.LESSER). Code from Strata and ggml / llama.cpp remains under MIT, and other components keep their own licenses; see [NOTICE](NOTICE) for full notices and the GPL §7 linking exception for GPU vendor libraries. Each model carries its own license.
