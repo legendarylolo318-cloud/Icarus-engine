@@ -24,15 +24,25 @@ import setup  # noqa: E402
 class Words(unittest.TestCase):
     def test_words(self):
         x = setup.expand_words
+        self.assertEqual(x(["setup"]), ["--setup"])
         self.assertEqual(x(["change"]), ["--setup"])
         self.assertEqual(x(["add", "m.gguf", "--name", "n"]), ["--setup", "--gguf", "m.gguf", "--name", "n"])
+        self.assertEqual(x(["inspect", "m.gguf"]), ["--inspect", "m.gguf"])
+        self.assertEqual(x(["pair"]), ["--pair-helper", "find"])
+        self.assertEqual(x(["pair", "10.0.0.2"]), ["--pair-helper", "10.0.0.2"])
         self.assertEqual(x(["connect"]), ["--setup", "--net-helper", "find"])
         self.assertEqual(x(["connect", "--yes"]), ["--setup", "--net-helper", "find", "--yes"])
         self.assertEqual(x(["connect", "10.0.0.2"]), ["--setup", "--net-helper", "10.0.0.2"])
         self.assertEqual(x(["share"]), ["--host", "0.0.0.0", "--api-key", "auto"])
+        self.assertEqual(x(["check"]), ["--check"])
+        self.assertEqual(x(["bench"]), ["--bench"])
+        self.assertEqual(x(["calibrate"]), ["--calibrate"])
+        self.assertEqual(x(["remove-data"]), ["--remove-data"])
         self.assertEqual(x(["helper"]), ["--helper", "start"])
         for w in ("on", "off", "status", "pair"):
             self.assertEqual(x(["helper", w]), ["--helper", w])
+        self.assertEqual(x(["helper", "start"]), ["--helper", "on"])
+        self.assertEqual(x(["helper", "stop"]), ["--helper", "off"])
 
     def test_options_and_other_words_pass(self):
         for argv in ([], ["--setup"], ["chat"], ["--helper", "on"], ["--gguf", "a.gguf"]):
@@ -43,12 +53,17 @@ class Words(unittest.TestCase):
             setup.expand_words(["add"])
         self.assertEqual(e.exception.code, 2)
 
+    def test_inspect_without_file(self):
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as e:
+            setup.expand_words(["inspect"])
+        self.assertEqual(e.exception.code, 2)
+
     def test_help(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
             setup.expand_words(["help"])
         self.assertEqual(e.exception.code, 0)
-        for w in ("change", "add FILE", "helper", "connect", "share"):
+        for w in ("setup", "add FILE", "inspect FILE", "helper", "pair", "connect", "share", "check", "bench", "calibrate", "remove-data"):
             self.assertIn(w, out.getvalue())
 
     def test_share_key(self):

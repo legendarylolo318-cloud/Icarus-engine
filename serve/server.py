@@ -3340,7 +3340,7 @@ class Vision:
         except OSError as e:
             # the reason later pictures get too (they got "the picture reader is not running"): a reader that is not
             # there (a config written for another install, a package that lost it) with its path and the cure
-            self.dead = (f"the picture reader is not installed: {args[0]} is not there - run icarus --setup to "
+            self.dead = (f"the picture reader is not installed: {args[0]} is not there - run icarus setup to "
                          "install it again" if isinstance(e, FileNotFoundError) else
                          f"the picture reader {args[0]} could not start ({e})")
             raise RuntimeError(self.dead) from e
@@ -9433,7 +9433,7 @@ def make_handler(svc: Service):
 
         def _translate_post(self, path: str) -> None:
             if svc.translation is None:
-                self._translate_error(path, 404, "no translation model is set up (icarus --setup --translate)")
+                self._translate_error(path, 404, "no translation model is set up (icarus setup --translate)")
                 return
             # _foreign_page's check, the refusal in the API's own error shape
             origin = self.headers.get("Origin")
@@ -9495,7 +9495,7 @@ def make_handler(svc: Service):
 
         def _translate_get(self, path: str, query: dict) -> None:
             if svc.translation is None:
-                self._translate_error(path, 404, "no translation model is set up (icarus --setup --translate)")
+                self._translate_error(path, 404, "no translation model is set up (icarus setup --translate)")
                 return
             model = svc.translation.model
             if path == "/v2/languages":
@@ -12326,7 +12326,7 @@ def warn_tight_ram(arena_mib, experts_ram=None) -> None:
         print(f"[icarus] WARNING: RAM is tight - {what} {arena_mib / 1024:.1f} GB of this PC's "
               f"{total / 2**30:.0f} GB, leaving {left:.1f} GB for everything else. "
               + "Linux may stop the engine in the middle of an answer. "
-              + f"Close other programs, or run {SETUP_CMD} --setup and pick a smaller size (Q2_0 / IQ2_XS).",
+              + f"Close other programs, or run {SETUP_CMD} setup and pick a smaller size (Q2_0 / IQ2_XS).",
               flush=True)
 
 

@@ -51,7 +51,7 @@ class ServiceTest(unittest.TestCase):
         with self.binaries(worker=self.tmp / "gone"):
             code, obj = net_pairs.service({"action": "on"})
         self.assertEqual(code, 409)
-        self.assertIn("setup.py --helper on", obj["error"]["message"])
+        self.assertIn("icarus helper", obj["error"]["message"])
 
     def test_on_uses_the_binary_and_reports_the_service(self):
         with self.binaries(), \
@@ -139,7 +139,7 @@ class PairCodeTest(unittest.TestCase):
     def test_the_service_off_is_a_409_naming_the_console_step(self):
         code, obj = self.code(self.result(stdout=self.WORKER_OUT), is_on=False)
         self.assertEqual(code, 409)
-        self.assertIn("setup.py --helper on", obj["error"]["message"])
+        self.assertIn("icarus helper", obj["error"]["message"])
 
     def test_a_worker_that_ran_but_showed_no_code_says_the_format_changed(self):
         # the hint line alone must not become the message: it reads like a command to run

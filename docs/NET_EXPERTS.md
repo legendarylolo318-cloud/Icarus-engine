@@ -42,7 +42,7 @@ icarus helper            # from source the first time: ./setup.sh helper
 | --- | --- |
 | `icarus helper status` | Check if the service is running *(Windows: `icarus-cli helper status`)* |
 | `icarus helper pair` | Generate a new 10-minute pairing code |
-| `icarus --helper on --helper-allow IP` | Restrict connections to specific IP addresses |
+| `icarus helper on --helper-allow IP` | Restrict connections to specific IP addresses |
 | `icarus helper off` | Stop and remove the helper service |
 | `./update.sh` | Rebuild and restart after `git pull` |
 
@@ -69,7 +69,7 @@ Once paired, setup uses the helper automatically and counts both PCs' memory whe
 | --- | --- |
 | Force using a helper | `--net-helper ADDRESS` |
 | Disable the helper | `--net-helper no` |
-| Pair only (without model setup) | `--pair-helper ADDRESS` *(or `find`)* |
+| Pair only (without model setup) | `icarus pair [ADDRESS]` *(or `--pair-helper ADDRESS`)* |
 
 ### Which PC should be the main PC?
 Setup measures RAM/VRAM speed on both PCs (`icarus-engine --machine-info`) and tells you if swapping roles would be faster:
@@ -90,7 +90,7 @@ If your main PC has a **second graphics card** (4 GB+ VRAM, any supported vendor
 ### Multiple helper PCs (up to 8)
 You can combine up to **8 helper PCs** at once:
 1. Run `icarus helper` on each helper PC.
-2. Pair each one from the main PC with `icarus --pair-helper <IP>`.
+2. Pair each one from the main PC with `icarus pair <IP>`.
 3. Pass them comma-separated to the engine (or in your model config's `"args"`):
    ```bash
    --net-experts 192.168.1.20:5555,192.168.1.21:5555,192.168.1.22:5555

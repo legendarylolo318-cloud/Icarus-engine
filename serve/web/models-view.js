@@ -285,7 +285,7 @@
     const name = m.title || m.id || id;
     $("models-setup-title").textContent = tr("models.setup.title", "Set up {name}", {name});
     $("models-setup-cmd").textContent =
-      `python3 setup.py --setup --gguf ${m.path || "?"} --yes --no-start --json`;
+      `icarus add ${m.path || "?"} --yes --no-start`;
     $("models-setup").hidden = false;
     $("models-setup-go").focus();
   }

@@ -9430,7 +9430,7 @@ def start_router(have: list, port: int | None = None, host: str | None = None,
     say(f"  Starting router mode ({cfg_path.name}): no model is loaded yet.")
     say(f"  The server is up in seconds.  The UI at http://127.0.0.1:{p}/ - load a model from the Models tab")
     say("  (or POST /models/load); inference answers 503 model_not_loaded until then.")
-    say(f"  To install another model or change settings: {SETUP_CMD} --setup.")
+    say(f"  To install another model or change settings: {SETUP_CMD} setup.")
     say("  Closing this window stops the server.")
     say("  " + "-" * 100)
     if JSON_OUT:
@@ -11438,24 +11438,36 @@ def setup_edge0(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
 
 
 # The plain words a person types, each the options it stands for (every entry passes its command line here, so they
-# work the same through ./setup.sh, the packages' icarus and icarus-cli.exe).  The options stay as they were.
+# work the same through ./setup.sh, the packages' icarus and icarus-cli.exe).  Every --option keeps working too.
 COMMAND_WORDS = {
+    "setup": ("--setup",),                           # add a model or change settings (same as change)
     "change": ("--setup",),                          # add a model or change settings
     "add": ("--setup", "--gguf"),                    # add FILE: a model from GGUF files on this PC
-    "connect": ("--setup", "--net-helper"),          # connect [ADDRESS]: a helper PC (default: find it)
+    "inspect": ("--inspect",),                       # inspect FILE: check if a GGUF file/folder is supported
+    "connect": ("--setup", "--net-helper"),          # connect [ADDRESS]: connect to a helper PC and plan models
+    "pair": ("--pair-helper",),                      # pair [ADDRESS]: pair with a helper PC without model setup
     "share": ("--host", "0.0.0.0", "--api-key", "auto"),   # open the server to the network, with a key
+    "check": ("--check",),                           # check GPUs, drivers, and system readiness
+    "bench": ("--bench",),                           # measure prefill & decode speed
+    "calibrate": ("--calibrate",),                   # tune engine parameters for this PC
+    "remove-data": ("--remove-data",),               # delete downloaded models, settings, and logs
 }
 SHORT_HELP = [
-    ("", "start the model (the first time: set it up)"),
-    ("change", "add a model or change settings"),
-    ("add FILE", "add a model from GGUF files you already have"),
-    ("helper", "make this PC a helper and show its pairing code"),
-    ("connect", "connect this PC to a helper (asks for its code)"),
-    ("share", "let other devices on your network use it (with a key)"),
-    ("chat", "chat in the terminal"),
-    ("chat --swarm N", "N agents of the model on one task at once"),
-    ("monitor", "watch both PCs' load"),
-    ("gui", "open the window"),
+    ("", "start Icarus (first time: browser setup wizard)"),
+    ("setup", "add a model or change settings (alias: change)"),
+    ("add FILE", "install a local GGUF file or folder"),
+    ("inspect FILE", "check if a GGUF file or folder is supported"),
+    ("helper [on|off|status|pair]", "manage this PC's helper service (default: start + pair code)"),
+    ("pair [IP]", "pair with a helper PC (auto-finds on LAN if omitted)"),
+    ("connect [IP]", "pair & connect a helper PC and plan models"),
+    ("share", "expose Icarus on your LAN with an API key"),
+    ("chat [--swarm N]", "chat in the terminal (or run an N-agent swarm)"),
+    ("monitor", "watch live CPU/RAM/GPU stats for main & helper PCs"),
+    ("check", "check detected GPUs, drivers, and setup status"),
+    ("bench", "run the speed benchmark"),
+    ("calibrate", "tune the engine for this PC"),
+    ("remove-data", "delete downloaded models, settings, and logs"),
+    ("gui", "open the desktop window"),
 ]
 
 
@@ -11465,20 +11477,29 @@ def expand_words(argv: list) -> list:
         return argv
     word, rest = argv[0], argv[1:]
     if word == "help":
-        print("Icarus: big models on one or two PCs.\n")
+        print("Icarus: run big AI models on one or more PCs.\n")
         for words, what in SHORT_HELP:
-            print(f"  {(SETUP_CMD + ' ' + words).strip():<24} {what}")
+            print(f"  {(SETUP_CMD + ' ' + words).strip():<34} {what}")
         print(f"\nEvery option: {SETUP_CMD} --help.  Documentation: README.md and docs/.")
         sys.exit(0)
-    if word == "helper":                             # helper [on|off|status|pair]: default on, then the code
+    if word == "helper":                             # helper [on|off|start|stop|status|pair]: default on + pair code
         if rest and rest[0] in ("on", "off", "status", "pair"):
             return ["--helper", rest[0], *rest[1:]]
+        if rest and rest[0] == "start":
+            return ["--helper", "on", *rest[1:]]
+        if rest and rest[0] == "stop":
+            return ["--helper", "off", *rest[1:]]
         return ["--helper", "start", *rest]
     if word == "add" and (not rest or rest[0].startswith("-")):
         print(f"{SETUP_CMD} add FILE: the model's .gguf file (the first shard of a split one) or its folder")
         sys.exit(2)
+    if word == "inspect" and (not rest or rest[0].startswith("-")):
+        print(f"{SETUP_CMD} inspect FILE: a .gguf file or model folder to inspect")
+        sys.exit(2)
     if word == "connect" and (not rest or rest[0].startswith("-")):
         return ["--setup", "--net-helper", "find", *rest]
+    if word == "pair" and (not rest or rest[0].startswith("-")):
+        return ["--pair-helper", "find", *rest]
     if word in COMMAND_WORDS:
         return [*COMMAND_WORDS[word], *rest]
     return argv

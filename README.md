@@ -71,7 +71,7 @@ cd Icarus-engine
 Then run `icarus` and open **<http://127.0.0.1:8095>**. The setup wizard picks a model that fits your hardware automatically.
 
 - OpenAI-compatible API: `http://127.0.0.1:8095/v1` · Anthropic API: `http://127.0.0.1:8095/v1/messages`
-- Useful commands: `icarus change` (add models/settings), `icarus add FILE` (local GGUF), `icarus chat`, `icarus monitor`, `icarus share` (LAN access)
+- Useful commands: `icarus setup` (add models/settings), `icarus add FILE` (local GGUF), `icarus inspect FILE`, `icarus pair [IP]`, `icarus chat`, `icarus monitor`, `icarus share` (LAN access), `icarus check`, `icarus bench`, `icarus help`
 
 ---
 
@@ -87,7 +87,7 @@ icarus helper
 icarus connect
 ```
 
-**Using multiple helpers (up to 8):** Run `icarus helper` on each extra PC, pair each one from the main PC with `icarus --pair-helper <IP>`, and list them comma-separated in your engine flags (or model config `"args"`):
+**Using multiple helpers (up to 8):** Run `icarus helper` on each extra PC, pair each one from the main PC with `icarus pair <IP>`, and list them comma-separated in your engine flags (or model config `"args"`):
 
 ```bash
 --net-experts 192.168.1.20:5555,192.168.1.21:5555,192.168.1.22:5555

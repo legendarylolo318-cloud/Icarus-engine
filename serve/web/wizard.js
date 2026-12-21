@@ -461,7 +461,7 @@
     body.innerHTML = `
       <h2>${esc(trf("wiz.build.title", "Build"))}</h2>
       <p>${esc(state.role === "helper"
-        ? trf("wiz.build.helperText", "A helper PC needs the worker compiled and its service started: run ./setup.sh --helper on in the Icarus folder on this PC, then pair it from the main PC's Monitor tab.")
+        ? trf("wiz.build.helperText", "A helper PC needs the worker compiled and its service started: run icarus helper (or ./setup.sh helper from source) on that PC, then pair it from the main PC's Monitor tab.")
         : trf("wiz.build.text", "Sets the model up for this PC: the engine is compiled the first time (20-40 minutes), then the model is prepared. Progress shows below."))}</p>
       ${state.role !== "helper" && state.models.length > 1 ? `<div class="wz-field">
         <label for="wz-build-model">${esc(trf("wiz.build.model", "Model"))}</label>

@@ -5,7 +5,7 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 -->
 # Choosing a Model
 
-Not sure which model to pick? Run `icarus --setup` and **press Enter** — Icarus inspects your RAM, VRAM, and helper PC and picks the best fit automatically.
+Not sure which model to pick? Run `icarus setup` and **press Enter** — Icarus inspects your RAM, VRAM, and helper PC and picks the best fit automatically.
 
 > **Jump to:** [Quick Pick](#a-quick-pick) · [Installing &amp; Loading](#installing-and-loading-models) · [Qwen4-35B-A3B](#qwen4-35b-a3b) · [Ornith-1.5](#ornith-15) · [Qwen3.8-Flash-Next](#qwen38-flash-nexts-versions-and-sizes)
 

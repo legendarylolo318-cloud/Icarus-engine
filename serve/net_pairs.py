@@ -185,7 +185,7 @@ def pair_code():
     precondition the CLI has; a code is single-use, so showing a new one does not break an existing pair."""
     global _last_code_at
     if not net_helper.is_on():
-        return 409, {"error": {"message": "the helper service is not running on this PC - start it with: python3 setup.py --helper on"}}
+        return 409, {"error": {"message": "the helper service is not running on this PC - start it with: icarus helper on"}}
     now = time.time()
     if now - _last_code_at < _CODE_RATE_S:
         return 429, {"error": {"message": "a code was just shown - it is good for ten minutes and one host; use that one"}}
@@ -230,7 +230,7 @@ def pair(req):
         _remember(where)
         return 200, {"ok": True, "address": where, "state": "ok", "note": "already paired"}
     if r.returncode == 4:
-        return 504, {"error": {"message": f"{where} did not answer - is the helper running there (python3 setup.py --helper on), and is its firewall open?"}}
+        return 504, {"error": {"message": f"{where} did not answer - is the helper running there (icarus helper on), and is its firewall open?"}}
     if r.returncode not in (2, 3):
         return 502, {"error": {"message": _detail(r.stderr or r.stdout) or f"--net-check failed ({r.returncode})"}}
     # rc 3: not paired yet - the code's turn
@@ -279,7 +279,7 @@ def unpair(req):
         _invalidate(address or where or "")
     return 200, {"ok": True, "removed": removed,
                  "note": None if removed else "that address was not in this PC's pair list",
-                 "helper_side": "the helper keeps its record until its next --pair or python3 setup.py --helper off"}
+                 "helper_side": "the helper keeps its record until its next pair or icarus helper off"}
 
 
 def check(req):
@@ -335,7 +335,7 @@ def service(req):
                      "note": "this PC is no helper: its service is stopped and gone (the pairing and the cached experts stay)"}
     _exe, worker, _env = _binaries()
     if not worker.exists():
-        return 409, {"error": {"message": f"{worker} is not there - compile it once from a console: python3 setup.py --helper on"}}
+        return 409, {"error": {"message": f"{worker} is not there - compile it once from a terminal: icarus helper"}}
     try:
         lib_dirs = json.loads((_ROOT / "engine" / "BUILD.json").read_text(encoding="utf-8")).get("lib_dirs") or []
     except (OSError, ValueError):

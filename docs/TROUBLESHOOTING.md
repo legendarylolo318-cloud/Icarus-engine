@@ -32,7 +32,7 @@ Quick fixes for the most common problems.
 Check these in order:
 1. On the **helper PC**, check if the service is running:
    ```bash
-   icarus --helper status
+   icarus helper status
    ```
 2. Open **port 5555** in the helper's firewall (use the exact command `icarus helper` printed).
 3. On the **main PC**, pass the helper's IP address directly:
@@ -63,7 +63,7 @@ Also check:
   ```
   Log out and back in after running this.
 - **BIOS:** For discrete GPUs, enable **Above 4G Decoding** and **Re-Size BAR**, and turn **CSM off**.
-- **Missing model name:** Run `icarus --check` to see the GPU's PCI address and detected name.
+- **Missing model name:** Run `icarus check` to see the GPU's PCI address and detected name.
 
 ### Ubuntu 26.04 kernel SVM warning (Intel `xe` driver)
 - **Why:** Ubuntu 26.04 `7.0.0` kernels (ABI 40+) break GPU-migrated pages on the Intel `xe` driver. When affected, a notice appears in the start log and About page.

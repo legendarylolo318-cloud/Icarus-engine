@@ -471,7 +471,7 @@ function renderHelpers(list) {
       if (!r.ok) { toast("error", tr("mon.pairTitle", "Helper pairing"), String((j.error && j.error.message) || `HTTP ${r.status}`)); return; }
       if (kind === "unpair") {
         toast("info", tr("mon.helperPc", "Helper PC"), j.removed
-          ? tr("mon.unpairedDone", "Removed - the helper keeps its record until its next --pair or setup.py --helper off")
+          ? tr("mon.unpairedDone", "Removed - the helper keeps its record until its next pair or icarus helper off")
           : String(j.note || "not in the pair list"));
       }
     } catch (e) { toast("error", tr("mon.pairTitle", "Helper pairing"), String(e)); }
@@ -5478,7 +5478,7 @@ function videoSetup() {
   vidKindSet(vidKind);
   const off = health.video && !health.video.available;
   $("vid-go").disabled = !!off;
-  if (off) $("vid-hint").textContent = tr("vid.noFfmpeg", "The video tools need ffmpeg on the server: icarus --setup says how to install it.");
+  if (off) $("vid-hint").textContent = tr("vid.noFfmpeg", "The video tools need ffmpeg on the server: icarus setup says how to install it.");
 }
 // a duration as m:ss (or h:mm:ss)
 function vidClock(s) {

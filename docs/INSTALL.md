@@ -35,7 +35,7 @@ Looking for the quick version? See the [README](../README.md#install). Building 
   - **NVIDIA:** RTX 4070, RTX 3070, RTX 3050 Laptop (Windows).
   - **AMD:** RX 9060 XT, RX 9070 XT (with helper PC).
 - **Integrated graphics:** Work for starting and short prompts, but share RAM and usually lack XMX, so they are slow.
-- **GPU naming:** `icarus --check` and the Monitor show the product name from the PCI database.
+- **GPU naming:** `icarus check` and the Monitor show the product name from the PCI database.
 
 </details>
 
@@ -72,7 +72,7 @@ Icarus uses ROCm's `rocBLAS` and `hipBLASLt` on AMD GPUs, so support depends on 
 - **RX 6700 / RX 7600 users:** Use **Fedora 44 or 45** (Ubuntu 26.04's `rocBLAS` omits them).
 - **Not supported:** RX 6600 (`gfx1032`), RX 6500/6400 (`gfx1034`), and `gfx1152`/`gfx1153`.
 - **AMD's official ROCm:** If installed under `/opt/rocm/core-<version>` with support for your GPU, setup uses it automatically.
-- Run `icarus --check` to see your GPU's `gfx` architecture.
+- Run `icarus check` to see your GPU's `gfx` architecture.
 
 ---
 
@@ -89,7 +89,7 @@ tar -xf icarus-contrib-cuda13.4-<version>-linux-x86_64.tar.zst
 cd icarus-contrib-*/ && ./install.sh
 ```
 
-Then run `icarus --setup`. If a driver library or the `render` group is missing, it prints the exact command to fix it.
+Then run `icarus setup`. If a driver library or the `render` group is missing, it prints the exact command to fix it.
 
 <details>
 <summary>Other package variants (Ubuntu .deb, older NVIDIA Pascal/Volta, free-only)</summary>
@@ -110,7 +110,7 @@ Install only one variant at a time.
 
 ## What setup asks
 
-`icarus --setup` inspects your GPU, RAM, and CPU, then walks through a few questions. **Press Enter to accept the recommended default.**
+`icarus setup` inspects your GPU, RAM, and CPU, then walks through a few questions. **Press Enter to accept the recommended default.**
 
 | Question | What it controls |
 | --- | --- |
@@ -147,9 +147,10 @@ Install only one variant at a time.
 | Terminal chat | `icarus chat` |
 | Multi-agent swarm ([SWARM.md](SWARM.md)) | `icarus chat --swarm 2 "a task"` |
 | Monitor PC &amp; helper load | `icarus monitor` |
-| Add a model / change settings | `icarus change` |
-| Tune engine to your PC (15–30 min) | `icarus --calibrate` |
-| Run benchmark (~40 min; stop Icarus first) | `icarus --bench` ([BENCH.md](BENCH.md)) |
+| Add a model / change settings | `icarus setup` *(alias: `icarus change`)* |
+| Check GPUs &amp; drivers | `icarus check` |
+| Tune engine to your PC (15–30 min) | `icarus calibrate` |
+| Run benchmark (~40 min; stop Icarus first) | `icarus bench` ([BENCH.md](BENCH.md)) |
 
 Starting `icarus` when it is already running simply connects to the existing server.
 
@@ -162,7 +163,7 @@ Install `icarus-gui` (`sudo apt install ./icarus-gui_*.deb` or `sudo dnf install
 - **Switch variant:** On Ubuntu, `sudo apt install` the new `.deb`. On Fedora: `sudo dnf swap icarus-contrib-cuda13.4 ./icarus-free-*.rpm`.
 - **Uninstall completely:** Remove model data first (it shows sizes and asks for confirmation), then remove the package:
   ```bash
-  icarus --remove-data
+  icarus remove-data
   sudo apt purge icarus-contrib-cuda13.1     # Ubuntu
   sudo dnf remove icarus-contrib-cuda13.4    # Fedora
   ```
@@ -182,13 +183,13 @@ mkdir -p ~/.config/xestrata ~/.local/state/xestrata ~/.local/share/xestrata
 export PODMAN_COMPOSE_PROVIDER=podman-compose
 
 podman compose build
-podman compose run --rm icarus --setup
+podman compose run --rm icarus setup
 podman compose up -d          # opens http://127.0.0.1:8095
 ```
 
 - **GPU flags:** Intel works out of the box. For AMD, add `-f compose.yaml -f compose.amd.yaml`. For NVIDIA, add `-f compose.yaml -f compose.nvidia.yaml` (requires NVIDIA Container Toolkit CDI; CUDA 13.4 only, so no Pascal/Volta).
 - **Host requirement:** GPU driver installed and user in the `render` group (`sudo usermod -aG render $USER`).
-- **Other commands:** Append any `icarus` flag, e.g. `podman compose run --rm icarus --bench`.
+- **Other commands:** Append any `icarus` command, e.g. `podman compose run --rm icarus bench`.
 - **Updating:** Drop the new `.rpm` into `container/rpm/`, then run `podman compose build --pull --no-cache && podman compose up -d`.
 - **Why `PODMAN_COMPOSE_PROVIDER`?** Prevents Docker's compose plugin from intercepting `podman compose`.
 
