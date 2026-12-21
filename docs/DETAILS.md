@@ -39,22 +39,21 @@ One run per cell.
 | **IQ3_S** | 450 | 740 | 1,718 | 1,458 | 1,333 | 1,081 |
 | **Coder** | 936 | 1,573 | 2,015 | 1,659 | 1,499 | 1,188 |
 
-While a short prompt (a chunk below 2,048 tokens) is read, the decode CPU pool, idle then, computes the experts outside VRAM that few of its tokens route to (opt-in upstream, the default here). Its share is `XESTRATA_PREFILL_CPU_SHARE`'s or `--prefill-cpu-share`'s, else measured on the prompt's own layers (`auto`: each layer's CPU time per expert and the GPU's per streamed expert, the next layers handed g / (c + g)). The CPU computes in its own activation format, so its rows are not the GPU's bits, and a measured share moves between runs, taking the experts the CPU holds and the answer with it (on the B70, five runs measured 0.53 to 0.83). The share is left off when the GPU cache holds every expert (nothing streams) and when the host is short of memory (less free RAM than the share's buffers and 3 GiB, or file pages of the experts it would read that the free RAM cannot keep) (upstream eaaa237e, 04dbe561). A buffer of the share that cannot be had ends the share instead of failing the request. Setup's warm-up measures the share once per PC and model and writes the value into the run config: a prompt is read the same way every run. `--prefill-cpu-share 0` keeps every expert on the GPU and gives the same answer every time. The decode's PCIe share also changes from run to run, but it does not change the answer where the experts compute alike on the CPU and the GPU (i-quant, IQ4_XS or Q2_0 gate/up and IQ4_NL or Q2_0 down: the four Qwen3.8 files); to compare two runs' answers exactly on a model with experts of other types, add `--pcie-frac 0` as well. `XESTRATA_PREFILL_CPU_SHARE=0` keeps every expert on the GPU, `0.4` and the like a fixed share. With `--batch` slots too, a read with no slot decoding gets the share (the slots' windows use the pool then; `XESTRATA_PREFILL_CPU_SHARE_BATCH=0` turns it off. On an RX 9060 XT with `--batch 2` and `--prefill 3072`, a 2050-token read went from 577.2 to 780.4 tokens/s, +35.2%; the decode of the same runs 56.5 to 55.4, -1.9%). 262- / 914-token prompts went from 319.2 to 383.1 / 736.3 to 828.0 tokens/s on the B70 and from 109.9 to 266.1 / 275.9 to 457.8 tokens/s on the RTX 4070 (one run each).
+<details>
+<summary>Prefill tuning &amp; environment switches (CPU share, determinism, helper GPU, PLE upload)</summary>
 
-For a chunk of 2,048 to 3,072 tokens, the CPU pool can take an expert's rows as jobs of up to eight rows. The first layers alternate the share and no-share paths. In plain, a trial sends at most 16 experts to the CPU to keep its cost small. If both of two time ratios show the share at least 10% faster, later layers use it. On Qwen3.8, an unshared layer in auto mode also stages only the experts it routes to, instead of streaming every expert ahead. The choice lasts for the run and is not saved to a file. `XESTRATA_PREFILL_STAGED_3K=0` keeps the earlier path; `=1` forces the share; unset or `=auto` measures and chooses. The trial layers also affect the answer, so it can differ from a GPU-only run.
+- **Short-prompt CPU share (`--prefill-cpu-share` / `XESTRATA_PREFILL_CPU_SHARE`):** On short prompt chunks (<2,048 tokens), the idle decode CPU pool helps compute non-VRAM experts that only a few tokens route to. Set to `0` to keep all experts on GPU (exact repeatability), or a fraction like `0.4`. Setup measures this once during warm-up and saves it to your run config.
+  - **2K–3K staged chunks (`XESTRATA_PREFILL_STAGED_3K=auto|0|1`):** Auto-probes whether sharing 2,048–3,072-token chunks with the CPU is ≥10% faster.
+  - **Slow-link auto-extension (`XESTRATA_PREFILL_CPU_SHARE_AUTO=0`, `XESTRATA_PREFILL_CPU_SHARE_MAX`, `XESTRATA_PREFILL_CPU_SHARE_NT`):** Raises the chunk limit (up to 20,480 tokens) automatically on slower PCIe links.
+  - **Batched prompts (`XESTRATA_PREFILL_CPU_SHARE_BATCH=0`):** Disables CPU share during `--batch` prefill.
+- **Deterministic mode (`--deterministic` / `XESTRATA_DETERMINISTIC=1`):** Locks timing-dependent runtime choices (`--pcie-frac 1`, `XESTRATA_PREFILL_CPU_SHARE=0`, `XESTRATA_SPEC_FIXED=1`) for repeatable outputs (small decode speed cost).
+- **Helper GPU prefill (`XESTRATA_PREFILL_HELPER_ROWS=n`, `0` to disable):** Lets a local helper GPU compute its resident experts on short prompt chunks.
+- **Compact PLE upload (bit-exact):**
+  - `XESTRATA_PLE_COMPACT=0|1`: Uploads quantized `IQ4_NL` PLE rows (~1/7th the bytes) and dequantizes on GPU (auto-measured on startup).
+  - `XESTRATA_PLE_COPY_STREAM=0|1`: Uses a dedicated copy stream for compact PLE uploads.
+- **Approximate long-prompt prefill:** `XESTRATA_KVA=1` (opt-in, changes answers) — see [KVA.md](KVA.md).
 
-`--deterministic` (or `XESTRATA_DETERMINISTIC=1`; off by default, both engines) fixes the run-time choices that follow timing, so the same prompt and settings can repeat their answer: every missed expert is computed on the GPU (`--pcie-frac 1` unless one is given), the prompt uses no CPU experts (`XESTRATA_PREFILL_CPU_SHARE=0` unless it or `--prefill-cpu-share` is given) and the draft windows follow a fixed cost table instead of the measured round times (`XESTRATA_SPEC_FIXED=1` unless it is set: another window size is another batch for the verifier). A value given by hand is kept, and the start line says so. On a Radeon RX 9070 XT with Qwen3.8-Flash-Next IQ3_XXS, a short prompt repeated its answer, but a 4K prompt's still varied between runs. It costs some decode speed where experts would otherwise run on the CPU (upstream measured about 3% on an RTX A6000 with the model mostly cached). Add it to a model's run config `"args"` to use it with the server.
-
-On a card with a slow link, the share's chunk limit is longer than 3,072 tokens. A chunk above 3,072 tokens streams every expert outside VRAM, layer by layer. That takes about the bytes of those experts divided by the link's speed (the floor), whatever the chunk's length. A read with the share takes less than the floor for a short chunk and grows faster per token, so the share is faster up to some length. From the link's speed measured at the start, the number of experts outside the cache and the size of the CPU pool, the limit is 1.1 tokens per millisecond of the floor (in steps of 256, never below 3,072 or above 20,480). Where the limit is raised, experts that up to 64 tokens route to go to the CPU (8 otherwise). On the RTX 4070 (a 6.4 GB/s link, a 5.7 s floor) the limit is 6,144 tokens: a 1K prompt goes from 300 to 511 tokens per second and a 4K prompt from 548 to 794. On the B70 (a 28 GB/s link, a 0.64 s floor) nothing changes. More experts go to the CPU, so the answer differs slightly from a GPU-only run. `XESTRATA_PREFILL_CPU_SHARE_AUTO=0` turns the rule off. `XESTRATA_PREFILL_CPU_SHARE_MAX` (the limit in tokens) and `XESTRATA_PREFILL_CPU_SHARE_NT` (the most tokens of an expert the CPU takes) set the two numbers by hand.
-
-With a helper GPU (`--expert-cache-device1`, or the helper `--layer-split auto` chose), in the same short chunks the experts not in VRAM that the helper holds and few tokens route to are computed by the helper from its own VRAM. Their tokens' rows go to it through host memory registered on both GPUs, and the results come back the same way. How many tokens an expert may have is where moving its rows over the helper's link and back takes less time than streaming the expert to the first GPU, from both links as measured at the start (19 for a B70 and an RTX 4070 on x4). `XESTRATA_PREFILL_HELPER_ROWS=n` sets it, `0` turns it off. The helper computes with its int8 products, so the reply can differ slightly from the first GPU alone's (the first token's KL on a 1K prompt 0.011; the CPU share at 0.5: 0.020). On a B70 and an RTX 4070 a 1K prompt went from 693 to 735 tokens/s.
-
-The prefill has four switches, set in the engine's environment. None of them changes a bit of the answers.
-
-- `XESTRATA_PLE_COMPACT` (0 or 1 fixes it): the chunk's PLE rows go up to the GPU still quantized (IQ4_NL) and are dequantized there, about a seventh of the bytes over the host link. Without VRAM for that buffer the rows are dequantized on the host as before. Unset (auto), the first start times the landing of a 512-token chunk both ways (the host's dequant, and the raw rows with the device's) and takes the form 3% or more faster.
-- `XESTRATA_PLE_COPY_STREAM` (0 or 1 fixes it; with `XESTRATA_PLE_COMPACT`): those rows go up on a stream of their own instead of the compute stream. Auto takes it only when `XESTRATA_PLE_COMPACT` was taken (the same bytes and kernels, the upload moved off the compute stream).
-
-An opt-in that reads the late layers of a long prompt approximately for a faster prefill (`XESTRATA_KVA=1`, it changes the answers) is in [KVA](KVA.md).
+</details>
 
 ### Decode (tokens/s)
 
@@ -76,76 +75,28 @@ It speeds up handing back a given text nearly as it was, and slows ordinary chat
 (B70, IQ2_XS, K=3: rewriting a document 109.6 → 129.2, ordinary chat 71.1 → 68.3 tokens/s).
 `--lookup-chain-min M` is the match it needs before adding any (default 3 tokens).
 
-#### DFlash2 (a second drafter) and the choice at the start
+#### DFlash2 (block drafter) and startup auto-selection
 
-`--draft mtp|dflash2|auto|off` picks the drafter (default mtp; setup writes auto). DFlash2 is Inco AI's block drafter
-(Apache-2.0), for Qwen3.8-Flash-Next ([incoai/Qwen3.8-Flash-Next-DFlash2](https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2)),
-GLM-5.3-Flash ([incoai/GLM-5.3-Flash-DFlash2](https://huggingface.co/incoai/GLM-5.3-Flash-DFlash2)) and
-Qwen3.6-35B-A3B ([incoai/Qwen3.6-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen3.6-35B-A3B-DFlash2)).
-It reads the output of some of the target's layers (the mean of the streams in a model with four), proposes 7 tokens in
-one forward pass of an anchor row and 7 mask rows, and picks them left to right with a top-16 and a rank-256 selector.
-It is a different drafter from the MTP layer; `--draft-model PACK` takes a `tools/dflash2_pack.py` pack (Q4_0 matrices,
-Q4_0 selector). With `--drafting auto|dflash2` setup fetches each model's weights at a pinned revision and packs them on
-this PC (`tools/dflash2_fetch.py --model`, checked against their SHA-256; Qwen3.8-Flash-Next's in the data folder's
-`dflash2/`, the others in `dflash2/` in the model's folder). When it cannot, the MTP layer goes on.
+`--draft mtp|dflash2|auto|off` selects the speculative drafter (setup defaults to `auto`). **DFlash2** (Apache-2.0, by Inco AI) is an alternative 7-token block drafter available for [Qwen3.8-Flash-Next](https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2), [GLM-5.3-Flash](https://huggingface.co/incoai/GLM-5.3-Flash-DFlash2), and [Qwen3.6-35B-A3B](https://huggingface.co/incoai/Qwen3.6-35B-A3B-DFlash2). With `--drafting auto|dflash2`, setup downloads and packs it automatically (`tools/dflash2_fetch.py`), falling back to MTP if unavailable.
 
-With `--serve`, `--draft auto` decodes a short fixed English text at the end of the start (before READY) with each
-drafter loaded (the MTP and, with a DFlash2 pack, DFlash2) and with no drafter, in turn, and keeps the fastest; the
-drafters that lose are released from VRAM and RAM (the MTP layer's K/V stays: the conversation cache and the saved
-conversations carry it). With `--spec auto` (setup writes it) the largest window is a
-candidate too (4 and 2 for Qwen3.8-Flash-Next, 3 and 2 in the plain engine). The default form (the MTP at the
-configured window) is left only for a form that is faster in every run and by 10% (and both forms' spread between runs);
-of those, the fastest stays. One drafter is kept. When after the first round no other form can still beat the default,
-the second round is not run. The DFlash2 that is
-measured is loaded at the end of the start and the expert cache is sized as for the MTP alone, so when the MTP wins the
-engine is as it is without the pack; DFlash2 stays only where the `--vram-reserve-mib` reserve is still free beside it.
-While the measurement runs no expert moves and the switches chosen on the first windows are not measured. It reads a
-shallow context (a hundred-odd tokens); at depth the window rule (`--spec-window auto`) adapts each round. Nothing is
-written to disk: every start measures again. `XESTRATA_DRAFT_PROBE=0` measures nothing (auto then loads both), and
-`XESTRATA_DRAFT_PROBE_TOKENS` sets a run's length (default 48). `--draft mtp|dflash2|off` and a number for `--spec` are
-kept as given. Without `--serve`, auto is the MTP layer.
+- **Startup auto-pick (`--serve --draft auto`):** Benchmarks MTP, DFlash2 (if present), and no-drafter on a short prompt before `READY`, keeps the fastest (requiring a ≥10% win to replace default MTP), and frees the loser's VRAM.
+- **Constraints:** Single GPU, single request at a time (layer splits and `--batch` use MTP). Greedy output is identical regardless of drafter.
 
-When `XESTRATA_DRAFT_PROBE=0` loads both, a request's `xestrata_draft` (`mtp|dflash2|auto|off`) wins when given; otherwise
-`--draft-rule df2|mtp|learn` (default learn). learn keeps, per kind of request (its first 32 prompt tokens) and context
-depth (the 2K/8K/32K boundaries), the drafter with the better measured decode speed (an EMA), and tries the loser now and
-then (every 6th request when they are within 4%, every 12th otherwise).
+<details>
+<summary>Advanced DFlash2 &amp; speculative decoding flags</summary>
 
-DFlash2's window closes where the product of its selector probabilities falls below `--draft-conf P` (the default comes
-from the expert slots; an explicit `--draft-conf` wins). `--draft dflash2` loads no MTP layer by default (for
-Qwen3.8-Flash-Next `--draft-fallback mtp` loads both). `--draft-fallback` and `--draft-mtp-spec` are Qwen3.8-Flash-Next's
-only: the two run DFlash2 and the MTP layer together and set a static primary with the other as fallback (its window),
-while the plain engine keeps both loaded but picks the faster per request by its measured speed (`--draft auto`, the
-DFlash2 section above) and sets the MTP's window with `--spec`, so the static knobs add nothing there. DFlash2 runs on
-one GPU, one request at a time (a layer split,
-`--batch` and pipeline windows keep the MTP). The plain engine's `--draft dflash2` is for `--serve` only. The greedy
-answer is the same whichever drafter proposes (the verify window emits the target's argmax).
+- `XESTRATA_DRAFT_PROBE=0`: Skip startup probe and keep both drafters loaded; select per-request via `xestrata_draft` or `--draft-rule df2|mtp|learn`.
+- `XESTRATA_DRAFT_PROBE_TOKENS`: Probe length in tokens (default `48`).
+- `--draft-conf P`: Confidence cutoff for closing DFlash2's draft window.
+- `--draft-fallback mtp` / `--draft-mtp-spec`: Qwen3.8-only static primary/fallback pairing.
+- `--wide-window auto|on|off`: Auto-compares 8-row vs 16-row DFlash2 blocks at startup.
+- `XESTRATA_DF2_STATIC_TABLE` / `XESTRATA_DF2_STATIC=auto|0|1`: Optional YD1S static lookup table (must match the model's exact tokenizer).
 
-With `--wide-window auto`, the start measurement compares DFlash2's 8-row block, 16-row block and a switch based on an
-EMA of measured generation speed, where the configuration permits them. `off` caps it at 8 rows; `on` takes 16. The verification
-window still respects the remaining context and the configured limit.
+</details>
 
-Set `XESTRATA_DF2_STATIC_TABLE` to a YD1S table for the target model to propose from two-token, then one-token entries.
-`XESTRATA_DF2_STATIC=auto|0|1` measures both forms at startup, disables the table, or enables it (default auto). The
-table has no tokenizer identity: the same vocabulary size is not enough. Use a table made for this model's tokenizer.
-The target verifies these proposals too.
+#### Route tail skip (opt-in speed/quality trade-off)
 
-With the route tail skip on (`XESTRATA_ROUTE_TAIL_SKIP`, upstream b4e3407b), in the server's decode a missed expert
-(not in VRAM) that a token routes at rank 7 or lower (the 8th to 10th of the top 10, the smallest weights) contributes
-zero to that token, and one that every token of a verify window routes that low is neither read nor computed.
-It is off by default (as upstream 9624759956): on the RX 9060 XT with SC117's IQ3_XXS and serve's expert cache (46%
-hits), rank 7 against off gave a teacher-forced KL of 0.0777 and 90.1% top-1 agreement (the same setting twice: 0.0190
-and 95.3%), for +12.4% decode. The other experts keep their
-weights (no renormalisation), so the answers differ slightly. Upstream zeroes it only when no other token of the window
-needs the expert, so a token's output depended on the window's other rows; here it is decided for each token.
-It does nothing when every expert is in VRAM (nothing is skipped), and `auto` leaves it off with `--batch`; on a layer
-split each stage skips its own. With a helper cache (`--expert-cache-device1..3`) the helper GPU computes the experts it holds, and only those
-on neither GPU are skipped.
-`XESTRATA_ROUTE_TAIL_SKIP=7` turns it on and 1-9 sets the rank. `auto` is the rule of the earlier default: rank 7, but
-not when 90% or more of the experts are in VRAM (upstream's #1884: the misses are few and the skip costs more draft
-acceptance than it saves; a V100 32 GB with Coder IQ1_M at 94.8% decoded 1-2% slower);
-`XESTRATA_TAIL_SKIP_MAX_CACHED=<percent>` moves that line (101: always on).
-Unset or 0 leaves it off; when it is on the start prints one line. Setup takes `--route-tail-skip off|auto|1-9` and
-keeps it in the model's config.
+`XESTRATA_ROUTE_TAIL_SKIP` (off by default; setup flag `--route-tail-skip off|auto|1-9`) skips computing non-VRAM experts routed at the lowest weights (e.g., rank ≥7 of top-10) for faster decode at a small quality trade-off. Does nothing when all experts fit in VRAM; `auto` uses rank 7 unless ≥90% of experts are cached (`XESTRATA_TAIL_SKIP_MAX_CACHED`).
 
 Measured when 7 was the default (IQ3_XXS):
 

@@ -2,124 +2,116 @@
 SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 SPDX-License-Identifier: LGPL-3.0-or-later
 -->
-# Compile Icarus yourself
+# Compile Icarus from Source
 
-This guide builds Icarus from the source, step by step: first the **main PC** (the one that runs the model), then a
-**helper PC** (a second PC that lends its memory and GPU). You only need the helper part if you have a second PC.
+Step-by-step build guide for your **main PC** and an optional **helper PC**. Setup handles the compiling for you — for manual CMake builds and packaging, see [BUILD.md](BUILD.md).
 
-Setup does the compiling for you. You run one command, it checks your PC, tells you what is missing, and builds.
-[BUILD.md](BUILD.md) has every detail, for when you want to know more or build by hand.
+> **Jump to:** [Before You Start](#before-you-start) · [Main PC](#the-main-pc) · [Helper PC](#a-helper-pc) · [Common Build Issues](#when-something-goes-wrong)
+
+---
 
 ## Before you start
 
-You need, on each PC:
+You need on each PC:
+- **Linux:** Ubuntu 26.04, Fedora 44/45, Arch, or newer.
+- **GPU:** AMD (RX 6000+), Intel Arc, or NVIDIA.
+- **Disk:** ~30 GB for the build (plus 20–110 GB for models on the main PC).
+- **Time:** 20–40 minutes for the first build (+15 min if setup needs to build its compiler first; it asks before doing so).
+- **Git:** `sudo apt install git`, `sudo dnf install git`, or `sudo pacman -S git`.
 
-- **Linux**: a current distribution (Ubuntu 26.04, Fedora 44 or 45, Arch, or newer).
-- **A GPU**: AMD (RX 6000 series or newer), Intel Arc, or NVIDIA.
-- **Time**: the first build takes 20 to 40 minutes. If setup has to build its compiler first, add about 15 minutes.
-  It asks before it does.
-- **Disk**: about 30 GB for the build. The main PC also needs room for the model (20 to 110 GB, setup tells you).
-- **git**: `sudo apt install git`, `sudo dnf install git` or `sudo pacman -S git`.
-
-Which build you get depends on the GPU, and setup picks it:
-
-| GPU | Build | Notes |
+| GPU | Build Mode | Notes |
 | --- | --- | --- |
-| AMD or Intel | free or contrib-llvm | Add `--license free` to build with free software only |
-| NVIDIA | contrib-llvm | Needs NVIDIA's driver and the CUDA toolkit |
+| **AMD or Intel** | `free` or `contrib-llvm` | Pass `--license free` for free-software-only builds |
+| **NVIDIA** | `contrib-llvm` | Requires NVIDIA driver + CUDA toolkit |
+
+---
 
 ## The main PC
 
-**1. Get the source.**
-
+### 1. Clone the repository
 ```bash
 git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
 cd Icarus-engine
 ```
 
-**2. Run setup.**
-
+### 2. Run setup
 ```bash
 ./setup.sh
 ```
+- Press **Enter** to accept the recommended model.
+- Setup lists missing build packages and asks your password to install them.
+- It then compiles the engine, downloads the model, and starts the server. *(Safe to re-run if interrupted — it resumes where it left off.)*
 
-It asks which model you want (Enter takes the recommended one). Before compiling, it shows the packages the build needs
-and offers to install them (your password is asked). Then it compiles the engine, downloads the model and starts it. If
-it stops partway, run it again: it continues where it stopped.
+### 3. Use it
+Your browser opens <http://127.0.0.1:8095>, and `icarus` works from any terminal:
 
-**3. Use it.** Your browser opens <http://127.0.0.1:8095>. From then on the `icarus` command works from any folder:
-
-| To | Run |
+| Task | Command |
 | --- | --- |
-| Start the model | `icarus` |
-| Chat in the terminal | `icarus chat` |
-| Several agents of the model at once ([SWARM](SWARM.md)) | `icarus chat --swarm 2 "a task"` |
-| Watch the load (this PC and the helper) | `icarus monitor` |
-| Add a model or change settings | `icarus change` |
-| See the commands | `icarus help` |
-| Update after a `git pull` | `./update.sh` |
+| Start Icarus | `icarus` |
+| Terminal chat | `icarus chat` |
+| Swarm mode ([SWARM.md](SWARM.md)) | `icarus chat --swarm 2 "a task"` |
+| Monitor PC &amp; helper load | `icarus monitor` |
+| Add a model / change settings | `icarus change` |
+| List commands | `icarus help` |
+| Update after `git pull` | `./update.sh` |
 
-If `icarus` is not found, `~/.local/bin` is not on your PATH: use `./setup.sh` in the folder instead (`./setup.sh
-change`, and so on).
+> [!TIP]
+> If `icarus` isn't found, `~/.local/bin` isn't on your `PATH`. Run `./setup.sh` from the repo folder instead (e.g., `./setup.sh change`).
+
+---
 
 ## A helper PC
 
-The helper needs **no model**. It only runs a small worker, and the main PC sends it the parts of the model it should hold.
+The helper PC needs **no model files** — it just runs a lightweight worker that lends its RAM and GPU over Ethernet.
 
-**1. Get the source**, as on the main PC:
-
+### 1. Clone the repository
 ```bash
 git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
 cd Icarus-engine
 ```
 
-**2. Build and start the helper, and show a pairing code.**
-
+### 2. Build, start, and get a pairing code
 ```bash
 ./setup.sh helper
 ```
+First run installs build dependencies and compiles the engine (20–40 min). It then starts a background service, prints the helper's IP address, and displays a one-time pairing code.
 
-The first time, this offers the build's packages and compiles the engine (20 to 40 minutes). Then it starts the helper as
-a service that comes back by itself when you log in, prints the helper's address and shows a one-time pairing code.
-Later, `icarus helper` shows a new code.
+### 3. Open the firewall
+If a firewall is active, run the port `5555` command printed in step 2.
 
-**3. Open the firewall.** If a firewall is running, step 2 printed the command that opens port 5555. Run it.
-
-**4. On the main PC**, connect to the helper and type the code:
-
+### 4. Connect from the main PC
 ```bash
-icarus connect
+icarus connect                    # auto-discover on LAN
+# or specify the IP directly:
+icarus connect 192.168.1.20
 ```
+Enter the pairing code when prompted. Setup counts both PCs' memory, recommends a model that fits, and tells you if swapping roles (main vs. helper) would be faster.
 
-It looks for the helper on your network. You can give its address instead (`icarus connect 192.168.1.20`).
-Setup then counts both PCs' memory and recommends a model that fits. It also says if the helper would make the better main
-PC.
+### Helper management commands
 
-**On the helper later:**
-
-| To | Run |
+| Task | Command |
 | --- | --- |
-| See whether it runs | `icarus helper status` |
-| A new pairing code | `icarus helper pair` |
-| Update after a `git pull` | `./update.sh` (it rebuilds and restarts the helper) |
-| Stop it for good | `icarus helper off` |
+| Check service status | `icarus helper status` |
+| Show a new pairing code | `icarus helper pair` |
+| Update after `git pull` | `./update.sh` *(rebuilds &amp; restarts automatically)* |
+| Stop &amp; disable helper | `icarus helper off` |
 
-More about helpers: [NET_EXPERTS.md](NET_EXPERTS.md).
+For full networking and tuning details, see [NET_EXPERTS.md](NET_EXPERTS.md).
+
+---
 
 ## When something goes wrong
 
-- **"no access to the GPU"**: add yourself to the render group, then log out and back in.
-
+- **"No access to the GPU":** Add your user to the `render` group, then log out and back in:
   ```bash
   sudo usermod -aG render $USER
   ```
+- **Missing package:** Run `./setup.sh --packages` to print the install command.
+- **Build killed (OOM):** Compiling uses several GB of RAM per thread. Close other programs and re-run `./setup.sh`.
+- **Main PC can't find helper:** Verify `icarus helper status` shows it running, port `5555` is open, and pass the IP address explicitly (`icarus connect 192.168.1.20`).
 
-- **A package is missing**: `./setup.sh --packages` prints the command that installs them; run it.
-- **The build was killed**: compiling takes several GB of RAM per job. Close other programs and run setup again.
-- **The main PC does not find the helper**: check that `icarus helper status` says it runs, and that port 5555 is
-  open on the helper. Give the address instead of `find`.
+---
 
 ## Building by hand
 
-For development, without setup: build the compiler with `tools/intel_llvm_build.py`, then the engine with CMake.
-[BUILD.md](BUILD.md#the-engine) has the commands, the build options and the tests.
+For development without `setup.sh`: build the compiler with `tools/intel_llvm_build.py`, then configure and build with CMake. See [BUILD.md](BUILD.md#the-engine) for flags and tests.

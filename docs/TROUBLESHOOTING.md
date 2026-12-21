@@ -3,69 +3,104 @@ SPDX-FileCopyrightText: 2026 Niko1221 and the Strata contributors
 SPDX-FileCopyrightText: 2026 MistVVK and the XeStrata contributors
 SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
 -->
-# When something goes wrong
+# Troubleshooting
 
-**My PC froze or got very slow the first time it started.**
-It is loading the model into RAM and working out how many experts the GPU holds. Don't close the window; wait.
-Still frozen after 10 minutes? Restart the PC, close other programs and try again. If it keeps happening, pick a
-smaller size (Q2_0 or IQ2_XS).
+Quick fixes for the most common problems.
 
-**It stopped while downloading or installing.**
-Run `icarus` again. It continues where it stopped.
+> **Jump to:** [Startup & Freezing](#startup--freezing) · [Helper PC & Network](#helper-pc--network) · [GPU & Drivers](#gpu--drivers) · [Speed & Memory](#speed--memory) · [Ports & Context](#ports--context) · [Still Stuck?](#still-stuck)
 
-**The helper PC is not found.**
+---
 
-- On the helper, `icarus --helper status` says whether it runs.
-- Open its firewall with the command that `icarus helper` printed (port 5555).
-- On the main PC, give the helper's address: `icarus connect 192.168.1.20`.
-- Use a cable. Wi-Fi is much slower.
+## Startup & Freezing
 
-More: [NET_EXPERTS](NET_EXPERTS.md).
+### My PC froze or got very slow the first time it started
+- **Why:** Icarus is loading the model into RAM and measuring how many experts fit in VRAM.
+- **Fix:** Don't close the window — wait a few minutes. If it is still frozen after 10 minutes, restart your PC, close other programs, and try again. If it keeps happening, pick a smaller quantization (such as `Q2_0` or `IQ2_XS`).
 
-**The Monitor shows no row for the helper.**
-The helper runs an older version, which does not report its load. Update it (`./update.sh` there). It keeps working
-either way.
+### It stopped while downloading or installing
+- **Fix:** Run `icarus` again. Downloads and setup resume automatically where they left off.
 
-**It says it cannot find or use the GPU.**
-Run `icarus change`: it says what is missing and the command that installs it.
+### An answer stopped with "the engine stopped unexpectedly"
+- **Why:** Usually out of RAM.
+- **Fix:** Send your message again — the engine restarts automatically. If it keeps happening, close other memory-heavy programs or switch to a smaller model size.
 
-- NVIDIA GPUs run with the contrib-llvm packages only. For an AMD GPU, check also that it is one
-  [Icarus runs on](INSTALL.md#amd-gpus).
-- Check that your user can open the GPU's device (`/dev/dri/renderD*`, and `/dev/kfd` for an AMD GPU; the `render`
-  group).
-- The name shown is the card's product name. If no model number appears, `icarus --check` also prints its PCI
-  address.
-- If the OS does not see a discrete GPU, check Above 4G Decoding and Re-Size BAR in the BIOS.
+---
 
-**Ubuntu's kernel has the broken SVM change.**
-Ubuntu 26.04's 7.0.0 kernels from ABI 40 on, with the xe driver, break pages the GPU moves. When that applies,
-the start log and About show a notice. Use Fedora 44 or 45, or a kernel with the fix. A container runs on the
-host's kernel, so Podman is no escape.
+## Helper PC & Network
 
-**Setup says the Intel driver or IGC is old, or a VRAM allocation was refused.**
-Some versions of Intel's GPU driver and IGC refuse allocations or run slower. Update them the way setup shows (Intel's
-graphics PPA, Fedora 44 or 45, or Podman). The engine retries a refused allocation in smaller pieces. If the card stays
-stuck, restart the PC.
+### The helper PC is not found
+Check these in order:
+1. On the **helper PC**, check if the service is running:
+   ```bash
+   icarus --helper status
+   ```
+2. Open **port 5555** in the helper's firewall (use the exact command `icarus helper` printed).
+3. On the **main PC**, pass the helper's IP address directly:
+   ```bash
+   icarus connect 192.168.1.20
+   ```
+4. Use a **wired Ethernet cable** — Wi-Fi is much slower and can drop out.
 
-**It says XMX cannot be used.**
-It still runs, but reading the prompt takes about 1.6 times as long.
+For full helper setup details, see [NET_EXPERTS.md](NET_EXPERTS.md).
 
-**It is very slow and the disk light stays on.**
-The RAM is not enough, so it keeps reading the model from the disk. Close other programs, add a helper PC, or pick a
-smaller size.
+### The Monitor shows no row for the helper
+- **Why:** The helper is running an older version that doesn't report hardware stats.
+- **Fix:** Run `./update.sh` on the helper PC. (It will still keep working in the meantime.)
 
-**An answer stopped with "the engine stopped unexpectedly".**
-Usually too little RAM. Send your message again: the engine starts again by itself. If it keeps happening, close
-other programs.
+---
 
-**Port 8095 is already in use.**
-Icarus is probably running already: look for its window. Or choose another port: `icarus --port 8081`.
+## GPU & Drivers
 
-**The prompt exceeds the context.**
-Start a new conversation, or choose a longer context with `icarus change`.
+### It says it cannot find or use the GPU
+Run `icarus change` — it checks your system and prints the exact install command for any missing packages.
 
-**Still stuck?**
+Also check:
+- **NVIDIA:** Requires the `contrib-llvm` package (not `free`).
+- **AMD:** Make sure your card is on the [supported AMD GPU list](INSTALL.md#amd-gpus).
+- **Permissions (Linux):** Your user needs access to `/dev/dri/renderD*` (and `/dev/kfd` on AMD):
+  ```bash
+  sudo usermod -aG render $USER
+  ```
+  Log out and back in after running this.
+- **BIOS:** For discrete GPUs, enable **Above 4G Decoding** and **Re-Size BAR**, and turn **CSM off**.
+- **Missing model name:** Run `icarus --check` to see the GPU's PCI address and detected name.
 
-- The [full troubleshooting table](DETAILS.md#troubleshooting), and for pictures [IMAGE](IMAGE.md#when-something-goes-wrong).
-- An AI agent that can use your terminal can follow [DIAGNOSE](DIAGNOSE.md): give it that page and your symptoms.
-- Open an issue in this repository with the report. Remove passwords, keys and personal details first.
+### Ubuntu 26.04 kernel SVM warning (Intel `xe` driver)
+- **Why:** Ubuntu 26.04 `7.0.0` kernels (ABI 40+) break GPU-migrated pages on the Intel `xe` driver. When affected, a notice appears in the start log and About page.
+- **Fix:** Use **Fedora 44 or 45**, or a kernel with the fix. *(Podman containers share the host kernel, so running in a container does not avoid this.)*
+
+### Intel driver or IGC is old, or VRAM allocation was refused
+- **Fix:** Update your Intel GPU driver and IGC using the command setup prints (Intel graphics PPA, Fedora 44/45, or Podman). Icarus automatically retries refused allocations in smaller chunks; if the GPU stays stuck, reboot.
+
+### It says XMX cannot be used
+- **Impact:** Everything still works, but prompt reading (prefill) takes about 1.6x longer.
+
+---
+
+## Speed & Memory
+
+### It is very slow and the disk light stays on
+- **Why:** The model doesn't fit in RAM, so Icarus is streaming experts from your SSD on every token.
+- **Fix:** Close other programs, add a [helper PC](NET_EXPERTS.md), or pick a smaller model quantization.
+
+---
+
+## Ports & Context
+
+### Port 8095 is already in use
+- **Why:** Icarus is probably already running (check your browser or system tray).
+- **Fix:** Either use the running instance, or start on another port:
+  ```bash
+  icarus --port 8081
+  ```
+
+### The prompt exceeds the context
+- **Fix:** Start a new conversation, or increase the context length with `icarus change`.
+
+---
+
+## Still Stuck?
+
+- **More edge cases:** See the [full troubleshooting table](DETAILS.md#troubleshooting), or [IMAGE.md](IMAGE.md#when-something-goes-wrong) for image generation issues.
+- **Using an AI coding agent?** Hand it [DIAGNOSE.md](DIAGNOSE.md) along with your symptoms so it can collect a clean diagnostic report.
+- **Open an issue:** Post a report in this repository's Issues tab. *Strip out any passwords, API keys, or personal paths first.*
