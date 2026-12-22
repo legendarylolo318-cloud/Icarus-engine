@@ -33,7 +33,15 @@ ENDS = (EOM, "<|eot|>")
 NO_THINKING = " to=self" + MESSAGE + EOM + START       # after the generation prompt: an empty reasoning
 TO_USER = " to=user" + MESSAGE                          # the answer's header, which the server writes before a grammar
 ANSWER = EOM + START + TO_USER                                     # from inside the reasoning to the answer
-_TO = re.compile(r"to=([^\s<]+)")
+_TO = re.compile(r'to="?([^"\s<]+)')
+_LEAD = re.compile(r"(?:\s*(?:<\|eom\|>|<\|eot\|>|<\|start\|>))*\s*(?:assistant)?\s*")
+
+
+def _header(text: str) -> bool:
+    """Whether `text` is a message's header, or can still become one."""
+    rest = text[_LEAD.match(text).end():]
+    return not rest or rest.startswith(("to=", MESSAGE)) or \
+        any(tag.startswith(rest) for tag in ("to=", "assistant", "<|start|>", MESSAGE, *ENDS))
 
 
 class AtemTranslator(DsmlTranslator):
@@ -47,6 +55,26 @@ class AtemTranslator(DsmlTranslator):
     PARAM_END = re.compile(r"</atem:parameter\s*>")
     PARTIAL = re.compile(r"^</?(?:a(?:t(?:e(?:m(?::[^<>]*)?)?)?)?)?$")
     name_of = staticmethod(html.unescape)
+    last = False               # flush: nothing follows what is held
+
+    def flush(self) -> str:
+        self.last = True
+        return super().flush()
+
+    def _tag(self, outl: list[str]):
+        """A closing tag inside a value ends it only where the call goes on after it; else it is the value's text."""
+        if self.state == "param":
+            head = self.buf[:self.buf.find(">") + 1]
+            after = (self.INVOKE, self.CALLS_END)
+            if self.PARAM_END.fullmatch(head):
+                after = (self.PARAM, self.INVOKE_END, *after)
+            elif not self.INVOKE_END.fullmatch(head):
+                return super()._tag(outl)
+            rest = self.buf[len(head):].lstrip()
+            if not any(tag.match(rest) for tag in after) and (rest or not self.last):
+                tail = rest[:rest.find("<", 1)] if "<" in rest[1:] else rest
+                return "wait" if ">" not in tail and self.PARTIAL.match(tail) or not rest else None
+        return super()._tag(outl)
 
 
 class AtemOutputParser(OutputParser):
@@ -87,6 +115,10 @@ class AtemOutputParser(OutputParser):
         out: list[Event] = []
         while self.msg:
             if self.head:
+                if not _header(self.msg):      # a reply without a header is the answer
+                    self.head, self.to = False, "user"
+                    self.state = "content" if self.state == "reasoning" else self.state
+                    continue
                 at = self.msg.find(MESSAGE)
                 if at < 0:
                     return out

@@ -56,6 +56,27 @@ class Atem(unittest.TestCase):
             self.assertEqual(said, {"reasoning": "", "content": "write <atem:invoke name=\"x\"> and 1 < 2 <|e"})
             self.assertFalse([e for e in evs if e.kind == "tool_call"])
 
+    def test_headers(self):
+        for text, want in ((' to="self"<|message|>think<|eom|> to="user"<|message|>hi<|eot|>', ("think", "hi")),
+                           ("assistant to=user<|message|>hi<|eot|>", ("", "hi")),
+                           ("<|eom|> to=user<|message|>hi<|eom|><|eot|>", ("", "hi")),
+                           ("to be or not<|eot|>", ("", "to be or not")), ("assistants help", ("", "assistants help"))):
+            for step in (1, 2, 3, 7, 1000):
+                _, said = read(text, step)
+                self.assertEqual((said["reasoning"], said["content"]), want, (text, step))
+
+    def test_a_tag_inside_a_value_is_its_text(self):
+        for value in ('see <atem:invoke name="days">', "a </atem:parameter> b", "a </atem:invoke> b",
+                      "a </tool_call> b",
+                      'x <atem:parameter name="n">9</atem:parameter>', "true", '{"a": 1}'):
+            text = (' to=write<|message|><atem:function_calls><atem:invoke name="write"><atem:parameter name="text">'
+                    + value + "</atem:parameter></atem:invoke></atem:function_calls><|eot|>")
+            for step in (1, 2, 3, 7, 1000):
+                evs, said = read(text, step)
+                self.assertEqual([(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"],
+                                 [("write", {"text": value})], (value, step))
+                self.assertEqual(said["content"].strip(), "", (value, step))
+
     def test_closing_the_thinking_and_a_forced_call(self):
         p = atem.AtemOutputParser(thinking=True, tools=TOOLS, stream_tools=True)
         p.feed(" to=self<|message|>long")

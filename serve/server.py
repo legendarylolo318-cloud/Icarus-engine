@@ -6541,6 +6541,16 @@ class Service:
                               deferred=deferred or self.undeclared_tool_calls == "call"))
         if getattr(self.template, "inkling", False):    # Inkling-2-Mini's channel tokens (serve/inkling_dialect.py)
             parser = inkling_kind.Reader(parser)
+        # Qwen's own </think> token ends the thinking whatever quote is before it; the tag in ordinary tokens may be one
+        # the model quotes (OutputParser._quoted_think_end)
+        end_tok = None
+        if type(parser) is OutputParser and "qwen" in str(self.model).lower():
+            end_ids = self.tok.encode(THINK_END, parse_special=True)
+            if len(end_ids) == 1 and end_ids != self.tok.encode(THINK_END, parse_special=False):
+                end_tok = end_ids[0]
+
+        def read(t, piece):
+            return parser.feed_end_token(piece) if t == end_tok else parser.feed(piece)
         detok, n, finish = Detokenizer(self.tok), 0, "length"
         run_tok, run_len, repeated = None, 0, False     # #606: the current run of one repeated token
         # the loop guard (serve/loop_guard.py): every id goes through it before the parser; it holds back a short
@@ -6778,7 +6788,7 @@ class Service:
                                               f"{sg.rewinds} rewinds, or part of it was sent)", flush=True)
                                     sg.follow(was_pending, piece, detok.pending(), len(raw_ids) - 1)
                                 tail = (tail + piece)[-2:]
-                                evs = cut(parser.feed(piece))
+                                evs = cut(read(t, piece))
                                 self._note(n, evs, st, rate)
                                 last_print = self._progress(last_print, st=st)
                                 for ev in evs:
@@ -6910,7 +6920,7 @@ class Service:
                                     raw_ids.append(t)
                                     g.follow(t)
                                     thinking_n += parser.state in ("reasoning", "rcall")
-                                    evs = cut(parser.feed(detok.push(t)))
+                                    evs = cut(read(t, detok.push(t)))
                                     self._note(n, evs, st, rate)
                                     for ev in evs:
                                         yield "event", ev
@@ -6970,7 +6980,7 @@ class Service:
                                     n += 1
                                     raw_ids.append(t)
                                     thinking_n += parser.state in ("reasoning", "rcall")
-                                    evs = cut(parser.feed(detok.push(t)))
+                                    evs = cut(read(t, detok.push(t)))
                                     self._note(n, evs, st, rate)
                                     for ev in evs:
                                         yield "event", ev
@@ -7009,7 +7019,7 @@ class Service:
                             n += 1
                             raw_ids.append(t)
                             thinking_n += parser.state in ("reasoning", "rcall")
-                            evs = cut(parser.feed(detok.push(t)))
+                            evs = cut(read(t, detok.push(t)))
                             self._note(n, evs, st, rate)
                             for ev in evs:
                                 yield "event", ev

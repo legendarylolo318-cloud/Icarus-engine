@@ -2223,6 +2223,7 @@ class OutputParser:
         self.dialect_wrapped = False  # <function_calls> の wrapper を読み替えた
         self.batch = False           # the call being finished is followed by another in the same wrapper
         self._final = False          # #4701: the turn has ended: a call held for what might follow it is decided now
+        self._end_token: int | None = None   # where the `</think>` token being fed starts, from the end of self.buf
         self._held = ""              # #5276: the end of a misspelt opener still arriving (see _opener)
         self._reset_scan()
 
@@ -2469,15 +2470,65 @@ class OutputParser:
 
     def _quoted_think_end(self, i: int) -> bool | None:
         """#537: the `</think>` at self.buf[i] is the model quoting the tag while it thinks, not the end of the
-        thinking: written right after a quote or backtick and followed by anything but a line break, as in `</think>`
-        or "</think>...".  The end of the thinking is followed by a line break.  None while the character after the
-        tag has not arrived."""
+        thinking: written right after an OPENING quote or backtick and followed by anything but a line break, as in
+        `</think>` or "</think>...", or closed by the same quote right after it.  A quote that closes a sentence or a
+        code span ("...the number only."</think>2, #5605, #8084) quotes no tag: the answer follows on the same line.
+        None while what tells them apart has not arrived."""
+        head = self.line + self.buf[:i]
         before = self.buf[i - 1] if i else self.line[-1:]
-        if before not in ('"', "'", "`"):
-            return False
         after = self.buf[i + len(THINK_END):]
+        if self.schemas and after and before in ('"', "'", "`"):
+            # upstream #10195: a call glued to the tag is the end of the thinking
+            if after.startswith(CALL_START):
+                kind = self._follower(after[len(CALL_START):].lstrip())
+                if kind == "wait":
+                    return None
+                if kind == "call":
+                    return False
+            elif CALL_START.startswith(after):
+                return None
+        if before == "`" and len(head) - len(head.rstrip("`")) >= 3:
+            return False                             # a code fence closed right before the tag, not inline code
+        if before not in ('"', "'", "`"):
+            # #6218: the tag on a line of its own inside a backtick span that is still open: the backtick after it
+            # closes the span.  The count is _track's, which knows the fences already sent.
+            snap = self._snap()
+            self._track(self.buf[:i])
+            line, ticks = self.line, self.ticks
+            self._restore(snap)
+            if (line.strip() and not line.rstrip().endswith("`")) or (ticks + line.count("`")) % 2 == 0:
+                return False
+            text = after.lstrip()
+            if not text or (not self._final and text in ("`", "``")):
+                return None                          # (a third backtick makes it a fence)
+            return text.startswith("`") and not text.startswith("```")
         if not after:
             return None
+        text = after.lstrip(" \t")
+        if not self._final and text in ("`", "``"):
+            return None
+        if text.startswith("```"):
+            return False                             # the answer opens with a code block
+        run = len(head) - len(head.rstrip(before))   # a run of quotes is judged by the character before it
+        prev = head[-run - 1:-run]
+        *done, last = head.split("\n")
+        if before == "`":
+            snap = self._snap()
+            self._track(self.buf[:i])                # the fence and the open span the tag's line starts in
+            fence, ticks = self.fence, self.ticks
+            self._restore(snap)
+            closes = not fence and (ticks + last.count("`")) % 2 == 0 and \
+                (bool(prev.strip()) or (run == 2 and last.count("`") > run))
+        else:
+            if run % 2 == 0:
+                return False                         # x = ""</think>: the run closes itself
+            quotes = len(re.findall(r"(?:^|[^\\])(?:\\\\)*(?=" + before + ")", last))
+            closes = quotes % 2 == 0 and bool(prev.strip())
+            prefix = re.search(r"(?:^|\W)(?:rb|br|fr|rf|r|b|u|f)$", head[:-run], re.I) if quotes % 2 else None
+            if prefix:                               # r"</think>": the quote opens a string, whatever its prefix
+                return after[0] not in "\r\n"
+        if closes or (prev.strip() and prev not in "([{<=:,;"):
+            return False
         return after[0] not in "\r\n"
 
     def _stray_think_at(self) -> int:
@@ -2807,6 +2858,16 @@ class OutputParser:
                 found.append(tname)
         return found[0] if len(found) == 1 else None
 
+    def feed_end_token(self, piece: str) -> list[Event]:
+        """Feed the text of the model's own `</think>` token: it ends the thinking whatever quote is before it (the tag
+        written out in ordinary tokens may be a quotation, feed() decides)."""
+        at = piece.find(THINK_END)
+        self._end_token = len(piece) - at if at >= 0 else None
+        try:
+            return self.feed(piece)
+        finally:
+            self._end_token = None
+
     def feed(self, delta: str) -> list[Event]:
         if self._held:
             delta, self._held = self._held + delta, ""
@@ -2932,7 +2993,7 @@ class OutputParser:
                         out.append(Event("reasoning", self._track(self.buf[:len(self.buf) - keep])))
                         self.buf = self.buf[len(self.buf) - keep:]
                     return out
-                quoted = self._quoted_think_end(i)
+                quoted = len(self.buf) - i != self._end_token and self._quoted_think_end(i)
                 if quoted is None:                   # held like a partial tag until the character after it is here
                     if i:
                         out.append(Event("reasoning", self._track(self.buf[:i])))
