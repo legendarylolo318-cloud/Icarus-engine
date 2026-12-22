@@ -363,6 +363,10 @@ public:
     bool online() const { return client_.connected(); }
     /// The worker holds (layer, expert): a CPU-served entry for it goes over the link.
     bool holds(int64_t layer, int32_t expert) const { return client_.connected() && client_.holds(layer, expert); }
+    /// .. and computes it on its GPU (a worker that does not say: false).
+    bool on_gpu(int64_t layer, int32_t expert) const {
+        return holds(layer, expert) && !on_gpu_.empty() && on_gpu_[(size_t) layer * n_expert_ + (size_t) expert] != 0;
+    }
     /// The bytes of (layer, expert) on this host, for comparing them with the worker's.  Called from the reconnecting
     /// thread too.
     using BlobFn = std::function<bool(int64_t layer, int64_t expert, std::vector<uint8_t>& bytes)>;
@@ -560,6 +564,7 @@ public:
     bool configured() const { return !w_.empty(); }
     bool online() const;   ///< one of them at least
     bool holds(int64_t layer, int32_t expert) const;
+    bool on_gpu(int64_t layer, int32_t expert) const;
     /// Experts of this machine the workers hold a second copy of, in this order, in the RAM the others leave free: one
     /// can then give its place here to another without having to be read from the files afterwards.  Before assign.
     void set_spares(std::vector<std::pair<int32_t, int32_t>> spares) { spares_ = std::move(spares); }

@@ -23,6 +23,7 @@ struct SplitItem {
     uint64_t bytes = 0;
     double picks = 0;
     uint32_t held = 0;       ///< bit w: worker w has it in its memory already
+    double cost = 1;         ///< its time against that of the experts the places' `ms` are of (a draft layer's are larger)
 };
 
 struct SplitPlan {

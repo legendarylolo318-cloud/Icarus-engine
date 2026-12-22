@@ -54,7 +54,7 @@ void end_first(const std::vector<SplitItem>& items, const std::vector<size_t>& o
             const SplitItem& it = items[order[k - 1]];
             if (ahead[order[k - 1]] >= 0) continue;
             ahead[order[k - 1]] = (int32_t) p;
-            load[(size_t) it.layer * P + p] += it.picks;
+            load[(size_t) it.layer * P + p] += it.picks * it.cost;
             must -= std::min(must, it.bytes);
         }
     }
@@ -62,17 +62,17 @@ void end_first(const std::vector<SplitItem>& items, const std::vector<size_t>& o
     for (size_t i : order) {
         const SplitItem& it = items[i];
         double* const at = load.data() + (size_t) it.layer * P;
-        if (ahead[i] >= 0) at[ahead[i]] -= it.picks;
+        if (ahead[i] >= 0) at[ahead[i]] -= it.picks * it.cost;
         int best = -1;
         double end = 0;
         for (size_t p = 0; p < P; ++p) {
             if (!use[p] || room[p] < it.bytes) continue;
-            const double e = pools[p].fixed_ms + (at[p] + it.picks) * pools[p].ms;
+            const double e = pools[p].fixed_ms + (at[p] + it.picks * it.cost) * pools[p].ms;
             if (best < 0 || e < end - 1e-9) { best = (int) p; end = e; }
         }
         if (best < 0) continue;
         place[i] = best;
-        at[best] += it.picks;
+        at[best] += it.picks * it.cost;
         room[(size_t) best] -= it.bytes;
     }
 }
@@ -115,7 +115,7 @@ double split_wait(const std::vector<SplitItem>& items, const std::vector<int32_t
     const std::vector<int32_t> place = places_of(items, worker, pools);
     std::vector<double> load((size_t) n_layers * pools.size(), 0.0);
     for (size_t i = 0; i < items.size(); ++i)
-        if (place[i] >= 0) load[(size_t) items[i].layer * pools.size() + (size_t) place[i]] += items[i].picks;
+        if (place[i] >= 0) load[(size_t) items[i].layer * pools.size() + (size_t) place[i]] += items[i].picks * items[i].cost;
     double wait = 0;
     for (int64_t l = 0; l < n_layers; ++l) wait += layer_wait(pools, load.data() + (size_t) l * pools.size());
     return wait;
@@ -161,7 +161,7 @@ SplitPlan split_plan(const std::vector<SplitItem>& items, const std::vector<Spli
                 if (room[p] < it.bytes) continue;
                 place[--end] = (int32_t) p;
                 room[p] -= it.bytes;
-                load[(size_t) it.layer * P + p] += it.picks;
+                load[(size_t) it.layer * P + p] += it.picks * it.cost;
                 any = true;
             }
         }

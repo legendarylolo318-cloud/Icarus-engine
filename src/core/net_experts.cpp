@@ -2166,7 +2166,12 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                 std::vector<SplitItem> items;
                 items.reserve(overflow.size());
                 for (const auto& [l, e] : overflow) {
-                    SplitItem it{l, e, (uint64_t) lay.blob_bytes(l, e), picks[(size_t) l * E + (size_t) e], 0};
+                    SplitItem it;
+                    it.layer = l;
+                    it.expert = e;
+                    it.bytes = (uint64_t) lay.blob_bytes(l, e);
+                    it.picks = picks[(size_t) l * E + (size_t) e];
+                    it.cost = (double) it.bytes / (double) std::max<uint64_t>(1, (uint64_t) lay.blob_bytes(0, 0));
                     for (size_t i = 0; i < w_.size() && i < 32; ++i)   // --keep-ram's from the Hello, or the last Hold's
                         if (w_[i]->online() && w_[i]->holds(l, e)) it.held |= 1u << i;
                     items.push_back(it);
@@ -2423,6 +2428,10 @@ bool NetGroup::begin(int64_t layer, const float* x, const int32_t* ids, int64_t 
 bool NetGroup::owns(int64_t i) const {
     for (const auto& w : w_) if (w->owns(i)) return true;
     return false;
+}
+
+bool NetGroup::on_gpu(int64_t layer, int32_t expert) const {
+    return std::any_of(w_.begin(), w_.end(), [&](const auto& w) { return w->on_gpu(layer, expert); });
 }
 
 bool NetGroup::finish(float* out, std::string& err) {

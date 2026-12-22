@@ -59,7 +59,7 @@ struct GenKeyFields {
     bool* route_prior = nullptr;          ///< generate only
     std::string* draft = nullptr;         ///< draft=mtp|dflash2|auto|off: this request's drafter (--draft auto)
     int* spec_cap = nullptr;              ///< spec=N: the largest window this request checks (N >= 1)
-    int* draft_near = nullptr;            ///< draft_near=0|1: the drafter leaves out experts this machine does not hold
+    int* draft_near = nullptr;            ///< draft_near=0|1|2: the drafter leaves out experts this machine does not hold
     int* draft_keep = nullptr;            ///< draft_keep=N: .. and missed ones it routes at rank N or later (0: none)
     int* probe = nullptr;                 ///< probe=K: the start's measurement's run K (its own lines only)
     std::vector<int32_t>* allowed = nullptr;
@@ -131,7 +131,7 @@ inline void parse_gen_keys(char*& endp, const GenKeyFields& f, bool geni = false
             else if (key == "route_prior" && f.route_prior) *f.route_prior = std::strtol(v, nullptr, 10) != 0;
             else if (key == "draft" && f.draft) *f.draft = val;
             else if (key == "spec" && f.spec_cap) *f.spec_cap = std::max(1, (int) std::strtol(v, nullptr, 10));
-            else if (key == "draft_near" && f.draft_near) *f.draft_near = std::strtol(v, nullptr, 10) != 0 ? 1 : 0;
+            else if (key == "draft_near" && f.draft_near) *f.draft_near = std::clamp((int) std::strtol(v, nullptr, 10), 0, 2);
             else if (key == "draft_keep" && f.draft_keep) *f.draft_keep = std::max(0, (int) std::strtol(v, nullptr, 10));
             else if (key == "probe" && f.probe) *f.probe = (int) std::strtol(v, nullptr, 10);
             else if (key == "allowed" && f.allowed) {

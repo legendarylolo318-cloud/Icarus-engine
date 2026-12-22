@@ -58,6 +58,11 @@ int main() {
     std::vector<sc::SplitPool> near = {{0, all, 0.2, 0.3}, {1, all, 0.2, 0.3}}, far = {{0, all, 0.2, 0.3}, {1, all, 2.0, 0.3}};
     check(bytes_on(sc::split_plan(items, far, L, 0), 1) < bytes_on(sc::split_plan(items, near, L, 0), 1), "the round trip counts");
 
+    // a layer whose experts take twice as long is waited for longer, on the same workers
+    auto large = items;
+    for (auto& it : large) if (it.layer == 0) it.cost = 2.1;
+    check(sc::split_wait(large, plan.worker, pools, L) > plan.wait_ms + 0.1, "the larger experts' time counts");
+
     // held already: a plan as good stays where it is, a much better one moves
     for (size_t i = 0; i < items.size(); ++i) items[i].held = 1u << plan.worker[i];
     const sc::SplitPlan again = sc::split_plan(items, pools, L, 0.3);

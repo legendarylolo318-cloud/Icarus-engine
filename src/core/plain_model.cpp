@@ -88,6 +88,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <exception>
 #include <type_traits>
 #include <thread>
@@ -2991,7 +2992,16 @@ bool PlainModel::open_net_experts(std::string& err) {
     if (net_hot_map_.empty()) name_net_hot();   // every expert in RAM: no copy was sized before
     int64_t held = 0;
     const auto t0 = std::chrono::steady_clock::now();
-    const std::vector<std::pair<int32_t, int32_t>> ranked = remote_ranking(prior_, n_moe_, E);
+    std::vector<std::pair<int32_t, int32_t>> ranked = remote_ranking(prior_, n_moe_, E);
+    if (model_mtp_ && next_.empty()) {   // the draft layer's, in its own places of the ranking: the most used first
+        load_draft_usage();
+        const std::vector<double>& u = disp_.draft_usage;
+        std::vector<int32_t> order;
+        for (const auto& [l, e] : ranked) if (l == n_moe_ - 1) order.push_back(e);
+        std::stable_sort(order.begin(), order.end(), [&](int32_t a, int32_t b) { return u[(size_t) a] > u[(size_t) b]; });
+        size_t at = 0;
+        for (auto& [l, e] : ranked) if (l == n_moe_ - 1) e = order[at++];
+    }
     if (file != nullptr && !in_ram_ && file->complement_ready() && ram_adapt_reads() > 0) {
         // what the RAM copy would give up first: its least used
         std::vector<std::pair<int32_t, int32_t>> spares;
@@ -6098,13 +6108,55 @@ void PlainModel::pcie_probe_after(double ms, int T) {
                  a <= b ? "on" : "off");
 }
 
+std::string PlainModel::draft_usage_path() const {
+    const std::string p = default_expert_profile_path(opt_.gguf, n_moe_ - 1, spec_.n_expert);
+    return p.empty() ? p : p + ".draft";
+}
+
+void PlainModel::load_draft_usage() {
+    std::vector<double>& u = disp_.draft_usage;
+    u.assign((size_t) spec_.n_expert, 0.0);
+    const std::string path = draft_usage_path();
+    std::FILE* f = path.empty() ? nullptr : std::fopen(path.c_str(), "r");
+    if (f == nullptr) return;
+    long long n = 0;
+    bool ok = std::fscanf(f, "draft-usage 1 %lld", &n) == 1 && n == (long long) u.size();
+    for (double& x : u) ok = ok && std::fscanf(f, "%lf", &x) == 1 && std::isfinite(x) && x >= 0;
+    std::fclose(f);
+    if (!ok) u.assign(u.size(), 0.0);
+    double sum = 0;
+    for (const double x : u) sum += x;
+    if (sum > 200000)   // the runs before weigh as so many picks at most
+        for (double& x : u) x *= 200000 / sum;
+    draft_usage_saved_ = std::min(sum, 200000.0);
+}
+
+void PlainModel::save_draft_usage() {
+    double sum = 0;
+    for (const double x : disp_.draft_usage) sum += x;
+    if (sum < draft_usage_saved_ + 1000) return;
+    const std::string path = draft_usage_path();
+    if (path.empty()) return;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    std::FILE* f = std::fopen((path + ".tmp").c_str(), "w");
+    if (f == nullptr) return;
+    bool ok = std::fprintf(f, "draft-usage 1 %lld\n", (long long) disp_.draft_usage.size()) > 0;
+    for (const double x : disp_.draft_usage) ok = std::fprintf(f, "%.6g\n", x) > 0 && ok;
+    ok = std::fclose(f) == 0 && ok;
+    if (ok) std::filesystem::rename(path + ".tmp", path, ec);
+    else std::filesystem::remove(path + ".tmp", ec);
+    draft_usage_saved_ = sum;
+}
+
 void PlainModel::set_draft_experts(int near_only, int keep) {
+    if (tail().model_mtp_) tail().save_draft_usage();   // between requests
     const auto env = [](const char* name) {
         const char* v = strata::env_get(name);
         return v != nullptr ? std::max(0, (int) std::strtol(v, nullptr, 10)) : 0;
     };
     ExpertDispatch& d = tail().disp_;
-    d.draft_near = (near_only >= 0 ? near_only : env("DRAFT_NEAR")) != 0;
+    d.draft_near = std::min(2, near_only >= 0 ? near_only : env("DRAFT_NEAR"));
     d.draft_keep = keep >= 0 ? keep : env("DRAFT_KEEP");
 }
 
@@ -6250,12 +6302,13 @@ bool PlainModel::spec_step(const std::vector<int32_t>& stop, int64_t limit, int3
     for (int j = 0; j < nd && j < (int) dprob_.size() && j < strata::spec::DraftPolicy::kMaxT; ++j) probs[j] = dprob_[(size_t) j];
     policy_.set_context(cur_pos_);   // STRATA_SPEC_COST: the round costs of this context length
     if (ext_only) {
+    } else if (req_spec_min_p_ >= 0.0 || opt_.spec_window == "min-p") {   // the request's floor first, as draft_more's
+        const double floor = req_spec_min_p_ >= 0.0 ? req_spec_min_p_ : opt_.spec_min_p;
+        int keep = 0;
+        while (keep < nd && probs[keep] >= (float) floor) ++keep;
+        nd = keep;
     } else if (opt_.spec_window == "auto") {
         nd = std::min(nd, policy_.mtp_window(probs, n_mtp_ + 1) - 1);
-    } else if (opt_.spec_window == "min-p") {
-        int keep = 0;
-        while (keep < nd && probs[keep] >= (float) opt_.spec_min_p) ++keep;
-        nd = keep;
     }
     int32_t win[k::kVerifyMaxT];
     int32_t out[k::kVerifyMaxT];
@@ -6286,6 +6339,10 @@ bool PlainModel::spec_step(const std::vector<int32_t>& stop, int64_t limit, int3
     if (!root_->forward(win, T, cur_pos_, out, logits, err, true)) return false;
     const auto t1 = std::chrono::steady_clock::now();
     spec_ms_check_ += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    if (T <= DraftParts::kRows) {
+        ++draft_parts_.windows[T - 1];
+        draft_parts_.check[T - 1] += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    }
     // --window-hashes: the window's own picks (before --spec-follow stands in for them), as generate.cpp writes them
     if (!write_window_hash(spec_windows_, cur_pos_, T, out, err)) return false;
     if (follow != nullptr)   // --spec-follow: the continuation in place of the window's picks
@@ -6329,6 +6386,7 @@ bool PlainModel::spec_step(const std::vector<int32_t>& stop, int64_t limit, int3
     }
     int32_t d = -1;
     const auto t2 = std::chrono::steady_clock::now();
+    draft_parts_.between += std::chrono::duration<double, std::milli>(t2 - t1).count();
     if (!mtp_run(n + 1, out, pos + 1, &d, err)) return false;
     drafts_.push_back(d);
     // Skip autoregressive MTP chain steps when a strong suffix match just verified whole.

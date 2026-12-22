@@ -606,7 +606,16 @@ public:
     double spec_ms_draft() const { return tail().spec_ms_draft_; }
     /// The MTP layer's runs: the ms up to its experts, in them and after them (the combine, the head, the pick), and
     /// where its experts were (ExpertDispatch::draft_at).
-    struct DraftParts { int64_t n = 0; double before = 0, experts = 0, after = 0; int64_t at[4] = {0, 0, 0, 0}; };
+    /// `between`: from a window's check to its first draft (the rows kept, the states put back).  By the rows a window
+    /// checked: how many there were, and their checks' ms.
+    struct DraftParts {
+        static constexpr int kRows = 5;
+        int64_t n = 0;
+        double before = 0, experts = 0, after = 0, between = 0;
+        int64_t at[4] = {0, 0, 0, 0};
+        int64_t windows[kRows] = {};
+        double check[kRows] = {};
+    };
     const DraftParts& draft_parts() const { return tail().draft_parts_; }
     /// The drafter's missed experts for this request (ExpertDispatch::draft_near, draft_keep); < 0: XESTRATA_DRAFT_NEAR's
     /// and XESTRATA_DRAFT_KEEP's, else all of them.
@@ -1456,6 +1465,12 @@ private:
     int n_snap_load_ = -1;             ///< the copies the model itself needs (the MTP layer's, the lookup's); those after
                                        ///< them are the drafter's, not in allocs_: set_window_drafts may free them
     DraftParts draft_parts_;
+    /// The draft layer's picks by expert, which the expert profile (the trunk's) does not have: beside it in a file, so
+    /// the split over the network workers knows its most used ones.
+    std::string draft_usage_path() const;
+    void load_draft_usage();
+    void save_draft_usage();
+    double draft_usage_saved_ = 0;
     int n_mtp_load_ = -1;              ///< the MTP layer's drafts the load set (set_mtp_drafts goes no higher)
     size_t mtp_allocs_[2] = {0, 0};    ///< allocs_[0] .. [1]: the MTP layer's own weights (release_mtp)
     bool frozen_ = false;              ///< set_frozen (the root's)

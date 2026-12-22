@@ -2558,11 +2558,17 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
         if (const auto p = model.draft_parts(); p.n > parts0.n && strata::env_get("TIER_STATS") != nullptr) {
             const double nd = (double) (p.n - parts0.n);
             std::fprintf(stderr, "icarus (%s): request's drafts: %.0f of %.2f ms: %.2f to the experts, %.2f in them, %.2f after; "
-                                 "experts a draft: VRAM %.1f, RAM %.1f, elsewhere %.1f, left out %.1f\n", arch.c_str(), nd,
+                                 "experts a draft: VRAM %.1f, RAM %.1f, elsewhere %.1f, left out %.1f; between %.2f ms a window;",
+                         arch.c_str(), nd,
                          (p.before + p.experts + p.after - parts0.before - parts0.experts - parts0.after) / nd,
                          (p.before - parts0.before) / nd, (p.experts - parts0.experts) / nd, (p.after - parts0.after) / nd,
                          (double) (p.at[0] - parts0.at[0]) / nd, (double) (p.at[1] - parts0.at[1]) / nd,
-                         (double) (p.at[2] - parts0.at[2]) / nd, (double) (p.at[3] - parts0.at[3]) / nd);
+                         (double) (p.at[2] - parts0.at[2]) / nd, (double) (p.at[3] - parts0.at[3]) / nd,
+                         (p.between - parts0.between) / (double) std::max<int64_t>(1, model.spec_windows() - win0));
+            for (int t = 0; t < p.kRows; ++t)
+                if (const int64_t c = p.windows[t] - parts0.windows[t]; c > 0)
+                    std::fprintf(stderr, " T%d %.2f ms x%lld", t + 1, (p.check[t] - parts0.check[t]) / (double) c, (long long) c);
+            std::fprintf(stderr, "\n");
         }
         if (req_df2 && strata::env_auto("DF2_BLOCK_LOG") == 1)
             std::fprintf(stderr, "icarus dflash2: block rounds 8=%lld 16=%lld static=%d\n",
