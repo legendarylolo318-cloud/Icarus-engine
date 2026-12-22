@@ -310,8 +310,8 @@ bool PlainModel::upload_f32(const GgufModel& m, const std::string& name, uint64_
                             std::string& err, int64_t pair_head) {
     size_t at = 0;
     const TensorInfo* t = m.find(name, &at);
-    if (t == nullptr || (t->type != kF32 && t->type != kBF16) || t->elements() != elements || !m.in_bounds(*t, at)) {
-        err = "plain model: " + name + " is missing, not F32 or BF16 or not " + std::to_string(elements) + " values";
+    if (t == nullptr || t->elements() != elements || !m.in_bounds(*t, at)) {
+        err = "plain model: " + name + " is missing, truncated, or not " + std::to_string(elements) + " values";
         return false;
     }
     const void* src = m.shard(at).tensor_data(*t);
@@ -322,6 +322,23 @@ bool PlainModel::upload_f32(const GgufModel& m, const std::string& name, uint64_
         for (uint64_t i = 0; i < elements; ++i) {
             const uint32_t u = (uint32_t) h[i] << 16;
             std::memcpy(&wide[i], &u, 4);
+        }
+        src = wide.data();
+    } else if (t->type != kF32) {
+        const int64_t row_n = t->shape.empty() ? (int64_t) elements : (int64_t) t->shape[0];
+        const size_t rb = row_n > 0 ? k::cpu::native_row_bytes((int) t->type, row_n) : 0;
+        if (rb == 0 || elements % (uint64_t) row_n != 0) {
+            err = "plain model: " + name + " (type " + std::to_string(t->type) + ") cannot be dequantized to F32";
+            return false;
+        }
+        const uint64_t rows = elements / (uint64_t) row_n;
+        wide.resize(elements);
+        const auto* p = static_cast<const uint8_t*>(src);
+        for (uint64_t r = 0; r < rows; ++r) {
+            if (!k::cpu::native_row_to_float((int) t->type, p + r * rb, wide.data() + r * (uint64_t) row_n, row_n)) {
+                err = "plain model: " + name + " (type " + std::to_string(t->type) + ") cannot be dequantized to F32";
+                return false;
+            }
         }
         src = wide.data();
     }

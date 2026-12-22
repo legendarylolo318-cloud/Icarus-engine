@@ -116,6 +116,7 @@ void native_vec_rows(int type, const uint8_t* rows, size_t row_bytes, int64_t n,
 }
 
 bool native_row_to_float(int type, const void* src, float* dst, int64_t n) {
+    init_once();
     if (native_row_bytes(type, n) == 0) return false;
     if (type == GGML_TYPE_F32) {   // ggml has no to_float for F32: its rows are the floats
         std::memcpy(dst, src, (size_t) n * 4);
@@ -411,6 +412,13 @@ void part_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* 
                 mxfp4_256_rows(w, row_bytes, n, act + base, (nt - base) < 8 ? (nt - base) : 8, out + base, r0, r1, 1.f);
             return;
         }
+    }
+    static const bool avx2 = cpu_avx2_ok() && strata::env_get("NO_IQ256") == nullptr;
+    static const bool cpu512 = cpu_avx512_ok();
+    if (nt >= mt_min && avx2 && !cpu512 && iq256_supported(type)) {
+        for (int base = 0; base < nt; base += 8)
+            iq256_rows(type, w, row_bytes, n, act + base, (nt - base) < 8 ? (nt - base) : 8, out + base, r0, r1);
+        return;
     }
     if (nt >= kq_mt_min(type, mt_min) && kq_on(type)) {
         for (int base = 0; base < nt; base += 8) {

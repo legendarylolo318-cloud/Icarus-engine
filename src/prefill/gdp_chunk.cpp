@@ -930,6 +930,12 @@ void gdp_prompt_scan(float* state, const float* q_in, const float* k_in, const f
                                          "chunked WY (form %d) %.0f / %.0f us: chunked from %lld tokens\n",
                                  (long long) n1, (long long) n2, s1, s2, best, c1, c2, (long long) cp.min_t);
                 } else {
+                    // Release the chunked scratch when keeping sequential (saves ~55 MiB per GPU at H=40).
+                    GdpDev& dv = gdp_dev<64>(q, (int) n_heads);
+                    if (dv.tp != nullptr) { sycl::free(dv.tp, q); dv.tp = nullptr; }
+                    if (dv.sc != nullptr) { sycl::free(dv.sc, q); dv.sc = nullptr; }
+                    dv.nb = 0;
+                    dv.cap_h = 0;
                     std::fprintf(stderr, "icarus: GDP scan, %lld tokens: sequential %.0f us, chunked WY %.0f us: "
                                          "keeping sequential\n",
                                  (long long) n2, s2, c2);
