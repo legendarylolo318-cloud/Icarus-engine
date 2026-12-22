@@ -5385,6 +5385,60 @@ class TelemetryNoDisks(unittest.TestCase):
             finally:
                 t.close()
 
+    def test_discover_local_gpus_dedup_and_igpu_filter(self):
+        from serve import telemetry
+        with tempfile.TemporaryDirectory() as d:
+            # Create one discrete AMD GPU (16 GiB), one small AMD iGPU (512 MiB), and one Intel i915 iGPU
+            for idx, (pci, drv, vram) in enumerate((
+                ("0000:03:00.0", "amdgpu", 16 * 2**30),
+                ("0000:0c:00.0", "amdgpu", 512 * 2**20),
+                ("0000:00:02.0", "i915", None),
+            )):
+                dev = Path(d) / "devices" / pci
+                drv_dir = Path(d) / "drivers" / drv
+                dev.mkdir(parents=True)
+                drv_dir.mkdir(parents=True, exist_ok=True)
+                os.symlink(drv_dir, dev / "driver")
+                if vram is not None:
+                    (dev / "mem_info_vram_total").write_text(str(vram) + "\n")
+                card = Path(d) / "class" / "drm" / f"card{idx}"
+                card.mkdir(parents=True)
+                os.symlink(dev, card / "device")
+            with mock.patch.object(telemetry, "_nvml_pcis", return_value=["0000:06:00.0"]), \
+                 mock.patch.object(telemetry, "WIN", False):
+                # Discrete AMD + NVML GPU returned; small AMD iGPU and i915 skipped
+                self.assertEqual(telemetry.local_gpu_pcis(sysfs=d), ["0000:03:00.0", "0000:06:00.0"])
+
+        class FakeGpu:
+            def __init__(self, pci, name):
+                self.pci = pci
+                self._name = name
+            def ok(self): return True
+            def name(self): return self._name
+            def read(self): return {"util": 10, "mem_used": 1024, "mem_total": 8192}
+
+        def fake_gpu(pci=None):
+            if pci is None or pci == "0000:03:00.0":
+                return FakeGpu("0000:03:00.0", "AMD RX")
+            return FakeGpu(pci, f"GPU {pci}")
+
+        with mock.patch.object(telemetry, "_gpu", side_effect=fake_gpu), \
+             mock.patch.object(telemetry, "local_gpu_pcis", return_value=["0000:03:00.0", "0000:06:00.0"]):
+            t = telemetry.Telemetry(gpus=[{"pci": None, "roles": ["text"]}], discover=True)
+            try:
+                gpus = t.sample()["gpus"]
+                self.assertEqual([g["pci"] for g in gpus], ["0000:03:00.0", "0000:06:00.0"])
+                self.assertEqual([g["roles"] for g in gpus], [["text"], []])
+            finally:
+                t.close()
+        with mock.patch.object(telemetry, "_gpu", side_effect=fake_gpu), \
+             mock.patch.object(telemetry, "local_gpu_pcis", return_value=["0000:03:00.0"]):
+            t = telemetry.Telemetry(gpus=[{"pci": None, "roles": ["text"]}], discover=True)
+            try:
+                self.assertEqual(len(t.sample()["gpus"]), 1)
+            finally:
+                t.close()
+
 
 class SilentEngine(unittest.TestCase):
     """#481: an engine that prints nothing for engine_silence_s during a request (or never acknowledges a STOP) has

@@ -1225,14 +1225,15 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept, fail)
     $(`uv-gpu${i}`).textContent = usedV == null ? "–" : `${gb(usedV)} / ${gb(totalV, 0)} GB`;
     $(`ug-gpu${i}-bar`).style.width = totalV ? `${Math.min(100, (100 * usedV) / totalV)}%` : "0%";
     const util = c && c.util != null ? c.util : i === 1 ? hw.gpu_util : null;
-    $(`us-gpu${i}-sub`).textContent = [c ? c.name : st.gpu_name, util == null ? "" : `${fmt(util)}%`].filter(Boolean).join(" · ");
+    const rawName = c ? c.name : st.gpu_name;
+    const cleanName = rawName ? String(rawName).replace(/ at [0-9a-f:.]+$/i, "") : "";
+    $(`us-gpu${i}-sub`).textContent = [cleanName, util == null ? "" : `${fmt(util)}%`].filter(Boolean).join(" · ");
   };
   const c1 = cards[1] || null;
-  $("us-gpu2-empty").hidden = Boolean(c1);
-  $("ug-gpu2").hidden = !c1;
-  $("us-gpu2-sub").hidden = !c1;
+  const gpu2Cell = $("uc-gpu2");
+  if (gpu2Cell) gpu2Cell.hidden = !c1;
+  $("usage-panel").classList.toggle("usage-panel--single", !c1);
   if (c1) vramCell(2, c1);
-  else $("uv-gpu2").textContent = "–";
   vramCell(1, cards[0] || null);
 
   // recent requests
@@ -1340,7 +1341,7 @@ function gpuPlanRows(eng, hw, st) {
              : where === "helper" ? tr("about.gpuPlanHelper", "the images on the text model's helper GPU, lent to them for each image")
              : cards.length === 1 ? tr("about.gpuPlanOneBoth", "text and images on one GPU, in turn")
              : tr("about.gpuPlanShared", "the images on the text model's GPU, in turn"));
-  } else if (cards.length === 1) {
+  } else if (text.length === 1) {
     parts.push(tr("about.gpuPlanOneText", "the text model on one GPU"));
   }
   if (!parts.length) parts.push(tr("about.gpuPlanText", "the text model on {n} GPUs", {n: text.length}));
@@ -1352,9 +1353,12 @@ function gpuPlanRows(eng, hw, st) {
                   c.stage != null && stages > 1 ? tr("gpu.stage", "Stage {n}", {n: c.stage + 1}) : null].filter(Boolean);
     return more.length ? tr("about.gpuPlanRole", "{role} ({more})", {role: name, more: more.join(tr("about.gpuPlanComma", ", "))}) : name;
   };
-  return [[title, sentence], ...cards.map((c) => ["", `GPU ${c.index ?? 0} · ${String(c.name || "").replace(/ at [0-9a-f:.]+$/i, "")}` +
-    `${c.mem_total ? `, ${gb(c.mem_total, 0)} GB` : ""}: ${(c.roles || []).filter((r) => r !== "text" || !(c.roles || []).some((x) => x === "prefill" || x === "decode"))
-      .map((r) => roleName(c, r)).join(tr("about.gpuPlanComma", ", "))}`])];
+  return [[title, sentence], ...cards.map((c) => {
+    const roleText = (c.roles || []).filter((r) => r !== "text" || !(c.roles || []).some((x) => x === "prefill" || x === "decode"))
+      .map((r) => roleName(c, r)).join(tr("about.gpuPlanComma", ", "));
+    return ["", `GPU ${c.index ?? 0} · ${String(c.name || "").replace(/ at [0-9a-f:.]+$/i, "")}` +
+      `${c.mem_total ? `, ${gb(c.mem_total, 0)} GB` : ""}${roleText ? `: ${roleText}` : ""}`];
+  })];
 }
 function renderAbout(eng, hw, st, xeKernel) {
   const kv = {int8: tr("about.kv8", "8-bit"), q4_0: tr("about.kv4", "4-bit (Hadamard-rotated)"), fp16: tr("about.kv16", "16-bit")}[eng.kv] || eng.kv;

@@ -5583,7 +5583,7 @@ class Service:
                                                       "tok_s_mean": self._tok_s_mean(),
                                                       "prefill_tok_s_mean": self._prefill_tok_s_mean(),
                                                       "image_step_s": self._image_step_s()},
-                                       gpus=cards)
+                                       gpus=cards, discover=True)
             if getattr(self, "engine", None) is not None and hasattr(self.engine, "gpu_busy"):
                 # #1317: the quick frozen-engine check does not end an engine whose GPU is busy (a long prompt chunk on
                 # a slow card keeps the GPU at work while the host thread sleeps)

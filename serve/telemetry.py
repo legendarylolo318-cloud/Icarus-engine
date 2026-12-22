@@ -380,6 +380,7 @@ class _AmdGpu:
                 self.dev = dev
                 break
         self.hwmon = None
+        self.pci = os.path.basename(self.dev) if self.dev else None
         if self.dev:
             hw = sorted(glob.glob(os.path.join(self.dev, "hwmon", "hwmon*")))
             self.hwmon = hw[0] if hw else None
@@ -469,7 +470,7 @@ class _NvGpu:
 
     def __init__(self, pci=None):
         self.lib = self.dev = None
-        self.pci = pci
+        self.pci = str(pci).lower() if pci else None
         for n in ("nvml.dll",) if WIN else ("libnvidia-ml.so.1", "libnvidia-ml.so"):
             try:
                 self.lib = ctypes.CDLL(n)
@@ -483,12 +484,16 @@ class _NvGpu:
                 self.lib = None
                 return
             h = ctypes.c_void_p()
-            r = self.lib.nvmlDeviceGetHandleByPciBusId_v2(pci.encode(), ctypes.byref(h)) if pci else \
+            r = self.lib.nvmlDeviceGetHandleByPciBusId_v2(self.pci.encode(), ctypes.byref(h)) if self.pci else \
                 self.lib.nvmlDeviceGetHandleByIndex_v2(ctypes.c_uint(0), ctypes.byref(h))
             if r != 0:
                 self.lib = None
                 return
             self.dev = h
+            if self.pci is None:
+                info = _NvPciInfo()
+                if self.lib.nvmlDeviceGetPciInfo_v3(h, ctypes.byref(info)) == 0:
+                    self.pci = f"{info.domain:04x}:{info.bus:02x}:{info.device:02x}.0"
         except (AttributeError, OSError):
             self.lib = None
 
@@ -781,6 +786,79 @@ def nvidia_pci(index):
     return f"{info.domain:04x}:{info.bus:02x}:{info.device:02x}.0"
 
 
+def _nvml_pcis() -> list[str]:
+    """Every NVIDIA GPU's PCI address via NVML, in NVML's index order; [] without NVML."""
+    n = _NvGpu(None)
+    if n.lib is None:
+        return []
+    count = ctypes.c_uint(0)
+    try:
+        if n.lib.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0:
+            return []
+    except (AttributeError, OSError):
+        return []
+    out: list[str] = []
+    for i in range(count.value):
+        pci = nvidia_pci(i)
+        if pci and pci.lower() not in out:
+            out.append(pci.lower())
+    return out
+
+
+def local_gpu_pcis(sysfs=None) -> list[str]:
+    """Every local discrete GPU's PCI address ("0000:03:00.0") on this machine, deduplicated.
+    Integrated graphics (i915, or AMD/Windows adapters with under 2 GiB VRAM) are included only when no
+    discrete GPU is present, so a processor's built-in graphics does not appear as a second card."""
+    found: list[str] = []
+
+    def add(pci: str | None) -> None:
+        p = str(pci or "").lower()
+        if p and p not in found:
+            found.append(p)
+
+    if WIN:
+        for p in _nvml_pcis():
+            add(p)
+        if _WinGpu.adapters is None:
+            _WinGpu.adapters = _kmt_adapters()
+        for a in _WinGpu.adapters:
+            if a["vram"] >= (2 << 30):
+                add(a["pci"])
+        if not found:
+            for a in _WinGpu.adapters:
+                if a["vram"] > 0:
+                    add(a["pci"])
+        return found
+
+    base = sysfs or SYSFS
+    amd_small: list[str] = []
+    i915: list[str] = []
+    for card in sorted(glob.glob(os.path.join(base, "class", "drm", "card[0-9]*"))):
+        if "-" in os.path.basename(card):
+            continue
+        dev = os.path.realpath(os.path.join(card, "device"))
+        driver = os.path.basename(os.path.realpath(os.path.join(dev, "driver")))
+        pci = os.path.basename(dev)
+        if not _bdf(pci):
+            continue
+        if driver == "xe":
+            add(pci)
+        elif driver == "amdgpu":
+            vram = _read(os.path.join(dev, "mem_info_vram_total"))
+            if vram is None or vram >= (2 << 30):
+                add(pci)
+            else:
+                amd_small.append(pci.lower())
+        elif driver == "i915":
+            i915.append(pci.lower())
+    for p in _nvml_pcis():
+        add(p)
+    if not found:
+        for p in amd_small + i915:
+            add(p)
+    return found
+
+
 def _gpu(pci=None):
     """The card the engine runs on: the Intel GPU at `pci` (or the first on the xe driver), else the AMD one (amdgpu),
     else the NVIDIA one, else (without `pci`) the first on the i915 driver.  Without `pci` an i915 card comes last:
@@ -875,10 +953,12 @@ class Telemetry:
     # a card's readings kept as a history of their own (history["gpus"]), for the Monitor's tab of that card
     CARD_SERIES = ("util", "mem_used", "temp", "power", "pcie_rx_mb")
 
-    def __init__(self, extra=None, gpus=None):
+    def __init__(self, extra=None, gpus=None, discover=False):
         """`extra()` -> dict of more series to record each second (the server's tok/s).  `gpus`: the cards to read,
         [{"pci": address or None, "roles": [...], ...}] (serve.server's gpu_roles: the text engine's cards and the
-        image engine's), numbered in that order; None: the one card _gpu chooses, the text engine's.  The flat gpu_*
+        image engine's), numbered in that order; None: the one card _gpu chooses, the text engine's.  `discover`:
+        also append any other local discrete GPUs on this machine (with roles: []) so the Monitor shows all local
+        cards in both router mode and loaded-model mode.  The flat gpu_*
         readings and their history are the text engine's cards' (the frozen-engine check reads them, and an image
         job on a card of its own must not hide a frozen text engine); "gpus" has every card's, the keys of its entry
         in `gpus` beside them."""
@@ -889,6 +969,16 @@ class Telemetry:
         cards = gpus or [{"pci": None, "roles": ["text"]}]
         found = [(i, c, _gpu(c.get("pci"))) for i, c in enumerate(cards)]
         self.gpus = [x for x in found if x[2].ok()] or found[:1]
+        if discover:
+            seen = {str(c.get("pci") or getattr(dev, "pci", "") or "").lower()
+                    for _, c, dev in self.gpus if dev.ok()}
+            for pci in local_gpu_pcis():
+                if pci in seen:
+                    continue
+                g = _gpu(pci)
+                if g.ok():
+                    seen.add(pci)
+                    self.gpus.append((len(self.gpus), {"pci": pci, "roles": []}, g))
         self.gpu = self.gpus[0][2]
         self.text = [x for x in self.gpus if "text" in (x[1].get("roles") or ())] or self.gpus[:1]
         self.card_hist = [collections.defaultdict(lambda: collections.deque(maxlen=HISTORY)) for _ in self.gpus]

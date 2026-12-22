@@ -24,6 +24,9 @@
 
 /* -- the Usage 2×2 ----------------------------------------------------------- */
 .usage-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--st-s-3); }
+.usage-panel--single #uc-cpu { order: 1; }
+.usage-panel--single #uc-ram { order: 2; }
+.usage-panel--single #uc-gpu1 { order: 3; grid-column: 1 / -1; }
 .usage-cell { display: flex; flex-direction: column; gap: var(--st-s-2); min-width: 0;
               padding: var(--st-s-3); border: 1px solid var(--st-line-soft); border-radius: var(--st-r-md);
               background: var(--st-surface); }

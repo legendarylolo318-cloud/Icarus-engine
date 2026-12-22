@@ -783,27 +783,26 @@ SPDX-License-Identifier: LGPL-3.0-or-later AND MIT
           </div>
 
           <div class="mon-heading" data-i18n="mon.usage">Usage</div>
-          <!-- CPU and RAM over the last minute (server /metrics history); each card's VRAM as used / total with a
-               level bar. GPU 2 is the helper card: it shows the helper's own VRAM, or the empty note (sketch 10). -->
-          <div class="usage-panel" id="usage-panel">
-            <div class="usage-cell">
+          <!-- CPU and RAM over the last minute (server /metrics history); each local card's VRAM as used / total
+               with a level bar. GPU 2 is hidden when this machine has only one local GPU. -->
+          <div class="usage-panel usage-panel--single" id="usage-panel">
+            <div class="usage-cell" id="uc-cpu">
               <div class="usage-cell__head"><span class="usage-cell__label">CPU</span><span class="usage-cell__value" id="uv-cpu">–</span></div>
               <svg class="st-metric__spark" id="us-cpu" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
             </div>
-            <div class="usage-cell">
+            <div class="usage-cell" id="uc-gpu1">
               <div class="usage-cell__head"><span class="usage-cell__label">GPU 1</span><span class="usage-cell__value" id="uv-gpu1">–</span></div>
               <div class="st-progress usage-bar" id="ug-gpu1"><div class="st-progress__bar" id="ug-gpu1-bar" style="width:0%"></div></div>
               <div class="muted small usage-cell__sub" id="us-gpu1-sub"></div>
             </div>
-            <div class="usage-cell">
+            <div class="usage-cell" id="uc-ram">
               <div class="usage-cell__head"><span class="usage-cell__label">RAM</span><span class="usage-cell__value" id="uv-ram">–</span></div>
               <svg class="st-metric__spark" id="us-ram" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><path class="area" fill="currentColor" opacity=".12"/><path class="line" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
             </div>
-            <div class="usage-cell">
+            <div class="usage-cell" id="uc-gpu2" hidden>
               <div class="usage-cell__head"><span class="usage-cell__label">GPU 2</span><span class="usage-cell__value" id="uv-gpu2">–</span></div>
               <div class="st-progress usage-bar" id="ug-gpu2"><div class="st-progress__bar" id="ug-gpu2-bar" style="width:0%"></div></div>
               <div class="muted small usage-cell__sub" id="us-gpu2-sub"></div>
-              <div class="muted small" id="us-gpu2-empty" data-i18n="mon.noHelper">No helper paired</div>
             </div>
           </div>
         </div>
