@@ -604,6 +604,13 @@ public:
     /// The time spent in the windows that checked drafts, and in making the drafts (ms, since the load).
     double spec_ms_check() const { return tail().spec_ms_check_; }
     double spec_ms_draft() const { return tail().spec_ms_draft_; }
+    /// The MTP layer's runs: the ms up to its experts, in them and after them (the combine, the head, the pick), and
+    /// where its experts were (ExpertDispatch::draft_at).
+    struct DraftParts { int64_t n = 0; double before = 0, experts = 0, after = 0; int64_t at[4] = {0, 0, 0, 0}; };
+    const DraftParts& draft_parts() const { return tail().draft_parts_; }
+    /// The drafter's missed experts for this request (ExpertDispatch::draft_near, draft_keep); < 0: XESTRATA_DRAFT_NEAR's
+    /// and XESTRATA_DRAFT_KEEP's, else all of them.
+    void set_draft_experts(int near_only, int keep);
     /// --pipeline-windows 2: the guessed windows started and held
     const strata::spec::GuessGate& pl_gate() const { return tail().pl_gate_; }
 
@@ -1448,6 +1455,7 @@ private:
     std::function<bool(const float*, int64_t, int64_t, std::string&)> prompt_taps_;
     int n_snap_load_ = -1;             ///< the copies the model itself needs (the MTP layer's, the lookup's); those after
                                        ///< them are the drafter's, not in allocs_: set_window_drafts may free them
+    DraftParts draft_parts_;
     int n_mtp_load_ = -1;              ///< the MTP layer's drafts the load set (set_mtp_drafts goes no higher)
     size_t mtp_allocs_[2] = {0, 0};    ///< allocs_[0] .. [1]: the MTP layer's own weights (release_mtp)
     bool frozen_ = false;              ///< set_frozen (the root's)

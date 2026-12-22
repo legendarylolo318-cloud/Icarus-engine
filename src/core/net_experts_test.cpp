@@ -619,6 +619,13 @@ int main() {
         std::thread ss([&] { sw.serve(sstop); });
         const std::vector<cpu::NativeFmt> layers((size_t) kLayers, f);
         const auto print = net::layout_fingerprint(layers);
+        {   // a draft layer more at the end, or another format: the leading layers that are the same
+            auto more = layers, other = layers;
+            more.push_back(f);
+            other[1].bytes += 32;
+            check(net::same_layers(layers, more) == layers.size() && net::same_layers(more, layers) == layers.size(), "a layer more: the others are the same");
+            check(net::same_layers(layers, other) == 1 && net::same_layers({}, layers) == 0, "a layer that differs ends them");
+        }
         {
             net::Client c;
             check(!c.connect("127.0.0.1", sw.port(), (uint32_t) cpu::H, kLayers, kExperts, err, &print) && c.refused(),

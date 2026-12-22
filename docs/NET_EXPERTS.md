@@ -176,6 +176,10 @@ icarus-engine --net-pair HELPER:5555
 - `--net-experts-fp32`: Send activations in FP32 instead of default FP16.
 - `XESTRATA_NET_ACT=0`: Send FP16 inputs instead of native 8-bit activations.
 - `XESTRATA_NET_HOT=1`: Place hot non-VRAM experts on a network helper's GPU (default on for local GPU helpers, off for remote helpers).
+- `XESTRATA_NET_SPEEDS=0`: Do not keep the helpers' measured speeds. By default each helper's time per expert is learned from its answers, its GPU's apart from its RAM's, kept in `~/.cache/icarus/net_speeds/`, and used for the split at the next start.
+- `XESTRATA_NET_KEEP_MS`: What the helpers already hold is kept unless another split saves more than this many ms a token (default `0.3`), plus 0.05 ms for each GiB they would have to load.
+- `XESTRATA_DRAFT_KEEP=N`: The MTP drafter computes only its N highest-ranked experts, plus those in VRAM (default all). Only the drafts change: the whole model still checks each one.
+- `XESTRATA_DRAFT_NEAR=1`: The MTP drafter leaves out the experts this PC does not hold in VRAM or RAM.
 - `XESTRATA_NET_TIMEOUT_MS`: Override adaptive helper timeout (default 3–30 s).
 - `--resident-budget-gib N` / `--ram-reserve-mib N`: Control how much RAM the main PC reserves (default keeps 4 GiB free when everything fits, 8 GiB otherwise).
 

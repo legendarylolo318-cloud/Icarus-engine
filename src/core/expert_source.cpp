@@ -4253,6 +4253,12 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         d.fail_layer = d.layers;
         return;
     }
+    const bool drafting = d.draft_layer >= 0 && d.layers == d.draft_layer;
+    struct DraftClock {   // (every return below ends it)
+        ExpertDispatch* d;
+        ~DraftClock() { if (d != nullptr) d->draft_to = std::chrono::steady_clock::now(); }
+    } const draft_clock{drafting ? &d : nullptr};
+    if (drafting) d.draft_from = std::chrono::steady_clock::now();
     if (d.lookahead) d.lookahead->submit(d.layers, x_f, n_tok, d.host_res);
     if ((int64_t) d.act_multi.size() < n_tok) d.act_multi.resize((size_t) std::max<int64_t>(MAXT, n_tok));
     const ExpertLayout& lay = expert_layout();
@@ -4372,6 +4378,18 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 skip_d[q] = true;
                 --nmiss;
                 ++d.tail_experts;
+            }
+        }
+        if (drafting && (d.draft_near || (d.draft_keep > 0 && d.draft_keep < k))) {   // see ExpertDispatch::draft_near
+            for (int q = 0; q < nd; ++q) {
+                const int32_t e = ids[distinct[q]];
+                if (e < 0 || e >= d.n_expert || skip_d[q]) continue;
+                if (d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] >= 0) continue;   // in VRAM
+                int64_t rank = k;
+                for (int64_t i = distinct[q]; i < n; ++i) if (first_of[i] == distinct[q]) rank = std::min(rank, i % k);
+                if (!(d.draft_near && !d.src->has_resident(d.layers, e)) && !(d.draft_keep > 0 && rank >= d.draft_keep)) continue;
+                skip_d[q] = true;
+                if (!helper_holds(e)) --nmiss;
             }
         }
         // STRATA_FREE_MISSES=1 (measuring only, the output is wrong; after nextsycl's NS_FREE_MISSES): a missed expert
@@ -4511,6 +4529,9 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         }
         for (int64_t i = 0; i < n; ++i) if (d.net->owns(i)) kind[i] = 2;
     }
+    if (drafting)
+        for (int64_t i = 0; i < n; ++i)
+            ++d.draft_at[kind[i] == 0 ? 0 : kind[i] == -2 ? 3 : kind[i] == -1 && !d.src->transient(d.layers, ids[i]) ? 1 : 2];
     if (stats) {
         ++ts.layers;
         ts.entries += n;

@@ -3021,7 +3021,8 @@ bool PlainModel::open_net_experts(std::string& err) {
                          for (int64_t l = 0; up && l < n_moe_; ++l)
                              for (int64_t e = 0; e < E; ++e) f[(size_t) (l * E + e)] = net_->holds(l, (int32_t) e) ? 1 : 0;
                          file->set_elsewhere(f);
-                     })) {
+                     },
+                     spec_.n_expert_used)) {
         err = "plain model: --net-experts " + opt_.net_experts + ": " + why;
         return false;
     }
@@ -6097,7 +6098,20 @@ void PlainModel::pcie_probe_after(double ms, int T) {
                  a <= b ? "on" : "off");
 }
 
+void PlainModel::set_draft_experts(int near_only, int keep) {
+    const auto env = [](const char* name) {
+        const char* v = strata::env_get(name);
+        return v != nullptr ? std::max(0, (int) std::strtol(v, nullptr, 10)) : 0;
+    };
+    ExpertDispatch& d = tail().disp_;
+    d.draft_near = (near_only >= 0 ? near_only : env("DRAFT_NEAR")) != 0;
+    d.draft_keep = keep >= 0 ? keep : env("DRAFT_KEEP");
+}
+
 bool PlainModel::mtp_run(int T, const int32_t* tokens, int64_t pos, int32_t* draft, std::string& err) {
+    const auto t0 = std::chrono::steady_clock::now();
+    disp_.draft_layer = n_moe_ - 1;
+    disp_.draft_from = disp_.draft_to = t0;
     if (!stage(tokens, T, pos, err)) return false;   // the swaps: settle_window
     const int64_t ml = n_moe_ - 1;
     const bool eager = step_form_.form() == 1;
@@ -6132,6 +6146,14 @@ bool PlainModel::mtp_run(int T, const int32_t* tokens, int64_t pos, int32_t* dra
     if (disp_.failed) {
         err = std::string("plain model: the CPU experts: ") + (disp_.fail ? disp_.fail : "failed");
         return false;
+    }
+    {
+        const auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        ++draft_parts_.n;
+        draft_parts_.before += ms(t0, disp_.draft_from);
+        draft_parts_.experts += ms(disp_.draft_from, disp_.draft_to);
+        draft_parts_.after += ms(disp_.draft_to, std::chrono::steady_clock::now());
+        std::copy(std::begin(disp_.draft_at), std::end(disp_.draft_at), std::begin(draft_parts_.at));
     }
     *draft = ((volatile int32_t*) h_out_)[0];
     if (dhead_ != nullptr) *draft = *draft >= 0 && *draft < n_dvocab_ ? dvocab_[(size_t) *draft] : -1;

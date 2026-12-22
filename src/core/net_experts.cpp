@@ -18,7 +18,8 @@
 //            reply 0: n_tok x n_embd x out_elem (weighted sums); reply 1: n_entries x n_embd x out_elem (rows)
 //                                                                                            worker -> host
 //   Hold     u32 count | count x { u16 layer | u16 expert } (most wanted first)           host -> worker
-//   HoldOk   u32 held | held bitmap (as HelloOk's) | u64 ram_used | u64 vram_used | u64 ram_free | u64 vram_free
+//   HoldOk   u32 held | held bitmap (as HelloOk's) | u64 ram_used | u64 vram_used | u64 ram_free | u64 vram_free |
+//            optional: bitmap of those its GPUs hold
 //                                                                                            worker -> host
 //   Verify   u32 count | count x { u16 layer | u16 expert }                                host -> worker
 //   VerifyOk count x u8[32] (SHA-256 of the expert's blob as the worker holds it)          worker -> host
@@ -48,10 +49,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <numeric>
@@ -197,6 +201,12 @@ platform::Sha256Digest layout_fingerprint(const std::vector<cpu::NativeFmt>& fmt
         h.update(v, sizeof v);
     }
     return h.finish();
+}
+
+size_t same_layers(const std::vector<cpu::NativeFmt>& a, const std::vector<cpu::NativeFmt>& b) {
+    size_t n = 0;
+    while (n < a.size() && n < b.size() && layout_fingerprint({a[n]}) == layout_fingerprint({b[n]})) ++n;
+    return n;
 }
 
 bool layout_wire_ok(const std::vector<cpu::NativeFmt>& fmt, std::string& why) {
@@ -456,6 +466,8 @@ bool Client::hold(const std::vector<std::pair<int32_t, int32_t>>& want, std::str
         return false;
     }
     held_mem_ = m;
+    const uint8_t* const dev = r.take(held_bytes);   // a worker from before it, or without a GPU: not there
+    on_device_.assign(dev != nullptr ? dev : bits, dev != nullptr ? dev + held_bytes : bits);
     return true;
 }
 
@@ -566,7 +578,7 @@ bool Client::finish(float* partial, std::string& err) {
     if (r.o != r.n) { err = "the Result runs past its rows"; return false; }   // a reply of another request's shape
     if (oe == (uint8_t) Elem::F16) from_half(rows, partial, n_rows * H);
     else std::memcpy(partial, rows, (size_t) (n_rows * H) * sizeof(float));
-    worker_ms_ += worker_ms;
+    worker_ms_ += last_worker_ms_ = worker_ms;
     ms_wait_ += ms_since(t0);
     return true;
 }
@@ -1043,6 +1055,13 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
             put<uint64_t>(out, ram_used);
             put<uint64_t>(out, vram_used);
             put_memory(out, cfg_);
+            if (cfg_.on_device) {
+                const size_t d = out.size();
+                out.resize(d + (size_t) cfg_.n_layers * row, 0);
+                for (int l = 0; l < cfg_.n_layers; ++l)
+                    for (int e = 0; e < cfg_.n_expert; ++e)
+                        if (cfg_.on_device(l, e)) out[d + (size_t) l * row + (size_t) (e >> 3)] |= (uint8_t) (1u << (e & 7));
+            }
             if (!send_msg(s, out, Msg::HoldOk, h.window, err)) return false;
             continue;
         }
@@ -1245,6 +1264,7 @@ namespace strata::core {
 NetExperts::~NetExperts() { close(); }
 
 void NetExperts::close() {
+    if (configured_) save_speed();
     {
         const std::lock_guard<std::mutex> lock(mu_);
         stop_ = true;
@@ -1417,6 +1437,81 @@ bool NetExperts::check_weights(net::Client& c, bool& wrong, std::string& err) co
     return true;
 }
 
+std::string NetExperts::speed_path() const {
+    std::filesystem::path base;
+    if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg != nullptr && xdg[0] != '\0') base = xdg;
+    else if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') base = std::filesystem::path(home) / ".cache";
+    else return "";
+    const char* v = strata::env_get("NET_SPEEDS");
+    if ((v != nullptr && v[0] == '0') || fmt_.empty()) return "";
+    uint64_t key = 14695981039346656037ull;   // FNV-1a of what sets an expert's cost
+    const auto mix = [&](uint64_t x) { for (int i = 0; i < 8; ++i) key = (key ^ (x >> 8 * i & 255)) * 1099511628211ull; };
+    const auto same = [](const strata::kernels::cpu::NativeFmt& a, const strata::kernels::cpu::NativeFmt& b) {
+        return a.gu_type == b.gu_type && a.up_type == b.up_type && a.d_type == b.d_type && a.n_embd == b.n_embd && a.n_ff == b.n_ff;
+    };
+    for (size_t l = 0; l < fmt_.size(); ++l) {   // each format once: with or without a draft layer it is the same experts
+        const auto& f = fmt_[l];
+        if (std::any_of(fmt_.begin(), fmt_.begin() + (std::ptrdiff_t) l, [&](const auto& g) { return same(f, g); })) continue;
+        mix((uint64_t) f.gu_type); mix((uint64_t) f.up_type); mix((uint64_t) f.d_type); mix((uint64_t) f.n_embd); mix((uint64_t) f.n_ff);
+    }
+    std::string name = host_;
+    for (char& c : name) if (!std::isalnum((unsigned char) c) && c != '.' && c != '-') c = '_';
+    char tail[48];
+    std::snprintf(tail, sizeof tail, "-%u-%016llx.txt", (unsigned) port_, (unsigned long long) key);
+    return (base / "icarus" / "net_speeds" / (name + tail)).string();
+}
+
+void NetExperts::load_speed() {
+    const std::string path = speed_path();
+    if (path.empty()) return;
+    std::FILE* f = std::fopen(path.c_str(), "r");
+    if (f == nullptr) return;
+    SplitSpeed got[2];
+    int version = 0;
+    bool ok = std::fscanf(f, "net-speeds %d", &version) == 1 && version == 1;
+    for (SplitSpeed& s : got)
+        ok = ok && std::fscanf(f, "%lf %lf %lf %lf %lf", &s.n, &s.sx, &s.sy, &s.sxx, &s.sxy) == 5 && std::isfinite(s.n) &&
+             std::isfinite(s.sx) && std::isfinite(s.sy) && std::isfinite(s.sxx) && std::isfinite(s.sxy) && s.n >= 0;
+    std::fclose(f);
+    if (!ok) return;
+    for (int p = 0; p < 2; ++p) {   // the runs before weigh as 4,000 replies at most: a changed machine is learned anew
+        const double keep = got[p].n > 4000 ? 4000 / got[p].n : 1.0;
+        speed_[p] = {got[p].n * keep, got[p].sx * keep, got[p].sy * keep, got[p].sxx * keep, got[p].sxy * keep};
+    }
+    speed_saved_ = speed_[0].n + speed_[1].n;
+}
+
+void NetExperts::save_speed() {
+    if (speed_[0].n + speed_[1].n < speed_saved_ + 200) return;
+    const std::string path = speed_path();
+    if (path.empty()) return;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    const std::string tmp = path + ".tmp";
+    std::FILE* f = std::fopen(tmp.c_str(), "w");
+    if (f == nullptr) return;
+    bool ok = std::fprintf(f, "net-speeds 1\n") > 0;
+    for (const SplitSpeed& s : speed_) ok = std::fprintf(f, "%.17g %.17g %.17g %.17g %.17g\n", s.n, s.sx, s.sy, s.sxx, s.sxy) > 0 && ok;
+    ok = std::fclose(f) == 0 && ok;
+    if (ok) std::filesystem::rename(tmp, path, ec);
+    if (!ok || ec) { std::filesystem::remove(tmp, ec); return; }
+    speed_saved_ = speed_[0].n + speed_[1].n;
+}
+
+void NetExperts::note_speed() {
+    if (on_gpu_.empty() || tok_of_.size() > 4) return;
+    seen_.clear();
+    int64_t n[2] = {0, 0};
+    for (const net::Entry& e : entries_) {
+        if (std::find(seen_.begin(), seen_.end(), e.expert) != seen_.end()) continue;   // one read serves its tokens
+        seen_.push_back(e.expert);
+        ++n[on_gpu_[(size_t) client_.pending_layer() * n_expert_ + e.expert] != 0 ? 0 : 1];
+    }
+    if ((n[0] > 0) == (n[1] > 0)) return;   // both at once: the time is not one place's
+    const double ms = client_.last_worker_ms();
+    if (ms > 0 && ms < 20) speed_[n[0] > 0 ? 0 : 1].add((double) (n[0] + n[1]), ms);   // (a stall is no speed)
+}
+
 int NetExperts::reply_timeout_ms() const {
     static const int fixed = [] {
         const char* v = strata::env_get("NET_TIMEOUT_MS");
@@ -1489,6 +1584,7 @@ void NetExperts::between_replies() {
 }
 
 void NetExperts::idle(const std::function<void(const std::string&)>& say) {
+    save_speed();   // a reply has ended
     if (!configured_) return;
     const std::lock_guard<std::mutex> turn(turn_);
     idle_ = true;
@@ -1689,6 +1785,7 @@ std::vector<std::pair<int32_t, int32_t>> NetExperts::pack_local_ranking(
 
 bool NetExperts::bench_layers(std::vector<float>& ms_per_layer, std::string& err) {
     ms_per_layer.clear();
+    if (speed_[0].n + speed_[1].n == 0) load_speed();   // before the split asks for them
     if (!client_.connected() || !client_.info().bench || n_layers_ == 0) return false;
     // Deduplicate layers by (gu_type, up_type, d_type, n_embd, n_ff) so we time each unique format once.
     std::vector<uint32_t> reps;
@@ -1729,7 +1826,12 @@ bool NetExperts::assign_exact(const std::vector<std::pair<int32_t, int32_t>>& wa
     bool wrong = false;
     if (!hold_on(client_, err)) return false;
     if (!check_weights(client_, wrong, err)) return false;
-    for (const auto& [l, e] : want_) held += client_.holds(l, e) ? 1 : 0;
+    on_gpu_.assign((size_t) n_layers_ * n_expert_, 0);   // which place computes each: note_speed tells their times apart
+    for (const auto& [l, e] : want_) {
+        held += client_.holds(l, e) ? 1 : 0;
+        on_gpu_[(size_t) l * n_expert_ + (size_t) e] = client_.on_device(l, e) ? 1 : 0;
+    }
+    if (client_.held_memory().vram_used > 0 && !client_.tells_device()) on_gpu_.clear();   // not told: no speeds
     return true;
 }
 
@@ -1818,6 +1920,7 @@ bool NetExperts::finish(float* out, std::string& err) {
         if (!client_.finish(rows, err)) { lose(err); return false; }
         slowest_ms_ = std::max(client_.ms_wait() - wait0, slowest_ms_ * 0.9999);
         ++replies_;
+        note_speed();
         poll_stats();   // during a reply too, every 2 s: one more round trip, under a millisecond
         return true;
     };
@@ -1967,7 +2070,7 @@ bool NetGroup::holds(int64_t layer, int32_t expert) const {
 
 bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                       const std::function<bool(int64_t, int64_t)>& local, int64_t& held, std::string& err,
-                      NetExperts::BlobFn blob, NetExperts::ChangeFn change) {
+                      NetExperts::BlobFn blob, NetExperts::ChangeFn change, int64_t used) {
     held = 0;
     const NetExperts::ChangeFn any = change ? NetExperts::ChangeFn([this, change](bool) { change(online()); }) : change;
     const char* bal_env = strata::env_get("NET_BALANCE");
@@ -1993,29 +2096,24 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
         for (int32_t e = 0; e < (int32_t) E; ++e)
             for (int32_t l = 0; l < (int32_t) L; ++l) add(l, e);
 
-        // Compute normalized per-expert expected-hit weights from per-layer rank in `overflow`.
-        // Zipf decay (1 + r)^-0.85 matches profiled MoE hit concentration while remaining smooth without a profile.
-        std::vector<int32_t> layer_count(L, 0);
-        std::vector<int32_t> rank_in_layer(overflow.size(), 0);
-        for (size_t idx = 0; idx < overflow.size(); ++idx)
-            rank_in_layer[idx] = layer_count[(size_t) overflow[idx].first]++;
-        std::vector<double> layer_raw_sum(L, 0.0);
-        for (size_t idx = 0; idx < overflow.size(); ++idx)
-            layer_raw_sum[(size_t) overflow[idx].first] += std::pow(1.0 + (double) rank_in_layer[idx], -0.85);
-        std::vector<double> hit_w(overflow.size(), 0.0);
-        for (size_t idx = 0; idx < overflow.size(); ++idx) {
-            const uint32_t l = (uint32_t) overflow[idx].first;
-            const double expected_hits = 8.0 * (double) layer_count[l] / (double) E;
-            const double raw = std::pow(1.0 + (double) rank_in_layer[idx], -0.85);
-            hit_w[idx] = layer_raw_sum[l] > 0.0 ? expected_hits * (raw / layer_raw_sum[l]) : 0.0;
+        // How often a token is expected to pick each expert: by its place in its layer's whole ranking, this machine's
+        // own experts included (they are the most used, so what is left for the workers is the tail).
+        const std::vector<double> by_place = split_rank_picks((int64_t) E, used);
+        std::vector<double> picks((size_t) L * E, 0.0);
+        {
+            std::vector<uint32_t> place(L, 0);
+            std::vector<uint8_t> named((size_t) L * E, 0);
+            const auto next = [&](int32_t l, int32_t e) {
+                if (l < 0 || e < 0 || l >= (int32_t) L || e >= (int32_t) E || named[(size_t) l * E + (size_t) e]) return;
+                named[(size_t) l * E + (size_t) e] = 1;
+                picks[(size_t) l * E + (size_t) e] = by_place[place[(size_t) l]++];
+            };
+            for (const auto& [l, e] : ranked) next(l, e);
+            for (int32_t l = 0; l < (int32_t) L; ++l) for (int32_t e = 0; e < (int32_t) E; ++e) next(l, e);
         }
 
         // Measure per-layer ms/expert on each online worker.
         const size_t W = w_.size();
-        std::vector<std::vector<uint8_t>> here(W, std::vector<uint8_t>((size_t) L * E, 0));   // --keep-ram's, from the Hello
-        for (size_t i = 0; i < W; ++i)
-            for (uint32_t l = 0; w_[i]->online() && l < L; ++l)
-                for (uint32_t e = 0; e < E; ++e) here[i][(size_t) l * E + e] = w_[i]->holds(l, (int32_t) e) ? 1 : 0;
         std::vector<std::vector<float>> t_exp(W);
         std::vector<double> rtt(W, 0.25);
         std::vector<uint64_t> rem_cap(W, 0);
@@ -2033,89 +2131,68 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
         }
 
         if (any_bench) {
-            // Capacity-aware & quant-aware LPT greedy across global ranked order:
-            // If smaller-RAM workers cannot hold all overflow experts, pre-load each large-RAM worker's per-layer
-            // load with the expected hit weight of its unavoidable cold tail (the coldest suffix that cannot fit on
-            // the other workers).  That way small-RAM workers automatically take the hottest overflow experts
-            // (interleaved by speed & quant affinity) while large-RAM workers hold the cold tail, minimizing
-            // expected per-layer straggler finish time max_i (rtt[i] + load[i][l] * t_exp[i][l]).
-            auto build_plan = [&](size_t from_worker, const std::vector<size_t>& indices,
-                                  std::vector<std::vector<std::pair<int32_t, int32_t>>>& plan) {
-                plan.assign(w_.size(), {});
-                std::vector<std::vector<double>> load(w_.size(), std::vector<double>(L, 0.0));
-                std::vector<uint64_t> cap(w_.size(), 0);
-                uint64_t total_cap = 0;
-                for (size_t i = from_worker; i < w_.size(); ++i)
-                    if (w_[i]->online()) {
-                        cap[i] = w_[i]->room();
-                        total_cap += cap[i];
-                    }
-                uint64_t total_bytes = 0;
-                for (size_t idx : indices) total_bytes += (uint64_t) lay.blob_bytes(overflow[idx].first, overflow[idx].second);
-                // Pre-load unavoidable cold tail on any worker whose peers' combined capacity < total_bytes.
-                for (size_t i = from_worker; i < w_.size(); ++i) {
+            // The workers' places: a GPU with experts apart from the RAM, each at the speed its replies showed (Bench's
+            // where there are none yet), behind the worker's round trip (net_split.hpp).
+            std::vector<SplitPool> pools;
+            std::string speeds;
+            const auto make_pools = [&] {
+                pools.clear();
+                speeds.clear();
+                for (size_t i = 0; i < w_.size(); ++i) {
                     if (!w_[i]->online()) continue;
-                    const uint64_t peers_cap = total_cap - cap[i];
-                    if (total_bytes <= peers_cap) continue;
-                    uint64_t must = total_bytes - peers_cap;
-                    for (size_t k = indices.size(); k > 0 && must > 0; --k) {
-                        const size_t idx = indices[k - 1];
-                        const uint64_t b = (uint64_t) lay.blob_bytes(overflow[idx].first, overflow[idx].second);
-                        load[i][(size_t) overflow[idx].first] += hit_w[idx];
-                        must = b >= must ? 0 : must - b;
+                    double bench = 0;
+                    for (uint32_t l = 0; l < L; ++l) bench += (double) t_exp[i][l] / (double) L;
+                    double fixed[2] = {0, 0}, each[2] = {bench, bench};
+                    const bool known[2] = {w_[i]->speed(0).fit(fixed[0], each[0]), w_[i]->speed(1).fit(fixed[1], each[1])};
+                    const uint64_t room = w_[i]->room(), vram = std::min(room, w_[i]->client().info().vram_free / 10 * 9);
+                    char b[200];
+                    std::snprintf(b, sizeof b, "%s%s:", speeds.empty() ? "" : "; ", address_[i].c_str());
+                    speeds += b;
+                    if (known[0] && vram > 0) {
+                        pools.push_back({(int) i, vram, rtt[i] + fixed[0], each[0]});
+                        std::snprintf(b, sizeof b, " GPU %.2f + %.2f ms an expert,", fixed[0], each[0]);
+                        speeds += b;
                     }
-                }
-                // Quantize per-layer speed into 10% buckets relative to the fastest online worker so tiny benchmark
-                // noise (~0.01 ms) between identical helpers never swaps gigabytes of disk-cached experts on restart.
-                std::vector<std::vector<double>> stab_t(w_.size(), std::vector<double>(L, 0.0));
-                for (uint32_t l = 0; l < L; ++l) {
-                    double tmin = 1e30;
-                    for (size_t i = from_worker; i < w_.size(); ++i)
-                        if (w_[i]->online() && t_exp[i][l] > 0.0f) tmin = std::min(tmin, (double) t_exp[i][l]);
-                    if (tmin >= 1e29) tmin = 1.0;
-                    for (size_t i = from_worker; i < w_.size(); ++i) {
-                        if (!w_[i]->online()) continue;
-                        const double ratio = (double) t_exp[i][l] / tmin;
-                        const double bucket = std::round(ratio * 10.0) / 10.0;
-                        stab_t[i][l] = std::max(0.1, bucket) * tmin;
-                    }
-                }
-                std::vector<std::pair<int32_t, int32_t>> leftover;
-                for (size_t idx : indices) {
-                    const auto [l, e] = overflow[idx];
-                    const uint64_t b = (uint64_t) lay.blob_bytes(l, e);
-                    const double hw = hit_w[idx];
-                    int best = -1;
-                    double best_finish = 1e30;
-                    for (size_t i = from_worker; i < w_.size(); ++i) {
-                        if (!w_[i]->online() || cap[i] < b) continue;
-                        double f = (load[i][(size_t) l] + hw) * stab_t[i][(size_t) l];
-                        if (here[i][(size_t) l * E + (size_t) e]) f *= 0.5;   // in its RAM since the last run: nothing to send
-                        if (best < 0 || f < best_finish - 1e-9) {
-                            best = (int) i;
-                            best_finish = f;
-                        }
-                    }
-                    if (best >= 0) {
-                        plan[(size_t) best].emplace_back(l, e);
-                        load[(size_t) best][(size_t) l] += hw;
-                        cap[(size_t) best] -= b;
-                    } else {
-                        leftover.emplace_back(l, e);
-                    }
-                }
-                if (!leftover.empty()) {
-                    int most = -1;
-                    for (size_t i = from_worker; i < w_.size(); ++i)
-                        if (w_[i]->online() && (most < 0 || cap[i] > cap[(size_t) most])) most = (int) i;
-                    if (most >= 0) plan[(size_t) most].insert(plan[(size_t) most].end(), leftover.begin(), leftover.end());
+                    const uint64_t ram = known[0] && vram > 0 ? room - vram : room;
+                    if (ram > 0) pools.push_back({(int) i, ram, rtt[i] + fixed[1], each[1]});
+                    std::snprintf(b, sizeof b, " %s %.2f + %.2f ms an expert, %.2f ms away", known[1] ? "RAM" : "Bench",
+                                  fixed[1], each[1], rtt[i]);
+                    speeds += b;
                 }
             };
+            const auto build_plan = [&](std::vector<std::vector<std::pair<int32_t, int32_t>>>& plan) {
+                make_pools();
+                plan.assign(w_.size(), {});
+                std::vector<SplitItem> items;
+                items.reserve(overflow.size());
+                for (const auto& [l, e] : overflow) {
+                    SplitItem it{l, e, (uint64_t) lay.blob_bytes(l, e), picks[(size_t) l * E + (size_t) e], 0};
+                    for (size_t i = 0; i < w_.size() && i < 32; ++i)   // --keep-ram's from the Hello, or the last Hold's
+                        if (w_[i]->online() && w_[i]->holds(l, e)) it.held |= 1u << i;
+                    items.push_back(it);
+                }
+                std::stable_sort(items.begin(), items.end(), [](const SplitItem& a, const SplitItem& b) { return a.picks > b.picks; });
+                static const double keep_ms = [] {
+                    const char* v = strata::env_get("NET_KEEP_MS");
+                    return v != nullptr ? std::strtod(v, nullptr) : 0.3;
+                }();
+                const SplitPlan best = split_plan(items, pools, L, keep_ms);
+                int most = -1;   // what no place has the room for is named to the worker with the most
+                for (size_t i = 0; i < w_.size(); ++i)
+                    if (w_[i]->online() && (most < 0 || w_[i]->room() > w_[(size_t) most]->room())) most = (int) i;
+                for (int pass = 0; pass < 2; ++pass)
+                    for (size_t k = 0; k < items.size(); ++k) {
+                        if ((best.worker[k] < 0) != (pass == 1)) continue;
+                        const int w = pass == 0 ? best.worker[k] : most;
+                        if (w >= 0) plan[(size_t) w].emplace_back(items[k].layer, items[k].expert);
+                    }
+                std::fprintf(stderr, "icarus: the workers' speeds: %s\nicarus: the split: %s, about %.1f ms a token waiting for "
+                                     "the workers, %.2f GiB for them to load\n",
+                             speeds.c_str(), best.rule, best.wait_ms, (double) best.moved / 1073741824.0);
+            };
 
-            std::vector<size_t> remaining(overflow.size());
-            std::iota(remaining.begin(), remaining.end(), 0);
             std::vector<std::vector<std::pair<int32_t, int32_t>>> plan;
-            build_plan(0, remaining, plan);
+            build_plan(plan);
             if (!spares_.empty()) {   // the second copies, each to the worker with the most room left
                 constexpr int64_t kSlack = 512ll << 20;
                 std::vector<int64_t> left(w_.size(), 0);
@@ -2237,9 +2314,7 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
             }
             // If a worker failed during the parallel load, re-plan all overflow experts across the surviving online workers.
             if (any_shortfall && keep.size() < nw) {
-                std::vector<size_t> all_idx(overflow.size());
-                for (size_t idx = 0; idx < overflow.size(); ++idx) all_idx[idx] = idx;
-                build_plan(0, all_idx, plan);
+                build_plan(plan);
                 held = 0;
                 for (size_t i = 0; i < w_.size(); ++i) {
                     if (!w_[i]->online()) continue;

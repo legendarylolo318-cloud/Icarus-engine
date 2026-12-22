@@ -1867,6 +1867,13 @@ class StrataEngine:
                 v = tune.get(k)
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and 0.0 <= float(v) <= 1.0:
                     keys += f" {k}={float(v)!r}"
+            n = tune.get("spec")   # the largest window this request checks (2: one draft, the fewest)
+            if isinstance(n, int) and not isinstance(n, bool) and 2 <= n <= 8:
+                keys += f" spec={n}"
+            for k, hi in (("draft_near", 1), ("draft_keep", 15)):   # the drafter's experts (expert_source.hpp: draft_near)
+                v = tune.get(k)
+                if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= hi:
+                    keys += f" {k}={v}"
             # --aux-cpus for this request: 1 puts the engine's threads that are neither pool workers nor the host on
             # the spare CPUs, 0 leaves them where they were created (true/false or 1/0; the engine started without a
             # spare CPU ignores a 1).  Anything else is not sent.

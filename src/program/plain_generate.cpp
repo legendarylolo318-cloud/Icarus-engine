@@ -1530,7 +1530,7 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
         double req_spec_min_p = -1.0, req_pcie_frac = -1.0;
         std::string req_draft;   // draft=mtp|dflash2|off: this request's drafter (both kept: else the learned choice)
         // spec=N: the largest window (the start's measurement's arm); probe=K: the measurement's run K (-1: warm-up)
-        int req_spec_cap = 0, req_probe = -2;
+        int req_spec_cap = 0, req_probe = -2, req_draft_near = -1, req_draft_keep = -1;
         bool req_cvec = true;             // cvec=0|1: a loaded control vector for this request (on when absent)
         // prefill=1 with max_new 0 (split serving, upstream 690172c46): the prompt read but its last token, as the
         // session a next turn that continues it needs (a SAVE after it hands it to another engine), and no token
@@ -1557,6 +1557,7 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
             kf.pcie_frac = &req_pcie_frac; kf.spec_min_p = &req_spec_min_p;
             kf.draft = &req_draft;
             kf.spec_cap = &req_spec_cap;
+            kf.draft_near = &req_draft_near; kf.draft_keep = &req_draft_keep;
             if (probe_running) kf.probe = &req_probe;   // (only the start's own lines carry it)
             kf.allowed = &req_allowed; kf.img_keys = &img_keys;
             strata::program::parse_gen_keys(endp, kf, geni, &emb_path);
@@ -1692,6 +1693,7 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
             continue;
         }
         model.set_spec_min_p(req_spec_min_p);
+        model.set_draft_experts(req_draft_near, req_draft_keep);
         model.set_pcie_frac(req_pcie_frac);
         const bool penalties = sp.penalty_last_n > 0 &&
                                (sp.penalty_repeat != 1.0f || sp.penalty_freq != 0.0f || sp.penalty_present != 0.0f);
@@ -2104,6 +2106,9 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
         const Clock::time_point t0 = Clock::now();
         const int64_t hits0 = model.hits(), look0 = model.hits() + model.misses();
         const int64_t acc0 = model.spec_accepted(), off0 = model.spec_drafted();
+        const int64_t win0 = model.spec_windows();
+        const double check0 = model.spec_ms_check(), draft0 = model.spec_ms_draft();
+        const strata::core::PlainModel::DraftParts parts0 = model.draft_parts();
         const int64_t ram0 = model.ram_reads(), files0 = model.file_reads(), offload0 = model.offloaded();
         const uint64_t file_bytes0 = model.file_read_bytes();
         bool ok = true;
@@ -2544,6 +2549,21 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                                  "%lld decode_tok_s %.1f; %s\n", arch.c_str(), (long long) n, (long long) resume,
                          prompt_ms, (long long) produced, decode_ms > 0.0 ? 1000.0 * (double) produced / decode_ms : 0.0,
                          t.c_str());
+        if (const int64_t w = model.spec_windows() - win0; w > 0 && strata::env_get("TIER_STATS") != nullptr)
+            std::fprintf(stderr, "icarus (%s): request's windows: %lld checked %lld drafts, accepted %lld, %.2f tokens each; "
+                                 "a check %.2f ms, its drafts %.2f ms\n", arch.c_str(), (long long) w,
+                         (long long) (model.spec_drafted() - off0), (long long) (model.spec_accepted() - acc0),
+                         (double) produced / (double) w, (model.spec_ms_check() - check0) / (double) w,
+                         (model.spec_ms_draft() - draft0) / (double) w);
+        if (const auto p = model.draft_parts(); p.n > parts0.n && strata::env_get("TIER_STATS") != nullptr) {
+            const double nd = (double) (p.n - parts0.n);
+            std::fprintf(stderr, "icarus (%s): request's drafts: %.0f of %.2f ms: %.2f to the experts, %.2f in them, %.2f after; "
+                                 "experts a draft: VRAM %.1f, RAM %.1f, elsewhere %.1f, left out %.1f\n", arch.c_str(), nd,
+                         (p.before + p.experts + p.after - parts0.before - parts0.experts - parts0.after) / nd,
+                         (p.before - parts0.before) / nd, (p.experts - parts0.experts) / nd, (p.after - parts0.after) / nd,
+                         (double) (p.at[0] - parts0.at[0]) / nd, (double) (p.at[1] - parts0.at[1]) / nd,
+                         (double) (p.at[2] - parts0.at[2]) / nd, (double) (p.at[3] - parts0.at[3]) / nd);
+        }
         if (req_df2 && strata::env_auto("DF2_BLOCK_LOG") == 1)
             std::fprintf(stderr, "icarus dflash2: block rounds 8=%lld 16=%lld static=%d\n",
                          (long long) (dr.df2.rounds_short - df2_short0), (long long) (dr.df2.rounds_wide - df2_wide0),

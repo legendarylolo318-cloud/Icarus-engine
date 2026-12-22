@@ -547,7 +547,7 @@ int main(int argc, char** argv) {
     std::vector<cpu::NativeFmt> pack_fmt;   // a layer's, bytes 0 where it has none
     std::vector<uint8_t> packed((size_t) (L * E), 0);
     std::vector<strata::platform::Sha256Digest> own_id((size_t) (L * E));
-    strata::platform::Sha256Digest kept_layout{};
+    std::vector<cpu::NativeFmt> kept_fmt;   // the layers of the experts kept
     auto pack_formats = [&](const std::vector<cpu::NativeFmt>& fmt) {
         pack_fmt.assign(fmt.size(), {});
         if (offer_gib < 0) return;
@@ -706,14 +706,19 @@ int main(int argc, char** argv) {
         if (offer_gib >= 0) {
             uint64_t spare = ram > total ? ram - total : 0;
             spare -= std::min<uint64_t>(spare, (uint64_t) to_ram.size() * 32);   // the alignment below
-            for (const auto& [l, e] : to_ram) {
-                const uint64_t b = lay.blob_bytes(l, e), p = pack_fmt[(size_t) l].bytes;
-                if (p == 0 || p - std::min(p, b) > spare) continue;
-                spare -= p - std::min(p, b);
-                total += p - b;
-                ++n_packed;
-                pack[(size_t) l * E + e] = 1;
-            }
+            // --keep-ram: those still here written out come first, then the most wanted: one that changes its layout is
+            // read again from the disk (6,600 of them, 35 GiB, took six minutes from a hard disk, 2026-12-22)
+            for (const bool still : {true, false})
+                for (const auto& [l, e] : to_ram) {
+                    const size_t i = (size_t) l * E + e;
+                    if ((parked && own[i] && packed[i]) != still) continue;
+                    const uint64_t b = lay.blob_bytes(l, e), p = pack_fmt[(size_t) l].bytes;
+                    if (p == 0 || p - std::min(p, b) > spare) continue;
+                    spare -= p - std::min(p, b);
+                    total += p - b;
+                    ++n_packed;
+                    pack[i] = 1;
+                }
         }
         // --keep-ram: of what is still here, what this Hold names in the same layout and with the same hash stays
         size_t n_kept = 0;
@@ -836,9 +841,25 @@ int main(int argc, char** argv) {
     if (streams) {
         cfg.configure = [&](const std::vector<cpu::NativeFmt>& fmt, int64_t n_expert, std::string& why) {
             release();
-            if (parked && (E != n_expert || net::layout_fingerprint(fmt) != kept_layout)) drop_ram();
-            if (gpu_parked && (E != n_expert || net::layout_fingerprint(fmt) != kept_layout)) close_gpus();
-            kept_layout = net::layout_fingerprint(fmt);
+            const size_t same = E == n_expert ? net::same_layers(kept_fmt, fmt) : 0;
+            if (gpu_parked && (same != kept_fmt.size() || same != fmt.size())) close_gpus();   // opened for its layers
+            if (parked && same == 0) drop_ram();
+            if (parked && (same != kept_fmt.size() || same != fmt.size())) {   // the layers that are the same stay
+                const size_t now = fmt.size() * (size_t) E;
+                for (size_t i = same * (size_t) E; i < own.size(); ++i) {
+                    if (!own[i]) continue;
+                    own_bytes -= packed[i] ? pack_fmt[i / (size_t) E].bytes : lay.blob_bytes((int64_t) i / E, (int64_t) i % E);
+                    own[i].reset();
+                    in_ram[i] = packed[i] = 0;
+                    ram_ptr[i] = nullptr;
+                }
+                own.resize(now);
+                in_ram.resize(now, 0);
+                ram_ptr.resize(now, nullptr);
+                packed.resize(now, 0);
+                own_id.resize(now);
+            }
+            kept_fmt = fmt;
             cpu::ExpertLayout n;
             n.native = true;
             n.n_layers = (int64_t) fmt.size();
@@ -953,11 +974,14 @@ int main(int argc, char** argv) {
                 if (strata::core::RemoteExperts::preflight(dev, free_gib, e))
                     vram += (uint64_t) (free_gib * 1073741824.0);
             }
+            // --keep-gpu: the slice kept for the next Hold counts as free, as the RAM's does: that Hold may replace it
+            if (gpu_parked) vram += (uint64_t) (gpu.total_gib() * 1073741824.0);
         }
         // --gpu-experts N caps them: the host counts on nine tenths of what is reported
         if (gpu_experts > 0 && L > 0)
             vram = std::min<uint64_t>(vram, (uint64_t) gpu_experts * cpu::expert_layout().max_blob / 9 * 10);
     };
+    cfg.on_device = [&](int64_t l, int64_t e) { return on_gpu[(size_t) (l * E + e)] != 0; };
     cfg.slice_bytes = [&](uint64_t& ram, uint64_t& vram) {
         ram = parked ? 0 : own_bytes;
         vram = (uint64_t) (gpu.total_gib() * 1073741824.0);

@@ -2083,7 +2083,7 @@ endif()
   target_compile_definitions(strata_kernels_cpu PUBLIC STRATA_NATIVE_EXPERTS=1)
   # Routed experts on another machine over TCP (docs: NETWORK_MOE_RECON.md): the worker, the host's client, and a
   # two-machine bench with synthetic experts.  CPU only: the worker computes with the pool's native path.
-  add_library(strata_net_experts STATIC src/core/net_experts.cpp src/core/blob_store.cpp src/core/net_tls.cpp
+  add_library(strata_net_experts STATIC src/core/net_experts.cpp src/core/net_split.cpp src/core/blob_store.cpp src/core/net_tls.cpp
                                         src/core/net_frame.cpp src/core/net_link.cpp src/core/net_listener.cpp)
   target_link_libraries(strata_net_experts PUBLIC strata_kernels_cpu strata_platform)
   # the LAN links' array chunks may go zstd-compressed (net_frame.cpp; libzstd, free)
@@ -2117,6 +2117,10 @@ endif()
   target_link_libraries(icarus-net-bench PRIVATE strata_net_experts)
   target_include_directories(icarus-net-bench PRIVATE src/core)
   if(STRATA_BUILD_TESTS)
+    add_executable(net_split_test src/core/net_split_test.cpp)
+    target_link_libraries(net_split_test PRIVATE strata_net_experts)
+    add_test(NAME net_split_test COMMAND net_split_test)
+    set_tests_properties(net_split_test PROPERTIES TIMEOUT 60)
     add_executable(net_experts_test src/core/net_experts_test.cpp)
     target_link_libraries(net_experts_test PRIVATE strata_net_experts)
     target_include_directories(net_experts_test PRIVATE src/core)

@@ -1996,6 +1996,13 @@ class SamplingKeys(unittest.TestCase):
         k = self.keys(temperature=0, strata_tune={"pcie_frac": 0.2, "spec_min_p": 0.7})
         self.assertIn("pcie_frac=0.2", k)
         self.assertIn("spec_min_p=0.7", k)
+        self.assertIn("spec=3", self.keys(strata_tune={"spec": 3}))
+        k = self.keys(strata_tune={"draft_near": 1, "draft_keep": 4})
+        self.assertIn("draft_near=1", k)
+        self.assertIn("draft_keep=4", k)
+        self.assertFalse([x for x in self.keys(strata_tune={"draft_near": 2, "draft_keep": True}) if x.startswith("draft_")])
+        for v in (0, 1, 9, True, 2.0, "2"):
+            self.assertFalse([x for x in self.keys(strata_tune={"spec": v}) if x.startswith("spec=")], v)
         bad = self.keys(strata_tune={"pcie_frac": 3, "spec_min_p": True, "pool_workers": 2})
         self.assertFalse([x for x in bad if x.split("=")[0] in ("pcie_frac", "spec_min_p", "pool_workers")])
 

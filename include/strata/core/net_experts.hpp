@@ -13,6 +13,7 @@
 // architecture (an Apple device) can speak it.  One request is in flight per window and layer: begin() sends,
 // finish() receives, and the host's own expert work runs in between.
 
+#include "strata/core/net_split.hpp"
 #include "strata/core/net_link.hpp"
 #include "strata/core/net_tls.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
@@ -58,6 +59,9 @@ void act_to_float(const kernels::cpu::NativeFmt& f, const uint8_t* row, float* x
 /// The SHA-256 of what the two machines' experts must share to be computed alike: each layer's types, widths and blob
 /// layout.  It tells other quantizations of one shape apart; Verify compares the weights themselves.
 platform::Sha256Digest layout_fingerprint(const std::vector<kernels::cpu::NativeFmt>& fmt);
+/// How many layers from the first are laid out the same in both: their experts can stay when a host comes back with a
+/// layer more or less (a draft layer switched on or off, which is the last one).
+size_t same_layers(const std::vector<kernels::cpu::NativeFmt>& a, const std::vector<kernels::cpu::NativeFmt>& b);
 /// Whether a layout can go to a worker without model files: plain native experts, alike in each layer, with nothing
 /// beside their bytes (no Hadamard folding, no R1Q2 tables, no column scales).  `why`: what does not.
 bool layout_wire_ok(const std::vector<kernels::cpu::NativeFmt>& fmt, std::string& why);
@@ -168,6 +172,12 @@ public:
     /// After hold(): what the worker's slice takes (RAM, VRAM) and what it has left free.
     struct HeldMemory { uint64_t ram_used = 0, vram_used = 0, ram_free = 0, vram_free = 0; };
     const HeldMemory& held_memory() const { return held_mem_; }
+    /// Whether the worker's last HoldOk said which experts its GPUs compute, and whether (layer, expert) is one.
+    bool tells_device() const { return !on_device_.empty(); }
+    bool on_device(int64_t layer, int64_t expert) const {
+        const size_t at = (size_t) layer * ((info_.n_expert + 7) / 8) + (size_t) (expert >> 3);
+        return at < on_device_.size() && (on_device_[at] >> (expert & 7) & 1u) != 0;
+    }
     /// The layers' formats, for Elem::Act inputs (the host's expert layout; the worker checks its own against them).
     void set_formats(std::vector<kernels::cpu::NativeFmt> f) { fmt_ = std::move(f); }
     bool act_ok(int64_t layer) const {
@@ -187,6 +197,8 @@ public:
     // cumulative, for the per-window evidence line
     double ms_begin() const { return ms_begin_; }
     double ms_wait() const { return ms_wait_; }
+    uint32_t pending_layer() const { return pending_layer_; }   ///< of the last request
+    double last_worker_ms() const { return last_worker_ms_; }   ///< the last reply's
     double worker_ms() const { return worker_ms_; }
     uint64_t bytes_sent() const { return sent_; }
     uint64_t bytes_received() const { return received_; }
@@ -202,12 +214,13 @@ private:
     Reply pending_reply_ = Reply::Sum;
     Elem pending_out_ = Elem::F32;
     uint32_t pending_layer_ = 0;
-    double ms_begin_ = 0, ms_wait_ = 0, worker_ms_ = 0;
+    double ms_begin_ = 0, ms_wait_ = 0, worker_ms_ = 0, last_worker_ms_ = 0;
     double wait_ema_us_ = 300.0;   // finish()'s recent waits, for its spin
     uint64_t sent_ = 0, received_ = 0, requests_ = 0;
     std::vector<uint8_t> tx_, rx_;
     uint64_t hold_sent_ = 0;
     HeldMemory held_mem_;
+    std::vector<uint8_t> on_device_;   ///< HoldOk's bitmap of the GPUs' experts
     std::vector<kernels::cpu::NativeFmt> fmt_;
 };
 
@@ -279,6 +292,8 @@ struct WorkerConfig {
     std::function<void(uint64_t& ram_free, uint64_t& vram_free)> memory;
     /// Optional: the RAM and VRAM the slice a Hold loaded takes (reported in HoldOk).
     std::function<void(uint64_t& ram_used, uint64_t& vram_used)> slice_bytes;
+    /// Optional: whether (layer, expert) is computed by `accel` (reported in HoldOk: the two places' speeds differ).
+    std::function<bool(int64_t layer, int64_t expert)> on_device;
     /// Optional: called when a host's connection ends, so a worker can give back the slice that host's Hold loaded (the
     /// next host's Hello then reports the memory as free, and the machine has it back while no host is connected).
     std::function<void()> on_disconnect;
@@ -369,6 +384,10 @@ public:
     double rtt_ms() const { return rtt_ms_; }
     /// Measures ms per expert for every layer (deduplicated by format) on this worker; false if unsupported or failed.
     bool bench_layers(std::vector<float>& ms_per_layer, std::string& err);
+    /// What the replies so far, this run's and those of the runs before, say about the worker's speed: its GPU's experts
+    /// (0) and its RAM's (1), from the answers' requests that only one of the two computed.  Bench times empty weights,
+    /// which an ungated expert's sparse product skips, and no GPU.
+    const SplitSpeed& speed(int place) const { return speed_[place]; }
     /// A reply is about to start, on the engine's thread: takes in a worker that has come back (a thread of this tier
     /// reconnects, has it load its experts again and compares them meanwhile) and notices one that closed.
     void between_replies();
@@ -482,6 +501,15 @@ private:
     std::vector<std::pair<int32_t, int32_t>> want_;
     BlobFn blob_;
     ChangeFn change_;
+    /// The speeds' file for this worker and this model's layout under the cache directory; "" where there is none.
+    std::string speed_path() const;
+    void load_speed();
+    void save_speed();
+    void note_speed();            ///< the reply just taken in, into speed_
+    SplitSpeed speed_[2];
+    double speed_saved_ = 0;      ///< replies counted when the file was last written
+    std::vector<uint8_t> on_gpu_;   ///< [layer * n_expert + expert]: in the worker's VRAM
+    std::vector<uint16_t> seen_;
     double slowest_ms_ = 0;       ///< the slowest reply lately (it fades): what the time limit follows
     uint64_t replies_ = 0, recomputed_ = 0, losses_ = 0;
     std::string state_, state_said_;
@@ -535,9 +563,10 @@ public:
     /// Experts of this machine the workers hold a second copy of, in this order, in the RAM the others leave free: one
     /// can then give its place here to another without having to be read from the files afterwards.  Before assign.
     void set_spares(std::vector<std::pair<int32_t, int32_t>> spares) { spares_ = std::move(spares); }
-    /// As NetExperts::assign, worker by worker, each what the ones before it do not hold.  `change` gets whether any is online.
+    /// `used`: the experts a token routes to in each layer.  As NetExperts::assign, worker by worker, each what the ones before it do not hold.  `change` gets whether any is online.
     bool assign(const std::vector<std::pair<int32_t, int32_t>>& ranked, const std::function<bool(int64_t, int64_t)>& local,
-                int64_t& held, std::string& err, NetExperts::BlobFn blob = {}, NetExperts::ChangeFn change = {});
+                int64_t& held, std::string& err, NetExperts::BlobFn blob = {}, NetExperts::ChangeFn change = {},
+                int64_t used = 8);
     void between_replies() { for (auto& w : w_) w->between_replies(); }
     void idle(const std::function<void(const std::string&)>& say);
     /// The state for the server's status when it changed: "online" or "slow" while one worker answers, else "offline".

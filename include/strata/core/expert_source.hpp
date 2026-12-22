@@ -517,6 +517,15 @@ struct ExpertDispatch {
     /// and the distinct experts behind them (neither copied nor computed)
     int64_t tail_skipped = 0;
     int64_t tail_experts = 0;
+    /// The MTP drafter's layer (-1: none) and what its missed experts may cost a request: `draft_near`: those not in this
+    /// machine's RAM copy (a network worker's, the files') are left out; `draft_keep` > 0: those every token of the window
+    /// routes at rank >= draft_keep.  Only the drafts change, and the window checks each of them with the whole model.
+    int64_t draft_layer = -1;
+    bool draft_near = false;
+    int draft_keep = 0;
+    /// The draft layer's last dispatch: when it began and ended; and its entries so far in VRAM, in the RAM, elsewhere, left out
+    std::chrono::steady_clock::time_point draft_from{}, draft_to{};
+    int64_t draft_at[4] = {0, 0, 0, 0};
     /// #588: routed (token, expert) entries the GPU computed from outside its cache in verify windows: read over PCIe
     /// (--pcie-frac, kind 1) or on another GPU (kind 2).  In neither cache_hits nor cache_refused.
     int64_t offload_entries = 0;
