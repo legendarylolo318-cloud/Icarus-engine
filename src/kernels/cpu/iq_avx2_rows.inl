@@ -60,6 +60,54 @@ inline void row_dot(const uint8_t* row, int nblocks, const block_q8_K* const* y,
     for (int t = 0; t < NT; ++t) res[t] = hsum8(accf[t]);
 }
 
+// ---- IQ2_XXS (16): row_dot's integers in the same lanes and its float order, so its bits.  A block's 32 seven-bit sign
+// indices become bytes in one register (their eighth bit by parity, as in ggml's IQ2_XS), and the grid and the scales
+// need no shuffle: row_dot<16> waits for the one shuffle port of Intel's cores.  An expert's 7168 x 1536 up rows, one
+// token, four threads: 0.281 -> 0.208 ms on a Xeon E3-1240 v5, 0.291 -> 0.222 on an i7-13620H; a gathered grid took
+// 0.225 and 0.257.
+template <int NT> STRATA_ROWS_FN
+inline void row_dot_iq2xxs(const uint8_t* row, int nblocks, const block_q8_K* const* y, float* res) {
+    static constexpr int kAt[8] = {0, 1, 4, 5, 2, 3, 6, 7};   // where _mm256_shuffle_ps leaves half h's signs
+    const __m256i m7 = _mm256_set1_epi32(0x7f), m4 = _mm256_set1_epi8(15);
+    const __m256i odd = _mm256_broadcastsi128_si256(_mm_setr_epi8(0, -128, -128, 0, -128, 0, 0, -128, -128, 0, 0, -128, 0, -128, -128, 0));
+    const __m256i spread = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+                                            2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
+    const __m256i sel = _mm256_set1_epi64x((long long) 0x8040201008040201ull);
+    const int pf = prefetch_distance();
+    __m256 accf[NT];
+    for (int t = 0; t < NT; ++t) accf[t] = _mm256_setzero_ps();
+    for (int i = 0; i < nblocks; ++i) {
+        const uint8_t* blk = row + (size_t) i * Fmt32<16>::bytes;
+        rows_ahead(blk, pf);
+        const uint8_t* q = blk + 2;   // half h: four grid indices, then 4 x 7 sign bits and the scale
+        const __m256i w = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_loadu_ps((const float*) q), _mm256_loadu_ps((const float*) (q + 32)), 0xdd));
+        __m256i s = _mm256_or_si256(
+            _mm256_or_si256(_mm256_and_si256(w, m7), _mm256_and_si256(_mm256_slli_epi32(w, 1), _mm256_slli_epi32(m7, 8))),
+            _mm256_or_si256(_mm256_and_si256(_mm256_slli_epi32(w, 2), _mm256_slli_epi32(m7, 16)),
+                            _mm256_and_si256(_mm256_slli_epi32(w, 3), _mm256_slli_epi32(m7, 24))));
+        s = _mm256_or_si256(s, _mm256_shuffle_epi8(odd, _mm256_and_si256(_mm256_xor_si256(s, _mm256_srli_epi16(s, 4)), m4)));
+        alignas(32) uint32_t signs[8];
+        _mm256_store_si256((__m256i*) signs, s);
+        __m256i acci[NT];
+        for (int t = 0; t < NT; ++t) acci[t] = _mm256_setzero_si256();
+        for (int h = 0; h < 8; ++h) {
+            const __m256i bits = _mm256_shuffle_epi8(_mm256_set1_epi32((int) signs[kAt[h]]), spread);
+            const __m256i neg = _mm256_cmpeq_epi8(_mm256_and_si256(bits, sel), sel);
+            const __m256i g = xxs_grid(q + (ptrdiff_t) h * 8);
+            const __m256i sc = _mm256_set1_epi32((int) xxs_scales.v[q[(ptrdiff_t) h * 8 + 7] >> 4]);
+            for (int t = 0; t < NT; ++t) {
+                const __m256i yv = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(y[t][i].qs + (ptrdiff_t) h * 32));
+                const __m256i ys = _mm256_sub_epi8(_mm256_xor_si256(yv, neg), neg);
+                acci[t] = madd_add(acci[t], _mm256_maddubs_epi16(g, ys), sc);
+            }
+        }
+        const float dx = h2f(u16(blk)) * Fmt32<16>::K;
+        for (int t = 0; t < NT; ++t)
+            accf[t] = _mm256_fmadd_ps(_mm256_set1_ps(dx * y[t][i].d), _mm256_cvtepi32_ps(acci[t]), accf[t]);
+    }
+    for (int t = 0; t < NT; ++t) res[t] = hsum8(accf[t]);
+}
+
 // The (block k0, block k0 + 1) sums of tokens t and t + 1 (8 int32 lanes each: e, o, e2, o2) in one go:
 // [token t's even, its odd, token t + 1's even, its odd] (exact).
 STRATA_ROWS_FN inline __m128 pair_sums2(__m256i e, __m256i o, __m256i e2, __m256i o2) {
@@ -457,6 +505,7 @@ inline void row_dot_q3k(const uint8_t* row, int nblocks, const block_q8_K* const
 template <int TY, int NT> STRATA_ROWS_FN
 inline void row_dot_any(const uint8_t* row, int nblocks, const block_q8_K* const* y, float* res) {
     if constexpr (TY == 17)      row_dot_iq2xs<NT>(row, nblocks, y, res);
+    else if constexpr (TY == 16) row_dot_iq2xxs<NT>(row, nblocks, y, res);
     else if constexpr (TY == 12) row_dot_q45k<false, NT>(row, nblocks, y, res);
     else if constexpr (TY == 13) row_dot_q45k<true, NT>(row, nblocks, y, res);
     else if constexpr (TY == 14) row_dot_q6k<NT>(row, nblocks, y, res);

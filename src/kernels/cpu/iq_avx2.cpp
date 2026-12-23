@@ -223,6 +223,18 @@ template <> struct Fmt32<16> {   // IQ2_XXS: d, qs[32] u16
     }
 };
 
+// IQ2_XXS's lookups without the shuffle port: a 32-value half's four grid entries as broadcast loads and blends, and
+// its scale (2 k + 1 in every 16-bit lane) as one broadcast load.
+inline __m256i xxs_grid(const uint8_t* q) {
+    const auto at = [](uint8_t i) { return _mm256_set1_epi64x((long long) iq2xxs_grid[i]); };
+    return _mm256_blend_epi32(_mm256_blend_epi32(at(q[0]), at(q[1]), 0x0c), _mm256_blend_epi32(at(q[2]), at(q[3]), 0xc0), 0xf0);
+}
+struct XxsScales {
+    uint32_t v[16];
+    constexpr XxsScales() : v{} { for (uint32_t i = 0; i < 16; ++i) v[i] = (2 * i + 1) * 0x10001u; }
+};
+static constexpr XxsScales xxs_scales{};
+
 template <> struct Fmt32<17> {   // IQ2_XS: d, qs[32] u16 (9-bit grid index + 7-bit sign index), scales[8]
     static constexpr int bytes = 74;
     static constexpr float K = 0.125f;

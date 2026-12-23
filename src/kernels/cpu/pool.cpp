@@ -714,9 +714,9 @@ void ExpertPool::drain(int id, ExpertScratch& scratch, uint32_t epoch) {
         } else if (mode_ >= 5) {
             // plan v0.3 P6: native layers, 5 = gate/up rows, 6 = down rows
             const int per = (int) (mode_ == 5 ? nfmt_->n_ff : nfmt_->n_embd);
-            int64_t unit = 1;   // whole tiles where an expert's down matrix is by columns (NativeFmt::d_sparse)
+            int64_t unit = 1;   // an expert's down matrix by columns (NativeFmt::d_sparse): the rows computed at once
             for (int64_t e = 0; mode_ == 6 && e < mrows_ / per; ++e)
-                if (mjobs_[e].fmt != nullptr && mjobs_[e].fmt->d_sparse) unit = kSparseTile;
+                if (mjobs_[e].fmt != nullptr && mjobs_[e].fmt->d_sparse) unit = sparse_unit();
             const int64_t g0 = mrows_ / unit * (int64_t) i / mtasks_ * unit, g1 = mrows_ / unit * (int64_t) (i + 1) / mtasks_ * unit;
             for (int64_t r = g0; r < g1;) {
                 const int e = (int) (r / per), r0 = (int) (r % per);
@@ -798,7 +798,7 @@ void ExpertPool::dep_task(int i) {
         while (d.quant.load(std::memory_order_acquire) != 2) _mm_pause();
     }
     const int h = (int) f.n_embd;
-    const int unit = f.d_sparse ? kSparseTile : 1;   // whole tiles
+    const int unit = f.d_sparse ? sparse_unit() : 1;
     const int r0 = (int) ((int64_t) (h / unit) * p / dep_k_dn_) * unit, r1 = (int) ((int64_t) (h / unit) * (p + 1) / dep_k_dn_) * unit;
     if (q2) {
         const ActQ* a2[MAXT];

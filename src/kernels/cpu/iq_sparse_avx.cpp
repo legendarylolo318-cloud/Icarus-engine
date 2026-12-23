@@ -3,10 +3,14 @@
 // src/kernels/cpu/iq_sparse_avx.cpp - an ungated expert's down product by columns (iq_pack.hpp, d_sparse), in AVX1 +
 // SSE4.1: the columns whose activation is zero are never read.
 //
-// A tile is 64 output rows: 24 bytes for each of the n columns (three bits a weight), then 32 bytes of scales for each
-// 32 columns (four bits a row), then 64 floats for each 256 columns.  A column's 48 nibbles are rows 0-15, 16-31 and
-// 32-47, magnitude | sign << 2, and their top bits are the same three bits of rows 48-63.  The products 8, 25 and 43
-// times an activation are at most 43 * 127 = 5461, so six columns fit 16 bits.
+// A tile is 256 output rows: 96 bytes for each of the n columns (three bits a weight), then 128 bytes of scales for each
+// 32 columns (four bits a row), then 256 floats for each 256 columns.  A column is two cache lines at most, all of whose
+// rows some thread wants: with tiles of 64 rows, 24 bytes, most of each line read was another column's, and what bounds
+// this is the memory (Xeon E3-1240 v5, DDR4 in one and two channels: 0.176 -> 0.113 ms an expert of 1536 x 7168).
+// A tile's rows are four parts of 64: parts 0, 1 are a column's first 48 bytes (16 of part 0, 16 of part 1, 8, 8), parts
+// 2, 3 its last.  A part's 24 bytes are 48 nibbles, rows 0-15, 16-31 and 32-47, magnitude | sign << 2, whose top bits
+// are the same three bits of rows 48-63.  The products 8, 25 and 43 times an activation are at most 43 * 127 = 5461, so
+// six columns fit 16 bits.  iq_sparse_avx2.cpp computes two parts at once.
 #include "strata/kernels/cpu/iq_pack.hpp"
 
 #include "ggml.h"
@@ -53,11 +57,13 @@ int active_columns(const void* vy, int n, uint16_t* cols, uint16_t* ends) {
     return c;
 }
 
-void sparse_tile(const uint8_t* tile, int n, const void* vy, const uint16_t* cols, const uint16_t* ends, int count,
-                 float* out) {
+void sparse_64_avx(const uint8_t* tile, int part, int n, const void* vy, const uint16_t* cols, const uint16_t* ends,
+                   int count, float* out) {
     const block_q8_K* y = (const block_q8_K*) vy;
-    const uint8_t* sc = tile + (size_t) n * 24;
-    const float* d = (const float*) (sc + (size_t) (n / 32) * 32);
+    const uint8_t* sc = tile + (size_t) n * 96 + (size_t) part * 32;
+    const float* d = (const float*) (tile + (size_t) n * 96 + (size_t) (n / 32) * 128) + (size_t) part * 64;
+    const uint8_t* col = tile + (size_t) (part / 2) * 48;
+    const size_t at16 = (size_t) (part % 2) * 16, at8 = 32 + (size_t) (part % 2) * 8;
     const __m128i m = _mm_set1_epi8(15), b3 = _mm_set1_epi8(8);
     const __m128i mags = _mm_setr_epi16(8, 25, 43, 0, -8, -25, -43, 0), low = _mm_set1_epi16(255);
     __m256 total[8];
@@ -73,12 +79,15 @@ void sparse_tile(const uint8_t* tile, int n, const void* vy, const uint16_t* col
                 __m128i acc[8];
                 for (__m128i& a : acc) a = _mm_setzero_si128();
                 for (; c < end; ++c) {
-                    if (c + 12 < count) _mm_prefetch((const char*) (tile + (size_t) cols[c + 12] * 24), _MM_HINT_T0);
-                    const uint8_t* w = tile + (size_t) cols[c] * 24;
+                    if (c + 12 < count) {
+                        _mm_prefetch((const char*) (col + (size_t) cols[c + 12] * 96), _MM_HINT_T0);
+                        _mm_prefetch((const char*) (col + (size_t) cols[c + 12] * 96 + 47), _MM_HINT_T0);
+                    }
+                    const uint8_t* w = col + (size_t) cols[c] * 96;
                     const __m128i p = _mm_mullo_epi16(mags, _mm_set1_epi16(y[i].qs[cols[c] % 256]));
                     const __m128i pl = _mm_and_si128(p, low), ph = _mm_srli_epi16(p, 8);
                     const __m128i tl = _mm_packus_epi16(pl, pl), th = _mm_packus_epi16(ph, ph);
-                    const __m128i v = _mm_loadu_si128((const __m128i*) w), u = _mm_loadl_epi64((const __m128i*) (w + 16));
+                    const __m128i v = _mm_loadu_si128((const __m128i*) (w + at16)), u = _mm_loadl_epi64((const __m128i*) (w + at8));
                     const __m128i r0 = _mm_and_si128(v, m), r1 = _mm_and_si128(_mm_srli_epi16(v, 4), m);
                     const __m128i r2 = _mm_unpacklo_epi8(_mm_and_si128(u, m), _mm_and_si128(_mm_srli_epi16(u, 4), m));
                     const __m128i r3 = _mm_or_si128(_mm_srli_epi16(_mm_and_si128(r0, b3), 3),
@@ -91,13 +100,13 @@ void sparse_tile(const uint8_t* tile, int n, const void* vy, const uint16_t* col
                     };
                     put(0, r0); put(1, r1); put(2, r2); put(3, r3);
                 }
-                flush(acc, sc + (size_t) s * 32, sum);
+                flush(acc, sc + (size_t) s * 128, sum);
             }
         }
         const __m256 yd = _mm256_set1_ps(y[i].d);
         for (int g = 0; g < 8; ++g) {
             const __m256 v = _mm256_cvtepi32_ps(_mm256_insertf128_si256(_mm256_castsi128_si256(sum[2 * g]), sum[2 * g + 1], 1));
-            total[g] = _mm256_add_ps(total[g], _mm256_mul_ps(_mm256_mul_ps(_mm256_loadu_ps(d + (size_t) i * 64 + (size_t) g * 8), yd), v));
+            total[g] = _mm256_add_ps(total[g], _mm256_mul_ps(_mm256_mul_ps(_mm256_loadu_ps(d + (size_t) i * 256 + (size_t) g * 8), yd), v));
         }
     }
     for (int g = 0; g < 8; ++g) _mm256_storeu_ps(out + (ptrdiff_t) g * 8, _mm256_mul_ps(total[g], _mm256_set1_ps(0.125f)));

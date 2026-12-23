@@ -177,6 +177,17 @@ int main(int argc, char** argv) {
                         ggml_type_name((ggml_type) q.gu), ggml_type_name((ggml_type) q.down), nt, eg, ed,
                         (double) p.bytes / (double) f.bytes);
         }
+        if (p.d_sparse) {   // whichever rows a thread takes, and so whichever kernel, the same bits
+            std::vector<float> whole((size_t) N), cut((size_t) N);
+            float *wp = whole.data(), *cp = cut.data();
+            cpu::native_down_rows(p, pb, hp, 1, &wp, 0, N);
+            for (const int step : {64, 192, 100}) {
+                for (int r = 0; r < N; r += step) cpu::native_down_rows(p, pb, hp, 1, &cp, r, std::min(N, r + step));
+                const bool ok = std::memcmp(wp, cp, (size_t) N * sizeof(float)) == 0;
+                good = good && ok;
+                std::printf("%s ungated down rows in ranges of %d: %s\n", ok ? "PASS" : "FAIL", step, ok ? "the same bits" : "other bits");
+            }
+        }
         if (bench) {
             const auto ms = [&](const cpu::NativeFmt& u, const uint8_t* b) {
                 float *gp = g.data(), *dp = d.data();

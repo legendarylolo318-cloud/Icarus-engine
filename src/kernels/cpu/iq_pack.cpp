@@ -99,34 +99,37 @@ void pack_row(int t, int n, int W, const void* src, void* dst) {
     }
 }
 
-size_t sparse_tile_bytes(int n) { return (size_t) n * 24 + (size_t) (n / 32) * 32 + (size_t) (n / 256) * kSparseTile * 4; }
-// 64 IQ2_XXS rows to a tile (iq_sparse_avx.cpp)
+size_t sparse_tile_bytes(int n) { return (size_t) n * 96 + (size_t) (n / 32) * 128 + (size_t) (n / 256) * kSparseTile * 4; }
+// kSparseTile IQ2_XXS rows to a tile (iq_sparse_avx.cpp)
 void pack_tile(int n, const uint8_t* src, size_t srow, uint8_t* dst) {
     std::memset(dst, 0, sparse_tile_bytes(n));
-    uint8_t* sc = dst + (size_t) n * 24;
-    float* d = (float*) (sc + (size_t) (n / 32) * 32);
+    uint8_t* sc = dst + (size_t) n * 96;
+    float* d = (float*) (sc + (size_t) (n / 32) * 128);
     for (int r = 0; r < kSparseTile; ++r) {
         const block_iq2_xxs* x = (const block_iq2_xxs*) (src + (size_t) r * srow);
+        const int part = r / 64, q64 = r % 64, k = r % 16;
+        // of a column's 96 bytes: this part's 16 bytes of nibbles, and its 8
+        const size_t lo = (size_t) (part / 2 * 48 + part % 2 * 16 + k), hi = (size_t) (part / 2 * 48 + 32 + part % 2 * 8 + k / 2);
         for (int i = 0; i < n / 256; ++i) {
             d[i * kSparseTile + r] = ggml_fp16_to_fp32(x[i].d);
             for (int b = 0; b < 8; ++b) {
                 const uint8_t* q = (const uint8_t*) x[i].qs + (size_t) b * 8;
                 uint32_t m;
                 std::memcpy(&m, q + 4, 4);
-                // rows 0-15 in the low nibbles of 16 bytes, 16-31 in the high ones, and so on
-                sc[(size_t) (i * 8 + b) * 32 + (size_t) (r / 32 * 16 + r % 16)] |= (uint8_t) ((m >> 28) << (r / 16 % 2 * 4));
+                // rows 0-15 of a part in the low nibbles of 16 bytes, 16-31 in the high ones, and so on
+                sc[(size_t) (i * 8 + b) * 128 + (size_t) (part * 32 + q64 / 32 * 16 + k)] |= (uint8_t) ((m >> 28) << (q64 / 16 % 2 * 4));
                 for (int o = 0; o < 4; ++o) {
                     uint8_t g[8];
                     std::memcpy(g, &iq2xxs_grid[q[o]], 8);
                     const uint8_t signs = ksigns_iq2xs[m >> 7 * o & 127];
                     for (int j = 0; j < 8; ++j) {
-                        uint8_t* c = dst + (size_t) (i * 256 + b * 32 + o * 8 + j) * 24;
-                        const int v = mag2(g[j]) | (signs >> j & 1) << 2, k = r % 16;
-                        if (r < 32) c[k] |= (uint8_t) (v << (r / 16 * 4));
-                        else if (r < 48) c[16 + k / 2] |= (uint8_t) (v << (k % 2 * 4));
+                        uint8_t* c = dst + (size_t) (i * 256 + b * 32 + o * 8 + j) * 96;
+                        const int v = mag2(g[j]) | (signs >> j & 1) << 2;
+                        if (q64 < 32) c[lo] |= (uint8_t) (v << (q64 / 16 * 4));
+                        else if (q64 < 48) c[hi] |= (uint8_t) (v << (k % 2 * 4));
                         else {
-                            c[k] |= (uint8_t) ((v & 1) << 3 | (v >> 1 & 1) << 7);
-                            c[16 + k / 2] |= (uint8_t) ((v >> 2) << (k % 2 * 4 + 3));
+                            c[lo] |= (uint8_t) ((v & 1) << 3 | (v >> 1 & 1) << 7);
+                            c[hi] |= (uint8_t) ((v >> 2) << (k % 2 * 4 + 3));
                         }
                     }
                 }
@@ -180,20 +183,27 @@ void iq_pack_rows(int type, const uint8_t* w, size_t row_bytes, int n, const voi
     (cpu_avx2_ok() ? iq_pack::rows_avx2 : iq_pack::rows_avx)(kind(type), w, row_bytes, n, act, nt, out, r0, r1);
 }
 
+int sparse_unit() noexcept { return cpu_avx2_ok() ? 128 : 64; }
+
 void iq_pack_down_sparse(const uint8_t* w, size_t row_bytes, int n, const void* const* hq, int nt, float* const* out,
                          int r0, int r1) {
     thread_local uint16_t cols[kNativeMaxFF], ends[kNativeMaxFF / 32];
+    const bool wide = cpu_avx2_ok();
     for (int t = 0; t < nt; ++t) {
         const int count = iq_pack::active_columns(hq[t], n, cols, ends);
-        for (int r = r0 / kSparseTile * kSparseTile; r < r1; r += kSparseTile) {
-            const uint8_t* tile = w + (size_t) r * row_bytes;
-            if (r >= r0 && r + kSparseTile <= r1) {
-                iq_pack::sparse_tile(tile, n, hq[t], cols, ends, count, out[t] + r);
+        for (int r = r0 / 64 * 64; r < r1;) {
+            const uint8_t* tile = w + (size_t) (r / kSparseTile * kSparseTile) * row_bytes;
+            const int part = r % kSparseTile / 64;
+            if (wide && part % 2 == 0 && r >= r0 && r + 128 <= r1) {
+                iq_pack::sparse_128_avx2(tile, part / 2, n, hq[t], cols, ends, count, out[t] + r);
+                r += 128;
                 continue;
             }
-            float part[kSparseTile];   // a range that ends inside a tile
-            iq_pack::sparse_tile(tile, n, hq[t], cols, ends, count, part);
-            for (int q = std::max(r, r0); q < std::min(r + kSparseTile, r1); ++q) out[t][q] = part[q - r];
+            float some[64];   // a range that ends inside these rows
+            const bool whole = r >= r0 && r + 64 <= r1;
+            iq_pack::sparse_64_avx(tile, part, n, hq[t], cols, ends, count, whole ? out[t] + r : some);
+            for (int q = std::max(r, r0); !whole && q < std::min(r + 64, r1); ++q) out[t][q] = some[q - r];
+            r += 64;
         }
     }
 }

@@ -837,8 +837,87 @@ void row_dot_iq3s_u(const uint8_t* row, const uint8_t* end, int nblocks, const b
     for (int t = 0; t < nt; ++t) res[t] = hsum8(acc[t]);
 }
 
+// IQ2_XXS for NT tokens straight from the row: a half block's 16 sign bytes at once (each 7-bit field's 8th bit is its
+// parity, by pshufb), the grid by load + blend, and no unpacked block on the stack between the row and the sums.  The
+// same integer sums and the same float order as dot_unpacked_iq_block, so the same bits.
+// E5-2680 v2, 18 threads, a 7168 x 1536 up part: 0.34 -> 0.27 ms at two tokens; at one, ggml-cpu's dot (0.17 ms) is as
+// fast and stays (kq128_on).
+struct Iq2xxsScales {
+    alignas(64) uint32_t v[16];
+    constexpr Iq2xxsScales() : v{} {
+        for (uint32_t i = 0; i < 16; ++i) v[i] = (2 * i + 1) * 0x10001u;
+    }
+};
+inline constexpr Iq2xxsScales kIq2xxsScales{};
+
+inline __m128i iq2xxs_grid_pair(uint8_t a, uint8_t b) {
+    const __m128d lo = _mm_loaddup_pd(reinterpret_cast<const double*>(&iq2xxs_grid[a]));
+    const __m128d hi = _mm_loaddup_pd(reinterpret_cast<const double*>(&iq2xxs_grid[b]));
+    return _mm_castpd_si128(_mm_blend_pd(lo, hi, 2));
+}
+
+template <int NT>
+void row_dot_iq2xxs_direct(const uint8_t* row, const uint8_t* end, int nblocks, const block_q8_K* const* y, int pf,
+                           float* res) {
+    const __m128i m7 = _mm_set1_epi32(0x7f);
+    const __m128i m4 = _mm_set1_epi8(15);
+    const __m128i parity = _mm_setr_epi8(0, -128, -128, 0, -128, 0, 0, -128, -128, 0, 0, -128, 0, -128, -128, 0);
+    const __m128i byte01 = _mm_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1);
+    const __m128i byte23 = _mm_setr_epi8(2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
+    const __m128i bit = _mm_set1_epi64x((long long) 0x8040201008040201ull);
+    __m256 acc[NT];
+    for (int t = 0; t < NT; ++t) acc[t] = _mm256_setzero_ps();
+    const block_iq2_xxs* x = reinterpret_cast<const block_iq2_xxs*>(row);
+    for (int i = 0; i < nblocks; ++i) {
+        prefetch_ahead(reinterpret_cast<const uint8_t*>(&x[i]), end, pf);
+        const uint8_t* q = reinterpret_cast<const uint8_t*>(x[i].qs);
+        alignas(16) uint32_t signs[8];
+        for (int h = 0; h < 2; ++h) {
+            const __m128i w = _mm_castps_si128(_mm_shuffle_ps(_mm_loadu_ps(reinterpret_cast<const float*>(q + 32 * h)),
+                                                              _mm_loadu_ps(reinterpret_cast<const float*>(q + 32 * h + 16)),
+                                                              0xdd));
+            const __m128i f01 = _mm_or_si128(_mm_and_si128(w, m7),
+                                             _mm_and_si128(_mm_slli_epi32(w, 1), _mm_slli_epi32(m7, 8)));
+            const __m128i f23 = _mm_or_si128(_mm_and_si128(_mm_slli_epi32(w, 2), _mm_slli_epi32(m7, 16)),
+                                             _mm_and_si128(_mm_slli_epi32(w, 3), _mm_slli_epi32(m7, 24)));
+            const __m128i f = _mm_or_si128(f01, f23);
+            const __m128i odd = _mm_shuffle_epi8(parity, _mm_and_si128(_mm_xor_si128(f, _mm_srli_epi16(f, 4)), m4));
+            _mm_store_si128(reinterpret_cast<__m128i*>(signs + 4 * h), _mm_or_si128(f, odd));
+        }
+        __m128i s0[NT], s1[NT];
+        for (int t = 0; t < NT; ++t) s0[t] = s1[t] = _mm_setzero_si128();
+        for (int g = 0; g < 8; ++g) {
+            const uint8_t* p = q + 8 * g;
+            const __m128i sb = _mm_castps_si128(_mm_broadcast_ss(reinterpret_cast<const float*>(&signs[g])));
+            const __m128i sc = _mm_castps_si128(
+                _mm_broadcast_ss(reinterpret_cast<const float*>(&kIq2xxsScales.v[p[7] >> 4])));
+            const __m128i n0 = _mm_cmpeq_epi8(_mm_and_si128(_mm_shuffle_epi8(sb, byte01), bit), bit);
+            const __m128i n1 = _mm_cmpeq_epi8(_mm_and_si128(_mm_shuffle_epi8(sb, byte23), bit), bit);
+            const __m128i g0 = iq2xxs_grid_pair(p[0], p[1]);
+            const __m128i g1 = iq2xxs_grid_pair(p[2], p[3]);
+            for (int t = 0; t < NT; ++t) {
+                const int8_t* a = y[t][i].qs + 32 * g;
+                const __m128i a0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a));
+                const __m128i a1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + 16));
+                const __m128i d0 = _mm_maddubs_epi16(g0, _mm_sub_epi8(_mm_xor_si128(a0, n0), n0));
+                const __m128i d1 = _mm_maddubs_epi16(g1, _mm_sub_epi8(_mm_xor_si128(a1, n1), n1));
+                s0[t] = _mm_add_epi32(s0[t], _mm_madd_epi16(d0, sc));
+                s1[t] = _mm_add_epi32(s1[t], _mm_madd_epi16(d1, sc));
+            }
+        }
+        const float wd = h2f(x[i].d);
+        for (int t = 0; t < NT; ++t)
+            acc[t] = _mm256_add_ps(_mm256_mul_ps(_mm256_set1_ps(wd * y[t][i].d), cvt_i32x8_ps(s0[t], s1[t])), acc[t]);
+    }
+    for (int t = 0; t < NT; ++t) res[t] = 0.125f * hsum8(acc[t]);
+}
+
 void row_dot_iq2xxs_u(const uint8_t* row, const uint8_t* end, int nblocks, const block_q8_K* const* y, int nt, int pf,
                       float* res) {
+    if (nt == 1) return row_dot_iq2xxs_direct<1>(row, end, nblocks, y, pf, res);
+    if (nt == 2) return row_dot_iq2xxs_direct<2>(row, end, nblocks, y, pf, res);
+    if (nt == 3) return row_dot_iq2xxs_direct<3>(row, end, nblocks, y, pf, res);
+    if (nt == 4) return row_dot_iq2xxs_direct<4>(row, end, nblocks, y, pf, res);
     __m256 acc[kKqMaxT];
     for (int t = 0; t < nt; ++t) acc[t] = _mm256_setzero_ps();
     const block_iq2_xxs* x = reinterpret_cast<const block_iq2_xxs*>(row);

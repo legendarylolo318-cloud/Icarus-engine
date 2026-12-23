@@ -65,8 +65,8 @@ struct NativeFmt {
     bool no_gate = false;
     /// The gate/up rows, the down rows, with their codebook entries written out (iq_pack.hpp), gu_row / d_row apart.
     bool gu_packed = false, d_packed = false;
-    /// The down matrix of an ungated expert by columns, in tiles of 64 rows (iq_pack_down_sparse): d_row is a row's
-    /// share of its tile, and the rows are computed a whole tile at a time.
+    /// The down matrix of an ungated expert by columns, in tiles of 256 rows (iq_pack_down_sparse): d_row is a row's
+    /// share of its tile, and the rows are computed sparse_unit() at a time.
     bool d_sparse = false;
     size_t sc_off = 0;
     float p2[3][4] = {};
