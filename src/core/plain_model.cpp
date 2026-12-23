@@ -5601,6 +5601,7 @@ bool PlainModel::forward_run(const int32_t* tokens, int64_t n, int64_t pos, int3
 bool PlainModel::stage_forward(const int32_t* tokens, int T, int64_t pos, const float* hand_in, std::string& err,
                                bool defer) {
     auto part = std::chrono::steady_clock::now();
+    const auto entered = part;
     if (!settle_window(err)) return false;
     if (T == 1) tier_stats_part("the last round's swaps", part);
     hold_moves(true);
@@ -5637,6 +5638,7 @@ bool PlainModel::stage_forward(const int32_t* tokens, int T, int64_t pos, const 
         err = std::string("plain model: the window: ") + strata::gpu::last_error();
         return false;
     }
+    tier_stats_window(T, entered, t0);
     res_count();
     const double win_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (timing) step_form_.timed(win_ms, "icarus plain", "the decode windows");

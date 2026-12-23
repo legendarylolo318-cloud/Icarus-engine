@@ -13,6 +13,7 @@
 #define STRATA_DEVICE_ARCH_TAG_TU xe_glm5
 #include "strata/kernels/device_arch_tag.hpp"
 #include "strata/kernels/rows_cols.hpp"
+#include "lane_xor.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -229,7 +230,9 @@ void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, i
     if (n_expert <= 0 || k <= 0 || k > WARP || k > n_expert)
         throw core::DeviceError("glm5_router_sigmoid: " + std::to_string(k) + " of " + std::to_string(n_expert) +
                                 " experts (at most 32 picks)");
-    const auto event = queue_for(stream).parallel_for(
+    // HELD > 0: each lane's scores as HELD values in registers.  Indexed by a loop the compiler does not unroll they lived
+    // in the lanes' stack, read again in each of the k passes (512 experts, 10 picks on an RX 9070 XT: some 90 us).
+    const auto launch = [&]<int HELD>() { return queue_for(stream).parallel_for(
         sycl::nd_range<1>((size_t) n_tokens * WARP, WARP), [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(WARP)]] {
             const sycl::sub_group sg = it.get_sub_group();
             const int t = (int) it.get_group(0), lane = (int) sg.get_local_linear_id();
@@ -243,7 +246,14 @@ void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, i
             const bool held = n_expert <= kHeld * WARP;
             float own[kHeld];
             auto biased = [=](int e) { return (bias_on_logits ? l[e] : score(l[e])) + bias[e]; };
-            if (held)
+            float kept[HELD > 0 ? HELD : 1];
+            if constexpr (HELD > 0) {
+                #pragma unroll
+                for (int j = 0; j < HELD; ++j) kept[j] = l[lane + j * WARP];
+                #pragma unroll
+                for (int j = 0; j < HELD; ++j)
+                    kept[j] = (bias_on_logits ? kept[j] : score(kept[j])) + bias[lane + j * WARP];
+            } else if (held)
                 for (int e = lane, j = 0; e < n_expert; e += WARP, ++j) own[j] = biased(e);
             // pass i: the best below pass i - 1's pick in the order (larger biased score, then lower index)
             float pv = INFINITY, mine = 0.0f;
@@ -251,15 +261,29 @@ void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, i
             for (int i = 0; i < k; ++i) {
                 float bv = -INFINITY;
                 int bi = n_expert;
-                for (int e = lane; e < n_expert; e += WARP) {
+                if constexpr (HELD > 0) {
+                    #pragma unroll
+                    for (int j = 0; j < HELD; ++j) {
+                        const float v = kept[j];
+                        const int e = lane + j * WARP;
+                        const bool take = (v < pv || (v == pv && e > pi)) && (v > bv || (v == bv && e < bi));
+                        bv = take ? v : bv;
+                        bi = take ? e : bi;
+                    }
+                } else for (int e = lane; e < n_expert; e += WARP) {
                     const float v = held ? own[e / WARP] : biased(e);
                     if ((v < pv || (v == pv && e > pi)) && (v > bv || (v == bv && e < bi))) { bv = v; bi = e; }
                 }
-                for (int off = WARP / 2; off > 0; off >>= 1) {
-                    const float ov = sycl::permute_group_by_xor(sg, bv, off);
-                    const int oi = sycl::permute_group_by_xor(sg, bi, off);
+                const auto meet = [&]<int OFF>() {
+                    const float ov = lane_xor<OFF>(sg, bv);
+                    const int oi = lane_xor<OFF>(sg, bi);
                     if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
-                }
+                };
+                meet.template operator()<16>();
+                meet.template operator()<8>();
+                meet.template operator()<4>();
+                meet.template operator()<2>();
+                meet.template operator()<1>();
                 if (lane == i) {
                     mine = score(l[bi]);
                     ids[(size_t) t * k + i] = bi;
@@ -273,7 +297,10 @@ void glm5_router_sigmoid(const float* logits, const float* bias, int n_tokens, i
                 div = sycl::fmax(sum, 6.103515625e-05f);   // 2**-14, as llama.cpp
             }
             if (lane < k) weights[(size_t) t * k + lane] = mine / div * scale;
-        });
+        }); };
+    const auto event = n_expert == 16 * WARP  ? launch.template operator()<16>()
+                       : n_expert == 8 * WARP ? launch.template operator()<8>()
+                                              : launch.template operator()<0>();
     sync_if_needed(stream, event, "glm5_router_sigmoid");
 }
 

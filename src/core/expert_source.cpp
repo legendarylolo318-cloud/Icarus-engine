@@ -4157,8 +4157,9 @@ struct TierStats {
         std::vector<int64_t> last;                                      // layers each worker's compute was the longest
         std::vector<double> each;                                       // each worker's compute, ms
         double most = 0, wire = 0;   // ms: each layer's longest compute, and what the helpers took beyond it where they ended last
+        double ready = 0, lead = 0, tail = 0;   // ms: before the launch, to the first MoE layer, after the last
     } by[kWidths];
-    Clock::time_point win_last{};
+    Clock::time_point win_last{}, win_first{};
     int64_t win_layer = -2;
     int64_t win_tok = 0;
 };
@@ -4179,6 +4180,15 @@ void route_dump(int64_t layer, const int32_t* ids, int64_t n_tok, int64_t k, con
     if (rows) std::fwrite(x, 4, (size_t) (n_tok * width), f);
 }
 }  // namespace
+
+void tier_stats_window(int64_t n_tok, std::chrono::steady_clock::time_point start, std::chrono::steady_clock::time_point launch) {
+    TierStats& t = tier_stats();
+    if (!t.on || n_tok < 1 || n_tok > TierStats::kWidths || t.win_tok != n_tok || t.win_first < launch) return;
+    TierStats::Width& w = t.by[n_tok - 1];
+    w.ready += ms_between(start, launch);
+    w.lead += ms_between(launch, t.win_first);
+    w.tail += ms_between(t.win_last, TierStats::Clock::now());
+}
 
 void tier_stats_part(const char* part, std::chrono::steady_clock::time_point& from) {
     TierStats& t = tier_stats();
@@ -4253,6 +4263,9 @@ std::string tier_stats_widths(int64_t n_layers) {
                 out += b;
             }
             std::snprintf(b, sizeof b, "; the layers' longest %.1f, their way %.1f ms", w.most / n, w.wire / n);
+            out += b;
+            std::snprintf(b, sizeof b, "; before the launch %.2f, to the first experts %.2f, after the last %.2f ms", w.ready / n, w.lead / n,
+                          w.tail / n);
             out += b;
             for (size_t j = 0; j < w.each.size(); ++j) {
                 std::snprintf(b, sizeof b, "%s%.1f", j == 0 ? ", their compute " : " ", w.each[j] / n);
@@ -4844,6 +4857,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     const auto c4 = std::chrono::steady_clock::now();
     pt("ran");
     if (wide != nullptr) {
+        if (d.layers == 0) ts.win_first = c0;
         wide->prep += ms_between(c0, c3);
         wide->run += ms_between(c3, own_end);
         wide->net += ms_between(own_end, c4);

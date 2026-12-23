@@ -167,10 +167,23 @@ bool PlainModel::load_ncblock(const GgufModel& m, int64_t l, NcBlock& b, std::st
     if (b.gdp) {
         const int64_t qdim = GH * GD;
         const int64_t ch = qdim + R * (qdim + GV);
-        if (!upload_concat(m,
-                           {p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight", p + "attn_gate.weight",
-                            p + "ssm_alpha.weight", p + "ssm_beta.weight"},
-                           b.gdp_all, {&b.q, &b.k, &b.v, &b.ogate, &b.alpha, &b.beta}, err) ||
+        // one product for the block's six projections where they share a type; where only the small two have another
+        // (NemoChonk-Flash's IQ2_XXS file: IQ4_NL and BF16), one for the four large ones
+        const std::vector<std::string> big = {p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight",
+                                              p + "attn_gate.weight"};
+        const std::vector<std::string> small = {p + "ssm_alpha.weight", p + "ssm_beta.weight"};
+        const auto one_type = [&](const std::string& x, const std::string& y) {
+            const TensorInfo *a = m.find(x), *c = m.find(y);
+            return a != nullptr && c != nullptr && a->type == c->type;
+        };
+        bool ok = false;
+        if (one_type(big[0], small[0]) && one_type(big[0], small[1]))
+            ok = upload_concat(m, {big[0], big[1], big[2], big[3], small[0], small[1]}, b.gdp_all,
+                               {&b.q, &b.k, &b.v, &b.ogate, &b.alpha, &b.beta}, err);
+        else   // (ncproj's way below where the small two are quantized)
+            ok = upload_concat(m, big, b.gdp_qkvo, {&b.q, &b.k, &b.v, &b.ogate}, err) &&
+                 upload(m, small[0], b.alpha, err) && upload(m, small[1], b.beta, err);
+        if (!ok ||
             !upload(m, p + "attn_output.weight", b.o, err) ||
             !upload_f32(m, p + "ssm_conv1d.weight", (uint64_t) (ch * s.ssm_d_conv), b.conv1d, err) ||
             !upload_f32(m, p + "ssm_a.weight", (uint64_t) GH, b.a, err) ||
@@ -516,6 +529,14 @@ void PlainModel::ncproj(const W& w, const float* x, float* y, int T, bool quanti
     k::native_mmvq(w.type, w.data, g_xq_, y, w.n_in, w.n_out, T, cs);
 }
 
+// An unquantized matrix's product, a token's rows `pitch` floats after the one's before
+static void nc_row_part(const auto& w, const float* x, float* y, int64_t pitch, int T, strata::gpu::Stream cs) {
+    if (w.type == kBF16)
+        k::bf16_gemv_fp32_mmvf_multi(x, w.n_in, static_cast<const uint16_t*>(w.data), y, pitch, w.n_in, w.n_out, T, cs);
+    else
+        k::f32_gemv_fp32_mmvf_multi(x, w.n_in, static_cast<const float*>(w.data), y, pitch, w.n_in, w.n_out, T, cs);
+}
+
 void PlainModel::record_ncmqa(const NcBlock& b, int T, bool short_rows, strata::gpu::Stream cs) {
     const ModelSpec& s = spec_;
     const int64_t N = s.n_embd, NH = s.n_head, HD = s.key_length, IH = s.idx_n_head, ID = s.idx_key_length;
@@ -681,6 +702,22 @@ bool PlainModel::record_ncblock(const NcBlock& b, int64_t l, int T, uint32_t& ri
                 k::nemochonk_gdp_scan(state, g_qc_, g_kc_, g_vc_, g_gate_, g_beta_, g_o_, GH, V, R, T, cs, snaps,
                                       std::max(n_snaps, 0));
             k::nemochonk_gdp_out(g_o_, nc_gdp_proj_ + ch, b.o_norm, eps, g_oy_, GH, V, T, cs, gdp_tot);
+        } else if (b.gdp_qkvo.data != nullptr && !rows &&
+                   (b.alpha.type == kBF16 || b.alpha.type == kF32) && (b.beta.type == kBF16 || b.beta.type == kF32)) {
+            // the large projections' rows side by side, then (behind all T of them) the small ones'
+            // (each its own product: joined, their rows' sums would be added in another order)
+            const int64_t big = ch + GV, small = GH + GH * R;
+            float* const ab = nc_gdp_proj_ + (int64_t) T * big;
+            ncproj(b.gdp_qkvo, hn_, nc_gdp_proj_, T, true, cs);
+            nc_row_part(b.alpha, hn_, ab, small, T, cs);
+            nc_row_part(b.beta, hn_, ab + GH, small, T, cs);
+            k::nemochonk_gdp_conv_split(nc_gdp_proj_, big, conv, b.conv1d, g_qc_, g_kc_, g_vc_, qdim, kdim, vdim, T, cs,
+                                        csnaps, std::max(n_snaps, 0));
+            k::nemochonk_gdp_prep(g_qc_, g_kc_, ab, b.dt, b.a, (float) s.ssm_decay_min, g_gate_, ab + GH, GH, R, kL2Eps, T,
+                                  cs, small, small, g_beta_);
+            k::nemochonk_gdp_scan(state, g_qc_, g_kc_, g_vc_, g_gate_, g_beta_, g_o_, GH, V, R, T, cs, snaps,
+                                  std::max(n_snaps, 0));
+            k::nemochonk_gdp_out(g_o_, nc_gdp_proj_ + ch, b.o_norm, eps, g_oy_, GH, V, T, cs, big);
         } else {
             const std::pair<const W*, float*> projs[] = {
                 {&b.q, g_q_}, {&b.k, g_k_}, {&b.v, g_v_}, {&b.ogate, nc_ogate_}, {&b.alpha, nc_alpha_}, {&b.beta, g_beta_}};

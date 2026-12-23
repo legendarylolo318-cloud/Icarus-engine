@@ -15,6 +15,7 @@
 #include "strata/core/per_device.hpp"
 #define STRATA_DEVICE_ARCH_TAG_TU xe_bf16_gemv
 #include "strata/kernels/device_arch_tag.hpp"
+#include "lane_xor.hpp"
 #include "strata/platform/env.hpp"
 
 #include <chrono>
@@ -42,8 +43,7 @@ sycl::queue& queue_for(void* stream) {
 }
 
 inline float warp_sum(const sycl::sub_group& sg, float v) {
-    for (int off = 16; off > 0; off >>= 1) v += sycl::permute_group_by_xor(sg, v, off);
-    return v;
+    return lane_sum(sg, v);
 }
 
 // ggml-cuda mmvf: work-group size chosen for the fewest pair iterations, two ordered FMAs per pair, a warp sum, and
@@ -276,6 +276,54 @@ void dispatch_mmvf(sycl::queue& q, const float* x, int64_t ldx, const uint16_t* 
     }
 }
 
+// launch_mmvf<256, 2, true>'s sums for rows of 256 * STEPS pairs, every load of a work-item's before its sums (one
+// after the other, each step waited for its own).  RX 9070 XT, 5632 x 512: 31-38 -> 18 us, the same bits.
+template<int STEPS>
+sycl::event launch_mmvf_ahead(sycl::queue& q, const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy,
+                              int64_t n_in, int64_t n_out) {
+    constexpr int WG = 256, NT = 2;
+    return q.submit([&](sycl::handler& h) {
+        sycl::local_accessor<float, 1> partials(sycl::range<1>(NT * WARP), h);
+        h.parallel_for(sycl::nd_range<1>((size_t) n_out * WG, WG),
+                       [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(WARP)]] {
+            const sycl::sub_group sg = it.get_sub_group();
+            const int t = (int) it.get_local_id(0);
+            const size_t row = it.get_group(0);
+            const auto* weights = reinterpret_cast<const uint32_t*>(w + row * n_in);
+            if (t < WARP)
+                for (int k = 0; k < NT; ++k) partials[k * WARP + t] = 0.0f;
+            sycl::group_barrier(it.get_group());
+            uint32_t pair[STEPS];
+            sycl::float2 in[NT][STEPS];
+            #pragma unroll
+            for (int s = 0; s < STEPS; ++s) {
+                pair[s] = weights[t + s * WG];
+                #pragma unroll
+                for (int k = 0; k < NT; ++k)
+                    in[k][s] = reinterpret_cast<const sycl::float2*>(x + (size_t) k * ldx)[t + s * WG];
+            }
+            float acc[NT] = {};
+            #pragma unroll
+            for (int s = 0; s < STEPS; ++s) {
+                const float w0 = f32_from_bf16((uint16_t) pair[s]), w1 = f32_from_bf16((uint16_t) (pair[s] >> 16));
+                #pragma unroll
+                for (int k = 0; k < NT; ++k) {
+                    acc[k] = sycl::fma(w0, in[k][s].x(), acc[k]);
+                    acc[k] = sycl::fma(w1, in[k][s].y(), acc[k]);
+                }
+            }
+            for (float& a : acc) a = warp_sum(sg, a);
+            if (t % WARP == 0)
+                for (int k = 0; k < NT; ++k) partials[k * WARP + t / WARP] = acc[k];
+            sycl::group_barrier(it.get_group());
+            if (t < WARP)
+                for (int k = 0; k < NT; ++k) acc[k] = warp_sum(sg, partials[k * WARP + t]);
+            if (t == 0)
+                for (int k = 0; k < NT; ++k) y[(size_t) k * ldy + row] = acc[k];
+        });
+    });
+}
+
 // the multi-row call's kernels: the window's usual row counts with their loop fixed at compile time (upstream
 // 104a8485); rows: 4 rows a work-group
 void multi_dispatch(sycl::queue& q, const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy,
@@ -308,7 +356,10 @@ void bf16_gemv_fp32_mmvf_multi(const float* x, int64_t ldx, const uint16_t* w, f
         w == nullptr || y == nullptr || (reinterpret_cast<uintptr_t>(x) & 7u) != 0)
         throw std::invalid_argument("bf16_gemv_fp32_mmvf_multi: 1..8 rows, even n_in/ldx, aligned pointers");
     auto& q = queue_for(stream);
-    multi_dispatch(q, x, ldx, w, y, ldy, n_in, n_out, n_tok, n_out >= 64 && rows_form(q, n_in, n_out, n_tok));
+    if (n_tok == 2 && n_in == 2 * 256 * 11 && q.get_backend() == sycl::backend::ext_oneapi_hip)
+        launch_mmvf_ahead<11>(q, x, ldx, w, y, ldy, n_in, n_out);
+    else
+        multi_dispatch(q, x, ldx, w, y, ldy, n_in, n_out, n_tok, n_out >= 64 && rows_form(q, n_in, n_out, n_tok));
     if (!stream) core::Runtime::get().finish(q);
 }
 

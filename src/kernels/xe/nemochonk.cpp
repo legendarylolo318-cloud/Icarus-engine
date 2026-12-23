@@ -11,6 +11,7 @@
 #include "strata/core/runtime.hpp"
 #define STRATA_DEVICE_ARCH_TAG_TU xe_nemochonk
 #include "strata/kernels/device_arch_tag.hpp"
+#include "lane_xor.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -58,6 +59,41 @@ void nemochonk_hc_read_rms(const float* hs, const float* read_w, const float* rm
     if (n_tokens <= 0 || n_embd <= 0) return;
     constexpr int WG = 256;
     const int64_t N = n_embd;
+    constexpr int STEPS = 22;
+    if (N == (int64_t) STEPS * WG && queue_for(stream).get_backend() == sycl::backend::ext_oneapi_hip) {
+        // the sums below, in their order, every load of a work-item's before them (RX 9070 XT: 16.7 -> 9.6 us)
+        const auto event = queue_for(stream).parallel_for(
+            sycl::nd_range<1>((size_t) n_tokens * WG, WG), [=](sycl::nd_item<1> it) {
+                const int64_t t = (int64_t) it.get_group(0);
+                const int lid = (int) it.get_local_id(0);
+                const float w0 = read_w[0], w1 = read_w[1], w2 = read_w[2];
+                const float* s0 = hs + t * kHC * N;
+                const float* s1 = s0 + N;
+                const float* s2 = s1 + N;
+                float* dst = out + t * N;
+                float a[STEPS], b[STEPS], c[STEPS], m[STEPS];
+                #pragma unroll
+                for (int i = 0; i < STEPS; ++i) {
+                    const int n = lid + i * WG;
+                    a[i] = s0[n];
+                    b[i] = s1[n];
+                    c[i] = s2[n];
+                    m[i] = rms_w[n];
+                }
+                float ss = 0.0f;
+                #pragma unroll
+                for (int i = 0; i < STEPS; ++i) {
+                    a[i] = (a[i] * w0 + b[i] * w1) + c[i] * w2;
+                    ss += a[i] * a[i];
+                }
+                ss = sycl::reduce_over_group(it.get_group(), ss, sycl::plus<float>());
+                const float inv = 1.0f / sycl::sqrt(ss / (float) N + rms_eps);
+                #pragma unroll
+                for (int i = 0; i < STEPS; ++i) dst[lid + i * WG] = a[i] * inv * m[i];
+            });
+        sync_if_needed(stream, event, "nemochonk_hc_read_rms");
+        return;
+    }
     const auto event = queue_for(stream).parallel_for(
         sycl::nd_range<1>((size_t) n_tokens * WG, WG), [=](sycl::nd_item<1> it) {
             const int64_t t = (int64_t) it.get_group(0);
@@ -282,8 +318,8 @@ void nemochonk_gdp_scan(float* state, const float* q, const float* k, const floa
                                 float kv = 0.0f;
 #pragma unroll
                                 for (int r = 0; r < RPG; ++r) kv = sycl::fma(s[r], sk[kbase + r], kv);
-                                kv += sycl::permute_group_by_xor(sg, kv, 8);
-                                kv += sycl::permute_group_by_xor(sg, kv, 16);
+                                kv += lane_xor<8>(sg, kv);
+                                kv += lane_xor<16>(sg, kv);
                                 const float delta = (v[((s0 + step_l) * H + head) * V + col] - kv) * sb_arr[step_l];
 #pragma unroll
                                 for (int r = 0; r < RPG; ++r) s[r] = sycl::fma(sk[kbase + r], delta, s[r]);
@@ -292,8 +328,8 @@ void nemochonk_gdp_scan(float* state, const float* q, const float* k, const floa
                             float o = 0.0f;
 #pragma unroll
                             for (int r = 0; r < RPG; ++r) o = sycl::fma(s[r], sq[qbase + r], o);
-                            o += sycl::permute_group_by_xor(sg, o, 8);
-                            o += sycl::permute_group_by_xor(sg, o, 16);
+                            o += lane_xor<8>(sg, o);
+                            o += lane_xor<16>(sg, o);
                             if (rg == 0) out[((t0 + tl) * H + head) * V + col] = o * scale;
                         }
                         sycl::group_barrier(it.get_group());
@@ -336,8 +372,8 @@ void nemochonk_gdp_scan(float* state, const float* q, const float* k, const floa
                         float kv = 0.0f;
 #pragma unroll
                         for (int r = 0; r < RPG; ++r) kv = sycl::fma(s[r], kt[r], kv);
-                        kv += sycl::permute_group_by_xor(sg, kv, 8);
-                        kv += sycl::permute_group_by_xor(sg, kv, 16);
+                        kv += lane_xor<8>(sg, kv);
+                        kv += lane_xor<16>(sg, kv);
                         const float delta = (v[(step * H + head) * V + col] - kv) * beta[step * H + head];
 #pragma unroll
                         for (int r = 0; r < RPG; ++r) s[r] = sycl::fma(kt[r], delta, s[r]);
@@ -346,8 +382,8 @@ void nemochonk_gdp_scan(float* state, const float* q, const float* k, const floa
                     float o = 0.0f;
 #pragma unroll
                     for (int r = 0; r < RPG; ++r) o = sycl::fma(s[r], qt[r], o);
-                    o += sycl::permute_group_by_xor(sg, o, 8);
-                    o += sycl::permute_group_by_xor(sg, o, 16);
+                    o += lane_xor<8>(sg, o);
+                    o += lane_xor<16>(sg, o);
                     if (rg == 0) out[(t * H + head) * V + col] = o * scale;
                     if (t < NS)
 #pragma unroll
@@ -452,6 +488,307 @@ void nemochonk_kv_store(const float* k, const float* v, const int32_t* steps, in
     sync_if_needed(stream, event, "nemochonk_kv_store");
 }
 
+namespace {
+
+bool on_hip(const sycl::queue& q) { return q.get_backend() == sycl::backend::ext_oneapi_hip; }
+
+// The decode's three jobs over a context's cells on an AMD GPU (HIP).  Each gives the bits of the form below it: the same
+// sums in the same order, but the lanes' values exchanged between registers (lane_xor.hpp) and U cells loaded before the
+// arithmetic on any of them.  An RX 9070 XT at 64000 cells, two tokens: scores 394 -> 93 us, top-k 591 -> 80, attention
+// 635 -> 107.
+
+// H heads' weighted, clipped dot products with the cells' indexer keys; a sub-group a cell
+template <int H>
+sycl::event scores_ahead(sycl::queue& q_sycl, const uint16_t* k_cache, const float* q, const float* w,
+                         const int32_t* steps, int64_t n_tokens, int64_t stride, int64_t limit_cells, int top_k,
+                         float* scores) {
+    constexpr int D = 128, DPL = D / kWarp, WPB = 4, U = 4;
+    const int64_t max_warps = n_tokens <= 8 ? 512 : 64;
+    const int64_t warps = std::min<int64_t>((limit_cells + WPB - 1) / WPB, max_warps / WPB) * WPB;
+    return q_sycl.parallel_for(
+        sycl::nd_range<2>({(size_t) n_tokens, (size_t) warps * kWarp}, {1, (size_t) WPB * kWarp}),
+        [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(kWarp)]] {
+            const int64_t t = (int64_t) it.get_group(0);
+            const int32_t pos = steps[t * kStepCount + kStepPos];
+            if (pos < 0 || pos + 1 <= top_k) return;
+            const int64_t end_c = (int64_t) pos + 1 < limit_cells ? (int64_t) pos + 1 : limit_cells;
+            const sycl::sub_group sg = it.get_sub_group();
+            const int64_t wid = (int64_t) it.get_group(1) * WPB + (int64_t) sg.get_group_linear_id();
+            const int lane = (int) sg.get_local_linear_id();
+            float qr[H][DPL], wr[H];
+            #pragma unroll
+            for (int h = 0; h < H; ++h) {
+                wr[h] = w[t * H + h];
+                #pragma unroll
+                for (int r = 0; r < DPL; ++r) qr[h][r] = q[(t * H + h) * D + r * kWarp + lane];
+            }
+            const auto score = [&](const uint16_t* kr) {
+                float kv[DPL], total = 0.0f;
+                #pragma unroll
+                for (int r = 0; r < DPL; ++r) kv[r] = (float) sycl::bit_cast<sycl::half>(kr[r]);
+                #pragma unroll
+                for (int h = 0; h < H; ++h) {
+                    float dot = 0.0f;
+                    #pragma unroll
+                    for (int r = 0; r < DPL; ++r) dot += kv[r] * qr[h][r];
+                    total += sycl::fmax(lane_reduce(sg, dot), 0.0f) * wr[h];
+                }
+                return total;
+            };
+            int64_t c = wid;
+            for (; c + (U - 1) * warps < end_c; c += U * warps) {
+                uint16_t kr[U][DPL];
+                #pragma unroll
+                for (int u = 0; u < U; ++u) {
+                    #pragma unroll
+                    for (int r = 0; r < DPL; ++r) kr[u][r] = k_cache[(c + u * warps) * D + r * kWarp + lane];
+                }
+                #pragma unroll
+                for (int u = 0; u < U; ++u) {
+                    const float v = score(kr[u]);
+                    if (lane == 0) scores[t * stride + c + u * warps] = v;
+                }
+            }
+            for (; c < end_c; c += warps) {
+                uint16_t kr[DPL];
+                #pragma unroll
+                for (int r = 0; r < DPL; ++r) kr[r] = k_cache[c * D + r * kWarp + lane];
+                const float v = score(kr);
+                if (lane == 0) scores[t * stride + c] = v;
+            }
+        });
+}
+
+// The radix top-k below with a work-group of 32 sub-groups, and its last pass (the taken cells' indices, ascending, ties
+// to the lowest) as two: each sub-group counts what it takes of its own run of cells, then writes them at its place
+sycl::event topk_ahead(sycl::queue& q_sycl, const float* scores, const int32_t* steps, int64_t n_tokens, int64_t stride,
+                       int top_k, int32_t* ids) {
+    constexpr int SGS = 32, WG = SGS * kWarp, U = 4;
+    return q_sycl.submit([&](sycl::handler& h) {
+        sycl::local_accessor<int, 1> hist(sycl::range<1>(2048), h);
+        sycl::local_accessor<int, 1> found(sycl::range<1>(2), h);
+        sycl::local_accessor<int, 1> takes(sycl::range<1>(2 * SGS), h);   // a sub-group's keys above the threshold, at it
+        h.parallel_for(
+            sycl::nd_range<1>((size_t) n_tokens * WG, WG), [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(kWarp)]] {
+                const auto grp = it.get_group();
+                const sycl::sub_group sg = it.get_sub_group();
+                const int64_t qi = (int64_t) it.get_group(0);
+                const int32_t pos = steps[qi * kStepCount + kStepPos];
+                const int n_kv = pos >= 0 ? pos + 1 : 0;
+                if (n_kv <= top_k) return;   // dense attention attends 0..pos directly
+                const int t = (int) it.get_local_id(0);
+                const int run_of = t / kWarp, lane = t % kWarp;
+                const float* sc = scores + qi * stride;
+                int32_t* out = ids + qi * (int64_t) top_k;
+                constexpr int kShifts[3] = {21, 10, 0};
+                constexpr int kBins[3] = {2048, 2048, 1024};
+                constexpr uint32_t kHiMasks[3] = {0u, 0xffe00000u, 0xfffffc00u};
+                uint32_t prefix = 0;
+                int above = 0;
+                for (int p = 0; p < 3; ++p) {
+                    const int shift = kShifts[p], bins = kBins[p], per_t = bins / WG;
+                    const uint32_t hi_mask = kHiMasks[p];
+                    for (int i = 0; i < per_t; ++i) hist[t + i * WG] = 0;
+                    sycl::group_barrier(grp);
+                    const auto count = [&](float s) {
+                        const uint32_t k = order_key(s);
+                        if ((k & hi_mask) == prefix) local_atomic(hist[(k >> shift) & (uint32_t) (bins - 1)]).fetch_add(1);
+                    };
+                    int c = t;
+                    for (; c + (U - 1) * WG < n_kv; c += U * WG) {
+                        float s[U];
+                        #pragma unroll
+                        for (int u = 0; u < U; ++u) s[u] = sc[c + u * WG];
+                        #pragma unroll
+                        for (int u = 0; u < U; ++u) count(s[u]);
+                    }
+                    for (; c < n_kv; c += WG) count(sc[c]);
+                    sycl::group_barrier(grp);
+                    const int bin_hi = bins - 1 - t * per_t;
+                    int local_sum = 0;
+                    for (int i = 0; i < per_t; ++i) local_sum += hist[bin_hi - i];
+                    const int incl = sycl::inclusive_scan_over_group(grp, local_sum, sycl::plus<int>());
+                    const int excl = incl - local_sum;
+                    if (above + excl < top_k && (above + incl >= top_k || t == WG - 1)) {
+                        int run = above + excl, chosen = 0;
+                        for (int i = 0; i < per_t; ++i) {
+                            const int d = bin_hi - i, hv = hist[d];
+                            if (run + hv >= top_k || (t == WG - 1 && i == per_t - 1)) {
+                                chosen = d;
+                                break;
+                            }
+                            run += hv;
+                        }
+                        found[0] = chosen;
+                        found[1] = run;
+                    }
+                    sycl::group_barrier(grp);
+                    prefix |= (uint32_t) found[0] << shift;
+                    above = found[1];
+                    sycl::group_barrier(grp);
+                }
+                const uint32_t thr = prefix;
+                const int rows = (n_kv + kWarp - 1) / kWarp, each = (rows + SGS - 1) / SGS;
+                const int r0 = sycl::min(rows, run_of * each), r1 = sycl::min(rows, r0 + each);
+                const int left = top_k - above;   // of the cells at the threshold, the first `left`
+                const auto key = [&](int r) {
+                    const int c = r * kWarp + lane;
+                    return c < n_kv ? order_key(sc[c]) : 0u;
+                };
+                const auto at_thr = [&](int r, uint32_t k) { return k == thr && r * kWarp + lane < n_kv; };
+                int gt = 0, eq = 0;
+                int r = r0;
+                for (; r + U <= r1; r += U) {
+                    uint32_t k[U];
+                    #pragma unroll
+                    for (int u = 0; u < U; ++u) k[u] = key(r + u);
+                    #pragma unroll
+                    for (int u = 0; u < U; ++u) {
+                        gt += k[u] > thr;
+                        eq += at_thr(r + u, k[u]);
+                    }
+                }
+                for (; r < r1; ++r) {
+                    const uint32_t k = key(r);
+                    gt += k > thr;
+                    eq += at_thr(r, k);
+                }
+                gt = sycl::reduce_over_group(sg, gt, sycl::plus<int>());
+                eq = sycl::reduce_over_group(sg, eq, sycl::plus<int>());
+                if (lane == 0) {
+                    takes[run_of] = gt;
+                    takes[SGS + run_of] = eq;
+                }
+                sycl::group_barrier(grp);
+                int at = 0, eq_seen = 0;
+                for (int i = 0; i < run_of; ++i) {
+                    at += takes[i];
+                    eq_seen += takes[SGS + i];
+                }
+                at += sycl::min(eq_seen, left);
+                const auto put = [&](int row, uint32_t k) {
+                    const bool is_eq = at_thr(row, k);
+                    const uint32_t eqs = lane_mask(sg, is_eq);
+                    const bool take = k > thr || (is_eq && eq_seen + lanes_below(sg, eqs) < left);
+                    const uint32_t taken = lane_mask(sg, take);
+                    if (take) out[at + lanes_below(sg, taken)] = (int32_t) (row * kWarp + lane);
+                    at += (int) sycl::popcount(taken);
+                    eq_seen += (int) sycl::popcount(eqs);
+                };
+                for (r = r0; r + U <= r1; r += U) {
+                    uint32_t k[U];
+                    #pragma unroll
+                    for (int u = 0; u < U; ++u) k[u] = key(r + u);
+                    #pragma unroll
+                    for (int u = 0; u < U; ++u) put(r + u, k[u]);
+                }
+                for (; r < r1; ++r) put(r, key(r));
+            });
+    });
+}
+
+// A query head a work-group, its NW sub-groups a cell each of every NW, merged as below
+sycl::event attn_ahead(sycl::queue& q_sycl, const float* q, const uint16_t* k_cache, const uint16_t* v_cache,
+                       const int32_t* ids, int top_k, const int32_t* steps, int n_head, float scale, int64_t n_tokens,
+                       float* out, int64_t qstr) {
+    constexpr int D = 256, DPL = D / kWarp, NW = 4, U = 4;
+    return q_sycl.submit([&](sycl::handler& h) {
+        sycl::local_accessor<float, 1> sm(sycl::range<1>(NW), h);
+        sycl::local_accessor<float, 1> sl(sycl::range<1>(NW), h);
+        sycl::local_accessor<float, 1> so(sycl::range<1>((size_t) NW * D), h);
+        h.parallel_for(
+            sycl::nd_range<2>({(size_t) n_tokens, (size_t) n_head * NW * kWarp}, {1, (size_t) NW * kWarp}),
+            [=](sycl::nd_item<2> it) [[sycl::reqd_sub_group_size(kWarp)]] {
+                const int64_t t = (int64_t) it.get_group(0), head = (int64_t) it.get_group(1);
+                const sycl::sub_group sg = it.get_sub_group();
+                const int warp = (int) sg.get_group_linear_id();
+                const int lane = (int) sg.get_local_linear_id();
+                float* dst = out + (t * (int64_t) n_head + head) * D;
+                const int32_t pos = steps[t * kStepCount + kStepPos];
+                if (pos < 0) {
+                    if (warp == 0)
+                        for (int r = 0; r < DPL; ++r) dst[r * kWarp + lane] = 0.0f;
+                    return;
+                }
+                const bool sparse = (int64_t) pos + 1 > (int64_t) top_k;
+                const int64_t len = sparse ? (int64_t) top_k : (int64_t) pos + 1;
+                const int32_t* id_row = sparse ? ids + t * (int64_t) top_k : nullptr;
+                float qr[DPL], acc[DPL], m = -INFINITY, l = 0.0f;
+                #pragma unroll
+                for (int r = 0; r < DPL; ++r) {
+                    qr[r] = q[t * qstr + head * D + r * kWarp + lane] * scale;
+                    acc[r] = 0.0f;
+                }
+                const auto cell = [&](const uint16_t* kr, const uint16_t* vr) {
+                    float dot = 0.0f;
+                    #pragma unroll
+                    for (int r = 0; r < DPL; ++r) dot += qr[r] * (float) sycl::bit_cast<sycl::half>(kr[r]);
+                    const float s = lane_reduce(sg, dot);
+                    // of the running maximum's two exponentials one is exp(0) = 1
+                    const bool up = s > m;
+                    const float e = sycl::exp(up ? m - s : s - m);
+                    const float alpha = up ? (l > 0.0f ? e : 0.0f) : 1.0f;
+                    const float p = up ? 1.0f : e;
+                    l = l * alpha + p;
+                    #pragma unroll
+                    for (int r = 0; r < DPL; ++r) acc[r] = acc[r] * alpha + p * (float) sycl::bit_cast<sycl::half>(vr[r]);
+                    m = up ? s : m;
+                };
+                int64_t j = warp;
+                for (; j + (U - 1) * NW < len; j += U * NW) {
+                    int64_t c[U];
+                    uint16_t kr[U][DPL], vr[U][DPL];
+                    #pragma unroll
+                    for (int u = 0; u < U; ++u) c[u] = sparse ? (int64_t) id_row[j + u * NW] : j + u * NW;
+                    #pragma unroll
+                    for (int u = 0; u < U; ++u) {
+                        #pragma unroll
+                        for (int r = 0; r < DPL; ++r) {
+                            kr[u][r] = k_cache[c[u] * D + r * kWarp + lane];
+                            vr[u][r] = v_cache[c[u] * D + r * kWarp + lane];
+                        }
+                    }
+                    #pragma unroll
+                    for (int u = 0; u < U; ++u) cell(kr[u], vr[u]);
+                }
+                for (; j < len; j += NW) {
+                    const int64_t c = sparse ? (int64_t) id_row[j] : j;
+                    uint16_t kr[DPL], vr[DPL];
+                    #pragma unroll
+                    for (int r = 0; r < DPL; ++r) {
+                        kr[r] = k_cache[c * D + r * kWarp + lane];
+                        vr[r] = v_cache[c * D + r * kWarp + lane];
+                    }
+                    cell(kr, vr);
+                }
+                if (lane == 0) {
+                    sm[warp] = m;
+                    sl[warp] = l;
+                }
+                for (int r = 0; r < DPL; ++r) so[(size_t) warp * D + (size_t) (r * kWarp + lane)] = acc[r];
+                sycl::group_barrier(it.get_group());
+                if (warp != 0) return;
+                float mall = -INFINITY;
+                for (int k = 0; k < NW; ++k)
+                    if (sl[k] > 0.0f) mall = sycl::fmax(mall, sm[k]);
+                float wk[NW], lall = 0.0f;
+                for (int k = 0; k < NW; ++k) {
+                    wk[k] = sl[k] > 0.0f ? sycl::exp(sm[k] - mall) : 0.0f;
+                    lall += sl[k] * wk[k];
+                }
+                const float inv = lall > 0.0f ? 1.0f / lall : 0.0f;
+                for (int r = 0; r < DPL; ++r) {
+                    const int d = r * kWarp + lane;
+                    float sum = 0.0f;
+                    for (int k = 0; k < NW; ++k) sum += so[(size_t) k * D + (size_t) d] * wk[k];
+                    dst[d] = sum * inv;
+                }
+            });
+    });
+}
+
+}  // namespace
+
 void nemochonk_idx_scores(const uint16_t* k_cache, const float* q, const float* w, int n_heads, const int32_t* steps,
                           int64_t n_tokens, int64_t stride, int64_t limit_cells, int top_k, float* scores,
                           void* stream) {
@@ -460,6 +797,13 @@ void nemochonk_idx_scores(const uint16_t* k_cache, const float* q, const float* 
     if (n_tokens <= 0 || limit_cells <= 0) return;
     if (n_heads <= 0 || n_heads > 16) throw core::DeviceError("nemochonk_idx_scores: unsupported head count");
     auto& q_sycl = queue_for(stream);
+    if (on_hip(q_sycl) && (n_heads == 4 || n_heads == 8)) {
+        const auto run = [&]<int H>() {
+            return scores_ahead<H>(q_sycl, k_cache, q, w, steps, n_tokens, stride, limit_cells, top_k, scores);
+        };
+        sync_if_needed(stream, n_heads == 4 ? run.template operator()<4>() : run.template operator()<8>(), "nemochonk_idx_scores");
+        return;
+    }
     const int64_t max_warps = n_tokens <= 8 ? 256 : 64;
     const int64_t cell_groups = std::min<int64_t>((limit_cells + WPB - 1) / WPB, max_warps / WPB);
     const int64_t total_warps = cell_groups * WPB;
@@ -520,6 +864,11 @@ void nemochonk_idx_topk(const float* scores, const int32_t* steps, int64_t n_tok
     constexpr int WG = 256;
     constexpr int kMaxBins = 2048;
     if (n_tokens <= 0 || top_k <= 0) return;
+    if (auto& q_sycl = queue_for(stream);
+        on_hip(q_sycl) && q_sycl.get_device().get_info<sycl::info::device::max_work_group_size>() >= 1024) {
+        sync_if_needed(stream, topk_ahead(q_sycl, scores, steps, n_tokens, stride, top_k, ids), "nemochonk_idx_topk");
+        return;
+    }
     const auto event = queue_for(stream).submit([&](sycl::handler& h) {
         sycl::local_accessor<int, 1> hist(sycl::range<1>(kMaxBins), h);
         sycl::local_accessor<int, 1> s_digit_above(sycl::range<1>(2), h);
@@ -679,7 +1028,7 @@ void nemochonk_mqa_attn(const float* q, const uint16_t* k_cache, const uint16_t*
                             for (int qh = 0; qh < QH; ++qh) {
                                 float dot = 0.0f;
                                 for (int r = 0; r < DPL; ++r) dot += qr[qh][r] * kr[r];
-                                const float s = sycl::reduce_over_group(sg, dot, sycl::plus<float>());
+                                const float s = lane_reduce(sg, dot);
                                 const float mn = sycl::fmax(m[qh], s);
                                 const float alpha = l[qh] > 0.0f ? sycl::exp(m[qh] - mn) : 0.0f;
                                 const float p = sycl::exp(s - mn);
@@ -708,6 +1057,11 @@ void nemochonk_mqa_attn(const float* q, const uint16_t* k_cache, const uint16_t*
             sync_if_needed(stream, launch_prefill.template operator()<4>(), "nemochonk_mqa_attn");
             return;
         }
+    }
+    if (on_hip(q_sycl)) {
+        sync_if_needed(stream, attn_ahead(q_sycl, q, k_cache, v_cache, ids, top_k, steps, n_head, scale, n_tokens, out, qstr),
+                       "nemochonk_mqa_attn");
+        return;
     }
     auto launch = [&]<int QH>() {
         return q_sycl.submit([&](sycl::handler& h) {

@@ -671,6 +671,9 @@ std::string tier_stats_widths(int64_t n_layers);
 /// Adds the time since `from` to the report's line `part` (a one-token window's work outside its layers) and sets `from`
 /// to now.  Nothing without XESTRATA_TIER_STATS.
 void tier_stats_part(const char* part, std::chrono::steady_clock::time_point& from);
+/// A verify window of `n_tok` tokens has ended: its time from `start` to `launch`, to its first MoE layer's experts, and
+/// after its last one's (tier_stats_widths).
+void tier_stats_window(int64_t n_tok, std::chrono::steady_clock::time_point start, std::chrono::steady_clock::time_point launch);
 void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k,
                                 float* out, const float* w = nullptr);
 /// The routing counts expert_pool_dispatch_multi keeps for layer d.layers (d.usage, or d.route_rec by window), for a

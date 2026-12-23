@@ -120,10 +120,22 @@ struct Regions {
     const uint64_t* bytes = nullptr;
 };
 
+// The shapes launch_lanes serves: the work-group layout's bits from a sub-group a row, so there is nothing to time (and
+// no choice near the margin that changes a run's text: Q6_K 7168 x 5632 on an RX 9070 XT came out at 0.930)
+template<typename F>
+bool lanes_shape(const sycl::queue& q, int n_in, int n_out) {
+    if constexpr (std::is_same_v<F, IQ4NLTraits> || std::is_same_v<F, Q6KRowTraits>)
+        return n_out >= 4096 && n_in / F::DIV >= F::BPI && !steps_rule(n_in / F::DIV, WARP / F::T) &&
+               q.get_backend() == sycl::backend::ext_oneapi_hip;
+    else
+        return false;
+}
+
 template<typename F>
 bool time_layout(sycl::queue& q, const void* weights, const void* x_q8_1, float* y, int n_in, int n_out,
                  const Regions& regions = {}) {
     const bool rule = steps_rule(n_in / F::DIV, WARP / F::T);
+    if (lanes_shape<F>(q, n_in, n_out)) return rule;
     uint8_t* span = nullptr;
     try {
         // the span: as many places for the matrix as fit, each on a 256-byte boundary
@@ -232,6 +244,13 @@ void launch_n(sycl::queue& q, const void* weights, const void* x_q8_1, float* y,
         constexpr int NW = NCOLS <= 4 ? 4 : 2;
         launch_kernel<F, NCOLS, NW, 2>(q, weights, x_q8_1, y, n_in, n_out, (std::size_t(n_out) + 1) / 2);
         return;
+    }
+    // the decode's one or two rows on an AMD GPU
+    if constexpr (NCOLS <= 2 && (std::is_same_v<F, IQ4NLTraits> || std::is_same_v<F, Q6KRowTraits>)) {
+        if (!row && lanes_shape<F>(q, n_in, n_out)) {
+            launch_lanes<F, NCOLS>(q, weights, x_q8_1, y, n_in, n_out);
+            return;
+        }
     }
     if (row) launch_row<F, NCOLS, 8>(q, weights, x_q8_1, y, n_in, n_out);
     else launch_group<F, NCOLS>(q, weights, x_q8_1, y, n_in, n_out);

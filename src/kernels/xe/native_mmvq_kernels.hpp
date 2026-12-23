@@ -37,6 +37,7 @@
 
 #include "strata/kernels/verify_kernels.hpp"
 #include "cuda_intrinsics.hpp"
+#include "lane_xor.hpp"
 
 #include <sycl/sycl.hpp>
 
@@ -503,8 +504,7 @@ struct SmallTraits {
 
 // ---------------------------------------------------------------- the kernel
 inline float warp_sum(const sycl::sub_group& sg, float x) {
-    for (int offset = WARP / 2; offset > 0; offset >>= 1) x += sycl::permute_group_by_xor(sg, x, offset);
-    return x;
+    return lane_sum(sg, x);
 }
 
 // `group_rows` (ROWS = 1, no second matrix): the matrix is one of group_rows rows after the other, a product each.
@@ -640,6 +640,59 @@ sycl::event launch_row(sycl::queue& q, const void* weights, const void* x_q8_1, 
         for (int j = 0; j < NCOLS; ++j) {
             const float s = warp_sum(sg, tmp[j]);
             if (lane == 0) ydst[std::size_t(j) * y_stride + row] = s;
+        }
+    });
+}
+
+// The work-group layout's sums by one sub-group a row: a lane keeps the four partial sums its counterparts in the four
+// sub-groups would, and adds them in their order, so every bit is launch_kernel<F, NCOLS, WARPS, 1>'s, without its
+// local memory and barrier.  AHEAD steps at a time, their loads before their sums.  On an RX 9070 XT, two columns:
+// IQ4_NL 5632 x 30720 211 -> 190 us, Q6_K 7168 x 5632 74 -> 65 us.
+template<typename F, int NCOLS>
+sycl::event launch_lanes(sycl::queue& q, const void* weights, const void* x_q8_1, float* y, int n_in, int n_out) {
+    static_assert(WARP % F::T == 0 && F::BPI == WARPS * (WARP / F::T), "four sub-groups' steps an iteration");
+    constexpr int RPG = 8, STEP = WARP / F::T, AHEAD = 4;
+    const auto* x = static_cast<const Q81Block*>(x_q8_1);
+    const std::size_t groups = (std::size_t(n_out) + RPG - 1) / RPG;
+    return q.parallel_for(sycl::nd_range<1>(groups * RPG * WARP, std::size_t(RPG) * WARP),
+                          [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(WARP)]] {
+        const sycl::sub_group sg = it.get_sub_group();
+        const int lane = (int) sg.get_local_linear_id();
+        const int row = (int) it.get_group(0) * RPG + (int) sg.get_group_linear_id();
+        if (row >= n_out) return;                           // whole sub-groups only, and no barrier follows
+        const auto* w = static_cast<const typename F::Block*>(weights);
+        const int blocks_per_row = n_in / F::DIV;
+        const int x_stride = n_in / Q8K;
+        const int kqs = F::kqs(lane);
+        float part[WARPS][NCOLS] = {};
+        const auto load = [&](int kbx) {
+            if constexpr (requires { F::load_row; })
+                return F::load_row(static_cast<const uint8_t*>(weights), row, kbx, blocks_per_row, kqs);
+            else
+                return F::load(w + std::size_t(row) * blocks_per_row + kbx, kqs);
+        };
+        const auto apply = [&](const typename F::W& wv, int kbx, int j) {
+            return F::apply(wv, x + std::size_t(j) * x_stride + std::size_t(kbx) * F::KBY, kqs);
+        };
+        int kbx = lane / F::T, step = 0;
+        for (; kbx + (AHEAD - 1) * STEP < blocks_per_row; kbx += AHEAD * STEP, step += AHEAD) {
+            #pragma unroll
+            for (int u = 0; u < AHEAD; ++u) {
+                const typename F::W wv = load(kbx + u * STEP);
+                #pragma unroll
+                for (int j = 0; j < NCOLS; ++j) part[(step + u) % WARPS][j] += apply(wv, kbx + u * STEP, j);
+            }
+        }
+        for (; kbx < blocks_per_row; kbx += STEP, ++step) {
+            const typename F::W wv = load(kbx);
+            #pragma unroll
+            for (int j = 0; j < NCOLS; ++j) part[step % WARPS][j] += apply(wv, kbx, j);
+        }
+        for (int j = 0; j < NCOLS; ++j) {
+            float s = part[0][j];
+            for (int l = 1; l < WARPS; ++l) s += part[l][j];
+            s = warp_sum(sg, s);
+            if (lane == 0) y[std::size_t(j) * n_out + row] = s;
         }
     });
 }

@@ -158,7 +158,7 @@ bool PlainModel::prompt_chunks_nemochonk(const int32_t* tokens, int64_t n, int64
                     float* conv = gdn_conv_[(size_t) b.idx];
                     const int64_t qdim = GH * GD, kdim = qdim * R, vdim = GV * R, ch = qdim + kdim + vdim;
                     const int64_t hq = qdim * (s.ssm_d_conv - 1), hk = kdim * (s.ssm_d_conv - 1);
-                    if (b.gdp_qkvo.data != nullptr) {
+                    if (b.gdp_all.data != nullptr) {   // (two types: the prompt's products stay one a matrix)
                         const int64_t qkvo_str = ch + GV;
                         const int64_t ab_str = GH + GH * R;
                         dense(b.gdp_qkvo, P.hn, P.nc_gdp_proj, T);
