@@ -2359,7 +2359,28 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                         left[i] -= (int64_t) (l < (int32_t) L ? lay.blob_bytes(l, e) : w_[i]->part_bytes(l - (int32_t) L));
                 }
                 int64_t n = 0, bytes = 0;
-                for (const auto& [l, e] : spares_) {
+                // Workers of parts take them in parts as well, as far as all of those have the room, and none whole: this
+                // machine gives an expert up for one its conversation wants more, and what it gave up then waited for the
+                // one worker with room for whole ones, 0.3 ms each against 0.09 in parts
+                size_t there = 0;
+                for (const auto& w : w_) there += w->takes_parts() && w->online() ? 1 : 0;
+                const bool in_parts = parts_ > 0 && there == parts_;
+                if (in_parts) {
+                    for (const auto& [l, e] : spares_) {
+                        bool room = true;
+                        for (size_t i = 0; i < w_.size(); ++i)
+                            room = room && (!w_[i]->takes_parts() || left[i] >= (int64_t) w_[i]->part_bytes(l));
+                        if (!room) break;
+                        for (size_t i = 0; i < w_.size(); ++i) {
+                            if (!w_[i]->takes_parts()) continue;
+                            plan[i].emplace_back(l + (int32_t) L, e);
+                            left[i] -= (int64_t) w_[i]->part_bytes(l);
+                            bytes += (int64_t) w_[i]->part_bytes(l);
+                        }
+                        ++n;
+                    }
+                }
+                if (!in_parts) for (const auto& [l, e] : spares_) {
                     const size_t i = (size_t) (std::max_element(left.begin(), left.end()) - left.begin());
                     const int64_t b = (int64_t) lay.blob_bytes(l, e);
                     if (left[i] < b) break;
@@ -2368,8 +2389,8 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                     bytes += b;
                     ++n;
                 }
-                std::fprintf(stderr, "icarus: second copies of %lld of this machine's experts on the workers (%.2f GiB)\n",
-                             (long long) n, (double) bytes / 1073741824.0);
+                std::fprintf(stderr, "icarus: second copies of %lld of this machine's experts on the workers%s (%.2f GiB)\n",
+                             (long long) n, in_parts ? ", in parts" : "", (double) bytes / 1073741824.0);
             }
 
             std::string summary;

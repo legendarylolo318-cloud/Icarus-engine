@@ -101,8 +101,10 @@ inline int64_t adapt_swap_budget(int64_t cap, int64_t mib_per_token, int64_t tok
 /// `worth` (optional, [layers][n_expert]): what a routing of the expert saves when this RAM holds it, 1 where it would
 /// be read from the file and less where a network worker computes it - so the copy neither doubles what a worker has
 /// nor gives up for it what no other machine has: an expert a worker holds only ever takes the place of another one.
+/// `first`, `step`: only every step-th layer, from `first` on.
 inline std::vector<TierSwap> choose_ram_swaps(const float* usage, const int32_t* res, int64_t layers, int64_t n_expert,
-                                              const FileExpertSource& src, const float* worth = nullptr) {
+                                              const FileExpertSource& src, const float* worth = nullptr,
+                                              int64_t first = 0, int64_t step = 1) {
     constexpr float kRouted = 2.0f, kUnused = 0.5f;
     constexpr size_t kPerLayer = 4;
     static const float lead = [] {   // XESTRATA_RAM_ADAPT_LEAD: or a count this much over the copy's one, used or not
@@ -111,7 +113,7 @@ inline std::vector<TierSwap> choose_ram_swaps(const float* usage, const int32_t*
     }();
     std::vector<TierSwap> swaps;
     std::vector<int32_t> ins, outs;
-    for (int64_t l = 0; l < layers; ++l) {
+    for (int64_t l = first; l < layers; l += step) {
         const float* u = usage + l * n_expert;
         const int32_t* r = res + l * n_expert;
         const auto v = [&](int32_t e) { return worth != nullptr ? u[e] * worth[l * n_expert + e] : u[e]; };

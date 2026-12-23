@@ -668,7 +668,8 @@ bool PlainModel::prompt_routed(int64_t ml, int64_t T, bool cpu_share, bool large
         const int32_t e = P.h_ids[i];
         if (e < 0 || e >= E) { err = "plain prompt: a routed expert is out of range"; return false; }
         ++count[(size_t) e];
-        heat_[(size_t) (ml * E + e)] += 1.0;
+        // (NemoChonk's profile learns from the replies alone: one 8,000-token document counted as much as all before it)
+        if (!nemochonk_) heat_[(size_t) (ml * E + e)] += 1.0;
     }
     dump_routes(ml, P.h_ids, T, K);
     // the int8 products while the experts this layer routes to average fewer rows than this GPU measured them faster

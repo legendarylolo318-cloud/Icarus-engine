@@ -6110,8 +6110,13 @@ void PlainModel::ram_adapt() {
         !next_.empty() || root_ != this || windows_ < 2)
         return;
     if (open_mover()) {
+        // a quarter of the layers a window, and none while the copies asked for before fill the mover: every layer after
+        // every window took 1.8 ms of NemoChonk-Flash's 46 (36 layers of 512 experts)
+        constexpr int64_t kTurns = 4;
+        if (mover_->in_flight() >= move_bufs_.size() + (size_t) n) return;
         for (const TierSwap& x : choose_ram_swaps(disp_.usage.data(), res_.data(), n_moe_, spec_.n_expert, *complement_,
-                                                   expert_worth().empty() ? nullptr : worth_.data())) {
+                                                   expert_worth().empty() ? nullptr : worth_.data(), windows_ % kTurns,
+                                                   kTurns)) {
             if (mover_->busy(x.layer, x.in)) continue;
             if (mover_->in_flight() >= move_bufs_.size() + (size_t) n) break;
             ExpertMover::Move m{x.layer, x.in, x.out, nullptr, 0, false, false};
@@ -6792,6 +6797,12 @@ bool PlainModel::save_profile(const std::string& path, std::string& err) const {
             resident[i] = resident[i] || st->res_[i] >= 0;
             heat[i] += st->heat_[i];
         }
+    // NemoChonk's RAM copy is chosen once, at load, so one session's subjects must not undo what the ones before it
+    // learned: the loaded ranking counts as 8,000 tokens' routing (29 recorded chats: 42% of a new chat's experts in the
+    // RAM copy, 36% with the session's counts first)
+    if (nemochonk_)
+        return write_expert_profile(
+            path, L, E, rank_counted_profile(L, E, heat, prior_, 8000.0 * (double) (L * spec_.n_expert_used)), err);
     return write_expert_profile(path, L, E, rank_learned_profile(L, E, resident, heat, prior_), err);
 }
 
@@ -6837,8 +6848,11 @@ bool PlainModel::adapt(std::string& err, int64_t max_swaps, int64_t max_evict) {
                             return false;
                         const size_t at = (size_t) (w.layer * E);
                         // the last copy in any RAM is not given up for one a worker computes: that one comes to this
-                        // machine's RAM first (ram_adapt), and takes the place from there
-                        if (ram_adapt_reads() > 0 && worth_[at + (size_t) w.in] < 1.0f && worth_[at + (size_t) w.out] >= 1.0f)
+                        // machine's RAM first (ram_adapt), and takes the place from there.  NemoChonk also without
+                        // ram_adapt: its RAM copy is then the load's, and each expert so dropped came from the drive
+                        // from then on (NemoChonk-Flash over 5 machines, 31 chats in a row: 37 -> 26 tok/s)
+                        if ((ram_adapt_reads() > 0 || nemochonk_) && worth_[at + (size_t) w.in] < 1.0f &&
+                            worth_[at + (size_t) w.out] >= 1.0f)
                             return true;
                         return disp_.usage[at + (size_t) w.in] * worth_[at + (size_t) w.in] <
                                disp_.usage[at + (size_t) w.out] * worth_[at + (size_t) w.out];

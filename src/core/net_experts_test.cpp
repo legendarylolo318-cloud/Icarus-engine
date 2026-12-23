@@ -706,8 +706,40 @@ int main() {
         check(g.begin(1, x.data(), ids, nt, k, nullptr, err, wt) && !g.holds(1, 0) && !g.owns(0) && g.owns(2) && g.finish(got.data(), err),
               "then the whole ones go on and the parts are this machine's");
         g.close();
-        set_parts("0");
         for (One& o : w) o.end();
+        // second copies of this machine's own (set_spares): in parts too, the first named first, until a worker is full, and
+        // none whole on the one with room left
+        int64_t piece = 0;   // a part's bytes, from the first round
+        for (const bool tight : {false, true}) {
+            One v[2];
+            const int64_t own = 3 * kLayers, rest = kLayers * kExperts - own;   // (the first three of each layer)
+            const int64_t free0 = (2ll << 30) + (512ll << 20);                   // what room() and the second copies leave
+            std::string at = make(v[0], tight ? free0 + (rest + 3) * piece + piece / 2 : free0 + (1ll << 30));
+            at += "," + make(v[1], free0 + (4ll << 30));
+            set_parts("1,1");
+            strata::core::NetGroup two;
+            check(two.open(at, (uint32_t) cpu::H, kLayers, kExperts, true, err) && two.size() == 2, "two workers with a share each");
+            std::vector<std::pair<int32_t, int32_t>> spares;
+            for (int e = 2; e >= 0; --e) for (int l = 0; l < kLayers; ++l) spares.emplace_back(l, e);
+            two.set_spares(spares);
+            int64_t held = 0;
+            check(two.assign(ranked, [](int64_t, int64_t e) { return e < 3; }, held, err, read), "the others and second copies");
+            piece = (int64_t) two.at(0).part_bytes(0);
+            int64_t copies = 0, one = 0, at_spare = 0;
+            bool in_order = true;
+            for (const auto& [l, e] : spares) {
+                const int parts = (two.at(0).holds_part(l, e) ? 1 : 0) + (two.at(1).holds_part(l, e) ? 1 : 0);
+                one += parts == 1 || two.at(0).holds(l, e) || two.at(1).holds(l, e) ? 1 : 0;
+                in_order = in_order && (parts == 0 || copies == at_spare);
+                ++at_spare;
+                copies += parts == 2 ? 1 : 0;
+            }
+            check(one == 0 && in_order && held == rest + copies, "a second copy is in parts on both, or nowhere");
+            check(copies == (tight ? 3 : own), "as many as the smaller worker has room for");
+            two.close();
+            for (One& o : v) o.end();
+        }
+        set_parts("0");
         cpu::expert_layout_set(before);
     }
     // SHA-256 against FIPS 180-4's examples, in one piece and byte by byte
