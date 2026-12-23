@@ -2549,6 +2549,8 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
                                  "%lld decode_tok_s %.1f; %s\n", arch.c_str(), (long long) n, (long long) resume,
                          prompt_ms, (long long) produced, decode_ms > 0.0 ? 1000.0 * (double) produced / decode_ms : 0.0,
                          t.c_str());
+        if (const std::string t = strata::core::tier_stats_widths(model.spec().n_moe_layers()); !t.empty())
+            std::fprintf(stderr, "icarus (%s): request's checks: %s\n", arch.c_str(), t.c_str());
         if (const int64_t w = model.spec_windows() - win0; w > 0 && strata::env_get("TIER_STATS") != nullptr)
             std::fprintf(stderr, "icarus (%s): request's windows: %lld checked %lld drafts, accepted %lld, %.2f tokens each; "
                                  "a check %.2f ms, its drafts %.2f ms\n", arch.c_str(), (long long) w,

@@ -665,6 +665,9 @@ std::string tier_stats_report(int64_t n_layers);
 /// a token by part and their entries' shares by where they were computed; empty without the variable or such windows.
 /// The run's report (tier_stats_report) keeps counting the whole run.
 std::string tier_stats_request(int64_t n_layers);
+/// The verify windows since the last call by their tokens: a window's ms on the GPU, on the host's CPU and waiting for the
+/// workers after it (XESTRATA_TIER_STATS); empty with none.
+std::string tier_stats_widths(int64_t n_layers);
 /// Adds the time since `from` to the report's line `part` (a one-token window's work outside its layers) and sets `from`
 /// to now.  Nothing without XESTRATA_TIER_STATS.
 void tier_stats_part(const char* part, std::chrono::steady_clock::time_point& from);

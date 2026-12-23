@@ -4149,6 +4149,17 @@ struct TierStats {
     std::vector<Worker> w;
     std::vector<NetExperts::Stats> before;
     std::vector<std::pair<std::string, double>> parts;
+    // the verify windows by their tokens (1 to kWidths), the draft layer left out: where a window's time goes
+    static constexpr int kWidths = 4;
+    struct Width {
+        int64_t layers = 0, vram = 0, own = 0, helpers = 0, jobs = 0;   // entries, and the host's distinct experts
+        double gap = 0, prep = 0, run = 0, net = 0;                     // ms
+        std::vector<int64_t> last;                                      // layers each worker's compute was the longest
+        std::vector<double> each;                                       // each worker's compute, ms
+    } by[kWidths];
+    Clock::time_point win_last{};
+    int64_t win_layer = -2;
+    int64_t win_tok = 0;
 };
 TierStats& tier_stats() { static TierStats t; return t; }
 double ms_between(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
@@ -4219,6 +4230,35 @@ std::string tier_stats_report(int64_t n_layers) {
                       (double) w.slowest / tok, w.over / (double) std::max<int64_t>(1, w.slowest));
         out += b;
     }
+    return out;
+}
+
+std::string tier_stats_widths(int64_t n_layers) {
+    TierStats& t = tier_stats();
+    std::string out;
+    if (!t.on || n_layers <= 0) return out;
+    for (int i = 0; i < TierStats::kWidths; ++i) {
+        TierStats::Width& w = t.by[i];
+        if (w.layers > 0) {
+            const double n = (double) w.layers / (double) n_layers;
+            char b[400];
+            std::snprintf(b, sizeof b, "%s%d tokens x%.0f: GPU %.1f prep %.1f own CPU %.1f workers after it %.1f ms; picks VRAM %.1f "
+                          "own %.1f (%.1f experts) workers %.1f; the longest worker in", out.empty() ? "" : " | ", i + 1, n, w.gap / n,
+                          w.prep / n, w.run / n, w.net / n, (double) w.vram / n, (double) w.own / n, (double) w.jobs / n,
+                          (double) w.helpers / n);
+            out += b;
+            for (const int64_t c : w.last) {
+                std::snprintf(b, sizeof b, " %.1f", (double) c / n);
+                out += b;
+            }
+            for (size_t j = 0; j < w.each.size(); ++j) {
+                std::snprintf(b, sizeof b, "%s%.1f", j == 0 ? ", their compute " : " ", w.each[j] / n);
+                out += b;
+            }
+        }
+        w = {};
+    }
+    t.win_layer = -2;
     return out;
 }
 
@@ -4302,8 +4342,10 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     route_dump(d.layers, ids, n_tok, k, x_f, W);
     TierStats& ts = tier_stats();
     const bool stats = ts.on && n_tok == 1;
+    TierStats::Width* const wide = ts.on && !drafting && n_tok <= TierStats::kWidths ? &ts.by[n_tok - 1] : nullptr;
+    if ((stats || wide != nullptr) && d.net != nullptr) ts.before = d.net->stats();
+    if (wide != nullptr && ts.win_tok == n_tok && ts.win_layer + 1 == d.layers) wide->gap += ms_between(ts.win_last, c0);
     if (stats) {
-        if (d.net != nullptr) ts.before = d.net->stats();
         if (ts.last_layer + 1 == d.layers || (d.layers == 0 && ts.last_layer > 0)) {
             const double gap = ms_between(ts.last, c0);
             ts.gap += gap;
@@ -4562,6 +4604,14 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             else if (kind[i] == -1) ++(d.src->transient(d.layers, ids[i]) ? ts.files : ts.ram);
         }
     }
+    if (wide != nullptr) {
+        ++wide->layers;
+        for (int64_t i = 0; i < n; ++i) {
+            if (kind[i] == 0) ++wide->vram;
+            else if (kind[i] == -1) ++wide->own;
+            else if (kind[i] == 2) ++wide->helpers;
+        }
+    }
     // the verify window's copy_rows_from_mapped zeroes the rows the GPU computed itself (STRATA_DEC_BATCH, the
     // default); STRATA_VERIFY_DEVICE_PLAN's copy_or_zero_from_mapped copies every row, so there the host still zeroes
     // them.  A layer with no row for the CPU quantizes no activation and fetches nothing (upstream a36be1db)
@@ -4790,6 +4840,28 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     }
     const auto c4 = std::chrono::steady_clock::now();
     pt("ran");
+    if (wide != nullptr) {
+        wide->prep += ms_between(c0, c3);
+        wide->run += ms_between(c3, own_end);
+        wide->net += ms_between(own_end, c4);
+        wide->jobs += njobs;
+        ts.win_last = c4;
+        ts.win_layer = d.layers;
+        ts.win_tok = n_tok;
+        if (d.net != nullptr) {
+            const std::vector<NetExperts::Stats> now = d.net->stats();
+            wide->last.resize(now.size());
+            double most = 0;
+            size_t who = now.size();
+            for (size_t i = 0; i < now.size() && i < ts.before.size(); ++i)
+                if (const double ms = now[i].worker_ms - ts.before[i].worker_ms; true) {
+                    wide->each.resize(now.size());
+                    wide->each[i] += ms;
+                    if (ms > most) { most = ms; who = i; }
+                }
+            if (who < now.size()) ++wide->last[who];
+        }
+    }
     if (stats) {
         ts.plan += ms_between(c0, c1);
         ts.quant += ms_between(c1, c2);
