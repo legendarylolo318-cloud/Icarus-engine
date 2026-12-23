@@ -30,6 +30,7 @@
     swapping: null,      // {id, name, model, since} while the server re-execs into a just-loaded model (router mode)
     jobs: [],            // install jobs: {id, source, st, progress, gb, speed, error, notified}
     setupFor: null,      // model id whose "Set up" card is open (null = closed)
+    setupVision: {},     // id -> bool: desired vision toggle for unconfigured models before Set up
     fetching: false,     // a registry GET is in flight
     sig: "",             // the table's last-rendered signature (a poll must not rebuild it needlessly)
     jobSig: "",
@@ -134,6 +135,7 @@
 #view-models .mv-sub{font-size:var(--st-fs-xs);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #view-models .mv-name{display:flex;align-items:center;gap:var(--st-s-2,8px);font-weight:600;color:var(--st-ink)}
 #view-models .mv-btn{height:30px;padding:0 10px;font-size:var(--st-fs-sm);border-radius:var(--st-r-sm);font-weight:600}
+#view-models .mv-vis-on{border-color:var(--st-ready,#3FB950);color:var(--st-ready,#3FB950);background:color-mix(in srgb,var(--st-ready,#3FB950) 12%,transparent)}
 #view-models .mv-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 #view-models .mv-install-btn{height:38px}
 #view-models .mv-dir td{padding:10px 10px 4px;font-size:var(--st-fs-xs);letter-spacing:.03em;color:var(--st-ink-muted);border-top:1px solid var(--st-line-soft);background:var(--st-surface-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -142,6 +144,7 @@
 #view-models .mv-dir:focus-visible{outline:2px solid var(--st-focus);outline-offset:-2px}
 #view-models .mv-caret{display:inline-block;width:1.3em;color:var(--st-ink-muted)}
 #view-models .mv-setup{display:flex;flex-direction:column;gap:var(--st-s-2,8px)}
+#view-models .mv-setup__vis{display:flex;align-items:center;gap:8px;font-size:var(--st-fs-sm);color:var(--st-ink);cursor:pointer;user-select:none}
 #view-models .mv-setup__cmd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:var(--st-fs-xs);background:var(--st-surface-2);border:1px solid var(--st-line-soft);border-radius:var(--st-r-sm);padding:8px 10px;overflow-x:auto;white-space:pre-wrap;word-break:break-all;color:var(--st-ink-soft)}
 #view-models .mv-setup__row{display:flex;align-items:center;gap:6px}
 #view-models .mv-engine{display:flex;flex-direction:column;gap:var(--st-s-3,12px);border-color:var(--st-loading,#F5C81A)}
@@ -196,6 +199,9 @@
       `<div class="st-card mv-setup" id="models-setup" hidden>` +
       `<div class="mv-name" id="models-setup-title"></div>` +
       `<div class="muted" data-i18n="models.setup.what">${esc(tr("models.setup.what", "Setup reads the model's files, checks the engine can run it and writes its run config. Nothing is loaded or stopped - afterwards the model can be loaded from the table."))}</div>` +
+      `<label class="mv-setup__vis" id="models-setup-vis-wrap" hidden>` +
+      `<input type="checkbox" id="models-setup-vis">` +
+      `<span id="models-setup-vis-text"></span></label>` +
       `<code class="mv-setup__cmd" id="models-setup-cmd"></code>` +
       `<div class="mv-setup__row">` +
       `<button type="button" class="st-btn st-btn--primary mv-btn" id="models-setup-go">${esc(tr("models.setup.go", "Run setup"))}</button>` +
@@ -240,6 +246,13 @@
     $("models-empty-install").onclick = () => toggleInstall(true);
     $("models-setup-go").onclick = () => submitSetup();
     $("models-setup-cancel").onclick = () => closeSetup();
+    $("models-setup-vis").onchange = (e) => {
+      if (!state.setupFor) return;
+      state.setupVision[state.setupFor] = !!e.target.checked;
+      const m = state.models.find((x) => String(x.id) === String(state.setupFor));
+      if (m) syncSetupCmd(m);
+      renderTable();
+    };
     $("models-engine-build").onclick = () => buildEngine();
     $("models-engine-cancel").onclick = () => cancelEngineBuild();
     $("models-tbody").onclick = (e) => {
@@ -278,14 +291,31 @@
   // <the row's first shard, or its folder - a pack is a folder> --yes --no-start --json) and waits for the
   // user's confirmation first - a model is only ever set up when the user says so, and setup.py never
   // starts or stops anything here.
+  function syncSetupCmd(m) {
+    const id = m && m.id != null ? String(m.id) : "";
+    const hasMm = !!(m && m.mmproj);
+    const visOn = state.setupVision[id] !== false;
+    const visArg = hasMm && !visOn ? " --vision no" : "";
+    $("models-setup-cmd").textContent =
+      `icarus add ${(m && m.path) || "?"} --yes --no-start${visArg}`;
+  }
+
   function openSetup(m) {
     const id = m && m.id != null ? String(m.id) : "";
     if (!id) return;
     state.setupFor = id;
     const name = m.title || m.id || id;
     $("models-setup-title").textContent = tr("models.setup.title", "Set up {name}", {name});
-    $("models-setup-cmd").textContent =
-      `icarus add ${m.path || "?"} --yes --no-start`;
+    const visWrap = $("models-setup-vis-wrap"), visBox = $("models-setup-vis"), visTxt = $("models-setup-vis-text");
+    if (m.mmproj) {
+      const mmName = m.mmproj_name || String(m.mmproj).split("/").pop();
+      visWrap.hidden = false;
+      visBox.checked = state.setupVision[id] !== false;
+      visTxt.textContent = tr("models.setup.vision", "Enable vision (detected {file})", {file: mmName});
+    } else {
+      visWrap.hidden = true;
+    }
+    syncSetupCmd(m);
     $("models-setup").hidden = false;
     $("models-setup-go").focus();
   }
@@ -561,6 +591,21 @@
       if (status === "loaded" || status === "loading") btns.push(act("unload", tr("models.unload", "Unload"), tr("models.unload.tip", "Unload the running model")));
       if (!isActive) btns.push(act("switch", tr("models.switch", "Switch"), tr("models.switch.tip", "Make this the active model")));
     }
+    if (m.mmproj || m.vision_enabled === true) {
+      const visOn = unconfigured ? state.setupVision[id] !== false : !!m.vision_enabled;
+      const mmName = m.mmproj_name || (m.mmproj ? String(m.mmproj).split("/").pop() : "");
+      const visLabel = visOn ? tr("models.vision.on", "Vision: On") : tr("models.vision.off", "Vision: Off");
+      const visTip = unconfigured
+        ? (visOn
+          ? tr("models.vision.setupOnTip", "Vision will be enabled during setup ({file}) - click to disable", {file: mmName})
+          : tr("models.vision.setupOffTip", "Vision will be disabled during setup ({file}) - click to enable", {file: mmName}))
+        : (visOn
+          ? tr("models.vision.onTip", "Vision enabled ({file}) - click to disable", {file: mmName})
+          : tr("models.vision.offTip", "Vision disabled (detected {file}) - click to enable", {file: mmName}));
+      btns.push(`<button type="button" class="st-btn st-btn--secondary mv-btn${visOn ? " mv-vis-on" : ""}"` +
+        ` data-act="vision" data-id="${esc(id)}" aria-pressed="${visOn ? "true" : "false"}"${busy ? " disabled" : ""}` +
+        ` title="${esc(visTip)}">${esc(visLabel)}</button>`);
+    }
     btns.push(`<button type="button" class="st-btn st-btn--secondary mv-btn" data-act="flags" data-id="${esc(id)}"${busy ? " disabled" : ""}` +
       ` title="${esc(tr("models.flags.tip", "Model config flags"))}">${icon("settings", "st-icon")}<span>${esc(tr("models.flags", "Flags"))}</span></button>`);
 
@@ -623,7 +668,9 @@
                        m.fit ? m.fit.predicted_tps : null, m.fit ? m.fit.predicted_tps_helper : null,
                        state.pending.has(String(m.id)), m.configured === false,
                        m.configured === true && m.engine_built === false && !!m.geometry && m.geometry !== "flash_next",
-                       !!(state.shapeJob && String(state.shapeJob.id) === String(m.id))]),
+                       !!(state.shapeJob && String(state.shapeJob.id) === String(m.id)),
+                       m.mmproj || null, m.vision_enabled === true,
+                       state.setupVision[String(m.id)] !== false]),
     ]);
     if (sig === state.sig) return;
     state.sig = sig;
@@ -731,7 +778,8 @@
     const btn = $("models-setup-go");
     btn.disabled = true;
     try {
-      const r = await post("models/setup", {id});
+      const payload = m.mmproj ? {id, vision: state.setupVision[id] !== false} : {id};
+      const r = await post("models/setup", payload);
       closeSetup();
       if (r && r.status === "configured") {
         toast("info", tr("models.setup.already", "{name} is already set up - load it any time", {name}));
@@ -832,6 +880,35 @@
     }
     if (kind === "setup") { openSetup(m); return; }   // the card's confirm POSTs; nothing runs before that
     if (kind === "engine-shape") { buildShapeEngine(id); return; }   // a polled background job, not a pending action
+    if (kind === "vision") {
+      if (m.configured === false) {
+        state.setupVision[id] = state.setupVision[id] === false;
+        if (state.setupFor === String(id)) {
+          $("models-setup-vis").checked = state.setupVision[id] !== false;
+          syncSetupCmd(m);
+        }
+        renderTable();
+        return;
+      }
+      const next = !m.vision_enabled;
+      state.pending.add(id);
+      render();
+      try {
+        const data = await post("models/vision", {id, enabled: next});
+        const file = (data && data.mmproj_name) || m.mmproj_name || "";
+        const note = data && data.reload ? tr("models.vision.reload", "Reload the model to apply.") : "";
+        toast("success", next
+          ? (file ? tr("models.vision.enabledFile", "Vision enabled for {name} ({file})", {name, file})
+                  : tr("models.vision.enabled", "Vision enabled for {name}", {name}))
+          : tr("models.vision.disabled", "Vision disabled for {name}", {name}), note);
+      } catch (e) {
+        toast("error", tr("models.vision.failed", "Could not update vision"), errText(e));
+      } finally {
+        state.pending.delete(id);
+        refresh(true);
+      }
+      return;
+    }
     if (state.swapping) {   // the server is re-execing into another model: these POSTs would answer 409
       toast("info", tr("models.swapping.wait", "The server is already restarting; wait for it to come back."));
       return;
