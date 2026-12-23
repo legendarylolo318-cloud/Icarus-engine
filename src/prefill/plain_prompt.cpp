@@ -199,10 +199,11 @@ bool PlainModel::prompt_return(std::string& err) {
     if (!strata::gpu::stream_sync(cs_)) { err = std::string("plain prompt: ") + strata::gpu::last_error(); return false; }
     for (int64_t s = borrow_first_; s < n; ++s) free_[(size_t) slot_layer_[(size_t) s]].push_back((int32_t) s);
     borrow_first_ = -1;
-    // the experts the prompt displaced, back into the slots: straight from pinned RAM, else through fill_slot
+    // the experts the prompt displaced, back into the slots: straight from pinned RAM, else in parallel through fill_tier
+    std::vector<std::pair<int64_t, int32_t>> slow;
     for (const auto& [l, e] : borrowed_res_) {
         auto& f = free_[(size_t) l];
-        if (f.empty()) break;
+        if (f.empty()) continue;
         const uint8_t* hb = src_->transient(l, e) ? nullptr : src_->blob(l, e);
         if (hb != nullptr && (strata::gpu::is_host_usm(hb) || (dev_ >= 0 && src_->registered_on(dev_)))) {
             const int32_t slot = f.back();
@@ -212,11 +213,15 @@ bool PlainModel::prompt_return(std::string& err) {
             }
             f.pop_back();
             res_[(size_t) (l * spec_.n_expert + e)] = slot;
-        } else if (!fill_slot(l, e, err)) {
-            return false;
+        } else {
+            slow.emplace_back(l, e);
         }
     }
     borrowed_res_.clear();
+    if (!slow.empty()) {
+        int64_t filled = 0;
+        if (!fill_tier(slow, filled, err)) return false;
+    }
     if (!strata::gpu::stream_sync(cs_)) { err = std::string("plain prompt: ") + strata::gpu::last_error(); return false; }
     return true;
 }
@@ -1269,6 +1274,11 @@ bool PlainModel::prompt_split(const int32_t* tokens, int64_t n, int64_t pos, int
             (void) c[i]->prompt_return(e2);
         }
     };
+    static const bool profile = strata::env_get("PROMPT_PROFILE") != nullptr;
+    auto since = [](std::chrono::steady_clock::time_point t) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+    };
+    const auto tb = std::chrono::steady_clock::now();
     int64_t longest = 0;
     for (size_t i = 0; i < c.size(); ++i) {
         const OnDevice on(c[i]->dev_);
@@ -1284,6 +1294,9 @@ bool PlainModel::prompt_split(const int32_t* tokens, int64_t n, int64_t pos, int
         }
         longest = std::max(longest, c[i]->pb_.T);
     }
+    if (profile)
+        std::fprintf(stderr, "icarus plain: borrowing the tier's slots %.1f ms\n", since(tb));
+    auto tc = std::chrono::steady_clock::now();
     bool ok = true;
     if (opt_.pipeline_windows == 0) {
         for (int64_t c0 = 0; ok && c0 < n; c0 += longest) {
@@ -1340,16 +1353,24 @@ bool PlainModel::prompt_split(const int32_t* tokens, int64_t n, int64_t pos, int
             }
         }
     }
+    const double chunks_ms = since(tc);
+    tc = std::chrono::steady_clock::now();
     std::string err2;
     for (PlainModel* st : c) {
         const OnDevice on(st->dev_);
         if (!st->prompt_return(err2) && ok) { err = err2; ok = false; }
     }
+    if (profile)
+        std::fprintf(stderr, "icarus plain: the chunks %.1f ms, giving the tier its slots back %.1f ms\n",
+                     chunks_ms, since(tc));
     if (!ok) return false;
+    const auto ts = std::chrono::steady_clock::now();
     for (PlainModel* st : c) {   // each tier's counts from the prompt, its free slots filled (prompt_one)
         const OnDevice on(st->dev_);
         if (!st->prompt_settle(err)) return false;
     }
+    if (profile)
+        std::fprintf(stderr, "icarus plain: the tier after the prompt: %.1f ms\n", since(ts));
     return true;
 }
 

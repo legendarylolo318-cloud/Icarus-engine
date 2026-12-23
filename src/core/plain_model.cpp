@@ -2045,15 +2045,18 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
             (tier_whole_ && b.int8_below != INT64_MAX && (int64_t) TK >= b.int8_below * (int64_t) E);
     const uint64_t f16 = b.f16 ? 1 : 0;
     // the experts' intermediates: the FP16 path's are one group's rows (group_rows: the groups are cut to it; an
-    // expert has at most U), the int8 path's every routed row
-    b.group_rows = (int64_t) (b.int8 ? TK : std::min<uint64_t>(TK, 2 * U));
-    const uint64_t GR = (uint64_t) b.group_rows, gates = s.expert_no_gate() ? 1 : 2;
-    take(b.xs16, f16 * TK * ME * 2); take(b.gu, GR * gates * FF * 4); take(b.hh, GR * FF * 4);
-    take(b.h16, f16 * GR * FF * 2);
-    take(b.dm, f16 * TK * ME * 4); take(b.parts, TK * ME * 4); take(b.moe_out, U * N * 4);
-    take(b.src, TK * 4); take(b.slot, TK * 4); take(b.bounds, (E + 1) * 4); take(b.entry, TK * 4);
-    take(b.dq_gu, f16 * (uint64_t) PromptBufs::kGroup * (uint64_t) b.gu_elems * 2);
-    take(b.dq_d, f16 * (uint64_t) PromptBufs::kGroup * (uint64_t) b.d_elems * 2);
+    // expert has at most U), the int8 path's every routed row.  For ungated experts (NemoChonk), relu_clamp_sqr runs
+    // in place so hh aliases gu (saves TK * FF * 4 bytes).  For NemoChonk borrowing a single contiguous buffer
+    // (pieces == nullptr), the mutually-exclusive MoE, GDP, MQA and FFN stages share one overlay region (~2x smaller
+    // prompt footprint per token, doubling/quadrupling prompt_chunk inside the same borrowed VRAM).
+    const bool nc_ov = nemochonk_ && pieces == nullptr;
+    uint64_t ov0 = 0, ov_max = 0;
+    auto ov_begin = [&] { if (nc_ov) { ov0 = at; ov_max = at; } };
+    auto ov_branch = [&] { if (nc_ov) { ov_max = std::max(ov_max, at); at = ov0; } };
+    auto ov_end = [&] { if (nc_ov) { at = std::max(ov_max, at); } };
+
+    take(b.moe_out, U * N * 4);
+    take(b.bounds, (E + 1) * 4);
     take(b.stage, 2 * (uint64_t) PromptBufs::kGroup * lay.max_blob);   // two halves: one copied while one is read
     // the int8 activations: values, then a scale and a sum per 32 (iq_mmq_act_bytes); twice as many where a product
     // reads them with every block repeated (Q2_K, iq_mmq_type_dup), and a second copy of the routed rows for a layer
@@ -2077,15 +2080,73 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
     dup = dup || (has_mtp_ && k::iq_mmq_type_dup(mtp_eh_.type));
     const uint64_t rep = dup ? 2 : 1;
     const uint64_t xq_cols = rep * std::max<uint64_t>(b.int8 ? TK * ME : 0, U * max_in);   // the routed rows', or a dense input's
-    take(b.xq, xq_cols + 2 * (xq_cols / 32) * 4); take(b.hq, b.int8 ? rep * (TK * FF + 2 * TK * (FF / 32) * 4) : 0);
+    take(b.xq, xq_cols + 2 * (xq_cols / 32) * 4);
     take(b.xq2, dup_mixed && b.int8 ? rep * (TK * ME + 2 * TK * (ME / 32) * 4) : 0);
     if (!(dup_mixed && b.int8) && (dev != nullptr || (pieces != nullptr && !sizing))) b.xq2 = nullptr;
     take(b.identity, std::max(TK, U) * 4);   // a dense product's T rows too (a dense model routes none)
     take(b.wtab, E * sizeof(void*)); take(b.rbounds, (2 * E + 2) * 4); take(b.dense_bounds, 2 * sizeof(int32_t));
+    take(b.gemm_scratch, (uint64_t) b.gemm_elems * 2);
+    if (nemochonk_) {   // live across the whole block (not in the stage overlay)
+        const uint64_t HC = 3;
+        take(b.g_hs, U * HC * N * 4);
+        take(b.nc_shortcut, U * N * 4);
+        take(b.nc_lat_in, U * ME * 4);
+        take(b.nc_lat_out, U * ME * 4);
+    }
+
+    // ---- Stage-local overlay for NemoChonk (MoE || GDP || MQA || FFN)
+    ov_begin();
+    b.group_rows = (int64_t) (b.int8 ? TK : std::min<uint64_t>(TK, 2 * U));
+    const uint64_t GR = (uint64_t) b.group_rows, gates = s.expert_no_gate() ? 1 : 2;
+    take(b.xs16, f16 * TK * ME * 2);
+    take(b.gu, GR * gates * FF * 4);
+    if (s.expert_no_gate()) b.hh = b.gu;
+    else take(b.hh, GR * FF * 4);
+    take(b.h16, f16 * GR * FF * 2);
+    take(b.dm, f16 * TK * ME * 4); take(b.parts, TK * ME * 4);
+    take(b.src, TK * 4); take(b.slot, TK * 4); take(b.entry, TK * 4);
+    take(b.dq_gu, f16 * (uint64_t) PromptBufs::kGroup * (uint64_t) b.gu_elems * 2);
+    take(b.dq_d, f16 * (uint64_t) PromptBufs::kGroup * (uint64_t) b.d_elems * 2);
+    take(b.hq, b.int8 ? rep * (TK * FF + 2 * TK * (FF / 32) * 4) : 0);
     // the CPU's share of the missed experts (plain_prompt.cpp): at most a window's tokens an expert, so 8 E rows
     b.cpu_cap = std::min<int64_t>((int64_t) TK, (int64_t) k::cpu::MAXT * (int64_t) E);
     take(b.cpu, (uint64_t) b.cpu_cap * ME * 4); take(b.cpu_row, (uint64_t) b.cpu_cap * 4);
-    take(b.gemm_scratch, (uint64_t) b.gemm_elems * 2);
+    if (nemochonk_) {   // plain_prompt_nemochonk.cpp
+        const uint64_t R = (uint64_t) s.ssm_householder_count;
+        const uint64_t GH = (uint64_t) s.ssm_n_group, GD = (uint64_t) s.ssm_d_state;
+        const uint64_t GQ = GH * GD, GK = GQ * R, GV = ZV * R;
+        const uint64_t IH = (uint64_t) s.idx_n_head, ID = (uint64_t) s.idx_key_length;
+        const uint64_t FW = (uint64_t) std::max<int64_t>(s.n_ff, s.n_ff_exp);
+        const uint64_t score_rows = std::min<uint64_t>(U, 64);
+        // GDP branch
+        ov_branch();
+        take(b.nc_gdp_proj, U * (GQ + GK + GV + ZV) * 4);
+        b.nc_q = b.nc_gdp_proj;
+        b.nc_k = b.nc_gdp_proj ? b.nc_q + U * GQ : nullptr;
+        b.nc_v = b.nc_gdp_proj ? b.nc_k + U * GK : nullptr;
+        b.nc_ogate = b.nc_gdp_proj ? b.nc_v + U * GV : nullptr;
+        take(b.nc_qc, U * GQ * 4); take(b.nc_kc, U * GK * 4); take(b.nc_vc, U * GV * 4);
+        take(b.nc_ab, U * (GH + GH * R) * 4);
+        b.nc_alpha = b.nc_ab;
+        take(b.nc_gate, U * GH * 4); take(b.nc_beta, U * GH * R * 4);
+        take(b.nc_o, U * ZV * 4); take(b.nc_oy, U * ZV * 4);
+        // MQA + lightning indexer branch
+        ov_branch();
+        take(b.nc_mqa_proj, U * (NH * HD + 2 * HD + ID) * 4);
+        b.nc_mq = b.nc_mqa_proj;
+        b.nc_mk = b.nc_mqa_proj ? b.nc_mq + U * NH * HD : nullptr;
+        b.nc_mv = b.nc_mqa_proj ? b.nc_mk + U * HD : nullptr;
+        b.nc_ik = b.nc_mqa_proj ? b.nc_mv + U * HD : nullptr;
+        take(b.nc_mqa_out, U * NH * HD * 4);
+        take(b.nc_iq_in, U * N * 4); take(b.nc_iq, U * IH * ID * 4);
+        take(b.nc_iw, U * IH * 4);
+        take(b.nc_scores, score_rows * (uint64_t) opt_.max_cells * 4);
+        take(b.nc_ids, U * (uint64_t) s.idx_top_k * 4);
+        // Dense / shared FFN & MTP concat branch
+        ov_branch();
+        take(b.nc_ffu, U * std::max<uint64_t>(FW, has_mtp_ ? 2 * N : 0) * 4);   // (the MTP layer's input too)
+        ov_end();
+    }
     if (kv_stream_slots_ > 0) {   // --kv-resident: one attention layer's whole K/V, staged from the host copy per
         const auto qs = attn_shapes();   // layer and chunk (the identity layout, page_table_ its table)
         const uint64_t pairs = (uint64_t) n_pages_ * NKV * (uint64_t) qs.page_size;
@@ -2125,39 +2186,6 @@ void PlainModel::prompt_carve(int64_t T, PromptBufs& b, uint8_t* dev, uint8_t* h
         take(b.g_iq, U * IH * ID * 4); take(b.g_ik, U * ID * 4); take(b.g_ig, U * ID * 4); take(b.g_iw, U * IH * 4);
         take(b.g_scores, U * blocks * 4); take(b.g_ids, U * cap * 4);
         take(b.g_ffg, U * FW * 4); take(b.g_ffu, U * FW * 4);
-    }
-    if (nemochonk_) {   // plain_prompt_nemochonk.cpp
-        const uint64_t HC = 3, R = (uint64_t) s.ssm_householder_count;
-        const uint64_t GH = (uint64_t) s.ssm_n_group, GD = (uint64_t) s.ssm_d_state;
-        const uint64_t GQ = GH * GD, GK = GQ * R, GV = ZV * R;
-        const uint64_t IH = (uint64_t) s.idx_n_head, ID = (uint64_t) s.idx_key_length;
-        const uint64_t FW = (uint64_t) std::max<int64_t>(s.n_ff, s.n_ff_exp);
-        const uint64_t score_rows = std::min<uint64_t>(U, 64);
-        take(b.g_hs, U * HC * N * 4);
-        take(b.nc_shortcut, U * N * 4);
-        take(b.nc_lat_in, U * ME * 4);
-        take(b.nc_lat_out, U * ME * 4);
-        take(b.nc_gdp_proj, U * (GQ + GK + GV + ZV) * 4);
-        b.nc_q = b.nc_gdp_proj;
-        b.nc_k = b.nc_gdp_proj ? b.nc_q + U * GQ : nullptr;
-        b.nc_v = b.nc_gdp_proj ? b.nc_k + U * GK : nullptr;
-        b.nc_ogate = b.nc_gdp_proj ? b.nc_v + U * GV : nullptr;
-        take(b.nc_qc, U * GQ * 4); take(b.nc_kc, U * GK * 4); take(b.nc_vc, U * GV * 4);
-        take(b.nc_ab, U * (GH + GH * R) * 4);
-        b.nc_alpha = b.nc_ab;
-        take(b.nc_gate, U * GH * 4); take(b.nc_beta, U * GH * R * 4);
-        take(b.nc_o, U * ZV * 4); take(b.nc_oy, U * ZV * 4);
-        take(b.nc_mqa_proj, U * (NH * HD + 2 * HD + ID) * 4);
-        b.nc_mq = b.nc_mqa_proj;
-        b.nc_mk = b.nc_mqa_proj ? b.nc_mq + U * NH * HD : nullptr;
-        b.nc_mv = b.nc_mqa_proj ? b.nc_mk + U * HD : nullptr;
-        b.nc_ik = b.nc_mqa_proj ? b.nc_mv + U * HD : nullptr;
-        take(b.nc_mqa_out, U * NH * HD * 4);
-        take(b.nc_iq_in, U * N * 4); take(b.nc_iq, U * IH * ID * 4);
-        take(b.nc_iw, U * IH * 4);
-        take(b.nc_scores, score_rows * (uint64_t) opt_.max_cells * 4);
-        take(b.nc_ids, U * (uint64_t) s.idx_top_k * 4);
-        take(b.nc_ffu, U * std::max<uint64_t>(FW, has_mtp_ ? 2 * N : 0) * 4);   // (the MTP layer's input too)
     }
     dev_bytes = at;
     at = 0;
@@ -2483,7 +2511,7 @@ bool PlainModel::open_experts(std::string& err) {
     if (!slot_bytes.empty() && !cache_.open_sized(slot_bytes, L, E, err)) return false;
     n_slots_ = (int64_t) slot_bytes.size();
     tier_whole_ = q == E;
-    if (!opt_.prompt_chunk_given && opt_.prompt_chunk > 0 && prompt_host_ != nullptr && first() && last())
+    if (!opt_.prompt_chunk_given && opt_.prompt_chunk > 0 && prompt_host_ != nullptr && first())
         auto_prompt_chunk(q == E ? room - per_layer_b * (uint64_t) q : 0);
     // every expert has its slot and VRAM is left beside the tier: the prompt's buffers there, for the longest chunk
     // they fit (prompt_borrow then lends no slot, so the prompt reads no expert from RAM)
@@ -2785,11 +2813,17 @@ void PlainModel::auto_prompt_chunk(uint64_t beside) {
     const uint64_t* off = cache_.slot_offsets();
     const int64_t n = n_slots_;
     const int64_t lowest = lend_lowest(n);
+    // When experts do not all fit in RAM (!in_ram_), every lent VRAM slot must also be duplicated in the RAM
+    // complement budget to avoid NVMe spills during prefill and prompt_return; capping the auto chunk to half the
+    // lendable tier avoids crowding out hot decode experts (NemoChonk-Nano 95B on RX 7800 XT + RTX 3060 Ti: 8192
+    // beat 16384 on 16K/32K wall-clock, 17.4/33.3 s vs 22.9/35.8 s, while keeping 3.1 GiB more experts in RAM).
+    const uint64_t lend_avail = off != nullptr && n >= 2 ? off[n] - off[lowest] : 0;
+    const uint64_t lend_cap = in_ram_ ? lend_avail : lend_avail / 2;
     const int64_t c = strata::prefill::auto_chunk(opt_.max_cells, [&](int64_t t) {
         uint64_t db = 0, hb = 0;
         prompt_carve(t, pb_, nullptr, nullptr, db, hb);
         if (beside > 0) return db <= beside && db <= max_alloc_bytes();
-        return off != nullptr && n >= 2 && off[n] - off[lowest] >= db;
+        return lend_cap > 0 && db <= lend_cap;
     }, std::min(strata::prefill::auto_max(), strata::prefill::kAutoSplitMax));
     // only upward: a chunk below the one asked kept the old way (prompt_borrow halves it until it fits) read faster.
     // The RX 9060 XT, llm-jp-4.1 16K at 8 GiB of VRAM and 20 GiB of RAM (2026-10-26): the chunk chosen here 2048, 310
@@ -2803,6 +2837,18 @@ void PlainModel::auto_prompt_chunk(uint64_t beside) {
                              "pinned memory: %lld\n", (long long) c, (unsigned long long) (hb >> 20),
                      (long long) opt_.prompt_chunk);
         return;
+    }
+    if (!last()) {   // a layer split's handoff buffer must hold the larger chunk too (later stages inherit opt_.prompt_chunk)
+        void* hh = nullptr;
+        if (!strata::gpu::alloc_host(&hh, (size_t) (c * hand_w_) * 4)) {
+            strata::gpu::free(h);
+            std::fprintf(stderr, "icarus plain: prompt chunks of %lld tokens would fit the tier, but not their %llu MiB "
+                                 "handoff buffer: %lld\n", (long long) c, (unsigned long long) ((c * hand_w_ * 4) >> 20),
+                         (long long) opt_.prompt_chunk);
+            return;
+        }
+        strata::gpu::free(hand_host_);
+        hand_host_ = static_cast<float*>(hh);
     }
     strata::gpu::free(prompt_host_);
     prompt_host_ = h;
@@ -3135,6 +3181,23 @@ void PlainModel::finish_experts() {
                         : pin_env != nullptr && std::strcmp(pin_env, "1") == 0                          ? Pin::on
                                                                                                          : Pin::automatic;
         std::string why;
+        // a layer split: keep each stage's prompt-borrowed tail slots in RAM too (as generate.cpp's stage_lend_regions)
+        if (!next_.empty()) {
+            std::vector<std::vector<std::pair<int32_t, int32_t>>> regions;
+            for (PlainModel* st : chain()) {
+                if (st->lend_from_ < 0 || st->lend_from_ >= st->n_slots_) continue;
+                std::vector<std::pair<int32_t, int32_t>> region;
+                for (int64_t l : st->moe_local_)
+                    for (int64_t e = 0; e < E; ++e)
+                        if (st->res_[(size_t) (l * E + e)] >= st->lend_from_)
+                            region.emplace_back((int32_t) l, (int32_t) e);
+                std::sort(region.begin(), region.end(), [&](const auto& a, const auto& b) {
+                    return st->res_[(size_t) (a.first * E + a.second)] > st->res_[(size_t) (b.first * E + b.second)];
+                });
+                if (!region.empty()) regions.push_back(std::move(region));
+            }
+            if (!regions.empty()) file->stage_lend_regions(std::move(regions));
+        }
         // --resident-budget-gib: at most that much, still within what the RAM allows
         const uint64_t budget = opt_.resident_gib > 0 ? (uint64_t) (opt_.resident_gib * 1073741824.0)
                                                       : FileExpertSource::kResidentWhatFits;

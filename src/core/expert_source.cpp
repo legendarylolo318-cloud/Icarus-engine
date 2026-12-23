@@ -2613,8 +2613,11 @@ bool FileExpertSource::pin_complement(
         if (pair_slot[i] >= 0 && pair_slot[i] < n_slots)
             slot_bytes[(size_t) pair_slot[i]] = layout.blob_bytes(primary_gpu_pairs[i].first, primary_gpu_pairs[i].second);
     const bool what_fits = budget_bytes == kResidentWhatFits;   // #467: the soft mode's second try
+    const bool had_budget = budget_bytes > 0;
     const int64_t lend_asked = lend_from_slot;   // #11: the lent slots whose experts stay on the files are read again
     int64_t budget_lent = 0, budget_lendable = 0;   // the lend region's slots kept by a budget (below), and its size
+    int64_t stage_lent = 0;
+    uint64_t stage_lent_bytes = 0;
     uint64_t budget_physical = 0;   // #403: the RAM reading a budget was sized from (0: no budget)
     if (budget_bytes > 0) {
         // CS-T: a RAM budget.  The complement's experts in `rank` order (the expert profile, hottest first) while
@@ -2671,6 +2674,14 @@ bool FileExpertSource::pin_complement(
                 lend_bytes += b;
                 ++budget_lent;
             }
+        } else if (!stage_lend_regions_.empty()) {
+            const uint64_t lend_cap = rank != nullptr ? (budget_bytes / 4) * 3 : budget_bytes;
+            const uint64_t before = at;
+            const int64_t kept = detail::append_stage_lend_regions(n_layers_, n_expert_, blob_sizes, ranked, at,
+                                                                   lend_cap, stage_lend_regions_, err);
+            if (kept < 0) return false;
+            stage_lent += kept;
+            stage_lent_bytes += at - before;
         }
         int64_t held = 0;
         int64_t wanted = 0;   // the ranked experts no GPU holds
@@ -2704,6 +2715,13 @@ bool FileExpertSource::pin_complement(
                 lend_bytes += b;
                 ++budget_lent;
             }
+        } else if (!stage_lend_regions_.empty() && at < budget_bytes) {
+            const uint64_t before = at;
+            const int64_t kept = detail::append_stage_lend_regions(n_layers_, n_expert_, blob_sizes, ranked, at,
+                                                                   budget_bytes, stage_lend_regions_, err);
+            if (kept < 0) return false;
+            stage_lent += kept;
+            stage_lent_bytes += at - before;
         }
         if (budget_lendable > 0)
             std::fprintf(stderr, "FileExpertSource: the prompt path's lend region: %lld of its %lld slots keep their "
@@ -2771,9 +2789,7 @@ bool FileExpertSource::pin_complement(
     // 3.7 GiB read from the NVMe, against 1.1 GiB in the arena mode, and 1.5 s of a 3.9 s chunk on host staging).
     // The regions walk each stage's highest slots first, as the borrowing does; the whole copy, complement and
     // regions together, stays within one budget, and experts past it keep the file fallback they had.
-    int64_t stage_lent = 0;
-    uint64_t stage_lent_bytes = 0;
-    if (!stage_lend_regions_.empty()) {
+    if (!had_budget && !stage_lend_regions_.empty()) {
         if (budget == std::numeric_limits<uint64_t>::max()) {   // #403: the one reading, taken now
             if (physical == 0 && !available_memory_bytes(physical)) {
                 err = "FileExpertSource: cannot determine available RAM for the stage lend regions";

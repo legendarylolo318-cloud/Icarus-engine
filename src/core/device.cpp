@@ -1398,14 +1398,22 @@ uint64_t max_alloc_bytes() {
         // 1 GiB cut a 4.2 GiB tier into pieces, and the prompt path borrows from one piece only.  Elsewhere a larger
         // allocation may be taken without an error and not hold (expert_cache.hpp), and the claim stands.
         const bool hip = Runtime::get().device().get_backend() == sycl::backend::ext_oneapi_hip;
-        const uint64_t most = hip && lim == 0 ? total / 2 : 1ull << 30;
+        uint64_t most = 1ull << 30;
+        if (hip && lim == 0) {
+            size_t f = 0, t = 0;
+            const uint64_t free_cap = strata::gpu::mem_info(&f, &t) && f > (512ull << 20) ? (uint64_t) f - (512ull << 20) : 0;
+            most = std::max<uint64_t>(total / 2, free_cap);
+        }
         if (claim >= most || total < (8ull << 30)) return claim;
         uint64_t good = claim;
-        for (uint64_t want = claim * 2; want <= most; want *= 2) {
-            void* p = strata::gpu::alloc_device((size_t) want);
+        for (uint64_t want = claim * 2;; want *= 2) {
+            const uint64_t try_b = std::min(want, most);
+            if (try_b <= good) break;
+            void* p = strata::gpu::alloc_device((size_t) try_b);
             if (p == nullptr) break;
             strata::gpu::free(p);
-            good = want;
+            good = try_b;
+            if (try_b >= most) break;
         }
         return good;
     }();
