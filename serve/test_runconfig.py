@@ -88,6 +88,45 @@ class CustomArgsUnit(unittest.TestCase):
             self.assertNotEqual(vram_elastic_key(base),
                                 vram_elastic_key({**base, "custom_args": "--layer-split auto"}))
 
+    def test_parallel_flag_round_trip_and_engine_args(self):
+        base = {"args": ["--native", "/m.gguf"], "vram_elastic": False, "session_save_reclaim": False,
+                "expert_profile_save": False}
+        # Default / "auto" reads as None with default=1 metadata
+        v0 = runconfig.view({**base, "parallel": "auto"}, Path("/tmp/xestrata-m.json"))
+        row0 = next(k for k in v0["keys"] if k["key"] == "parallel")
+        self.assertIsNone(row0["value"])
+        self.assertEqual((row0["kind"], row0["min"], row0["step"], row0["default"]), ("number", 1, 1, 1))
+        self.assertNotIn("--batch", engine_args({**base, "parallel": "auto"}))
+
+        # Setting parallel=3 emits --batch 3
+        cfg3, changed = runconfig.apply(base, {"parallel": 3}, "model")
+        self.assertEqual(changed, ["parallel"])
+        self.assertEqual(cfg3["parallel"], 3)
+        self.assertEqual(engine_args(cfg3)[-2:], ["--batch", "3"])
+
+        # Setting parallel=1 disables batching and removes stale --batch from args
+        cfg_batch = {**base, "args": ["--native", "/m.gguf", "--batch", "4"]}
+        self.assertEqual(runconfig.value_of(cfg_batch, "parallel"), 4)
+        cfg1, changed1 = runconfig.apply(cfg_batch, {"parallel": 1}, "model")
+        self.assertEqual(changed1, ["parallel"])
+        self.assertEqual(cfg1["parallel"], 1)
+        self.assertNotIn("--batch", cfg1["args"])
+        self.assertNotIn("--batch", engine_args(cfg1))
+
+        # Clearing parallel removes it and falls back to default (1)
+        cleared, changed2 = runconfig.apply(cfg3, {"parallel": None}, "model")
+        self.assertEqual(changed2, ["parallel"])
+        self.assertNotIn("parallel", cleared)
+        self.assertNotIn("--batch", engine_args(cleared))
+
+        # Invalid values and global scope rejected
+        for bad in (0, -2, 1.5, "3", True, False):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    runconfig.check("parallel", bad, {})
+        with self.assertRaises(ValueError):
+            runconfig.apply({}, {"parallel": 2}, "global")
+
 
 class PerModelConfigEndpoint(unittest.TestCase):
     def setUp(self):

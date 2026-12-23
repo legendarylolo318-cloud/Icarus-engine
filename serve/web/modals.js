@@ -213,8 +213,12 @@ dialog.icm-dialog::backdrop { background: color-mix(in srgb, var(--st-bg) 62%, t
         (k.set ? ' <button type="button" class="st-btn st-btn--secondary" data-flag-clear="' + idx + '">' + esc(t("about.cfgClear", "Clear")) + "</button>" : "");
     }
     const text = v == null ? "" : v === "" ? "off" : Array.isArray(v) ? v.join(", ") : String(v);
-    return '<input class="st-input" id="' + id + '"' + (k.kind === "number" ? ' type="number" step="any" min="0"' : ' type="text"') +
-      ' value="' + esc(text) + '" placeholder="' + esc(ph) + '" autocomplete="off">';
+    const numAttrs = k.kind === "number"
+      ? ' type="number" step="' + esc(k.step != null ? String(k.step) : "any") + '" min="' + esc(k.min != null ? String(k.min) : "0") + '"'
+      : ' type="text"';
+    const hint = k.default != null ? String(k.default) + " (" + ph + ")" : ph;
+    return '<input class="st-input" id="' + id + '"' + numAttrs +
+      ' value="' + esc(text) + '" placeholder="' + esc(hint) + '" autocomplete="off">';
   }
 
   function renderFlags(cfg, regModel, cfgErr) {

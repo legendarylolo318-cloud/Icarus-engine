@@ -1698,6 +1698,7 @@ const CFG_HELP = {
   api_monitor: () => tr("about.cfgMonitor", "Keep the last 100 requests' prompts and answers in memory for /api-monitor (on by default; false turns it off)"),
   open_browser: () => tr("about.cfgBrowser", "Open the chat page in the browser when the model is ready"),
   vram_reserve_mib: () => tr("about.cfgReserve", "VRAM in MiB the engine leaves free for other programs (engine default 700)"),
+  parallel: () => tr("about.cfgParallel", "Parallel requests decoded together in batch slots (1: one at a time, default; 2-16: concurrent slots)"),
 };
 function cfgInput(k, id, v, placeholder) {
   if (k.kind === "bool" || k.kind === "enum") {
@@ -1712,8 +1713,12 @@ function cfgInput(k, id, v, placeholder) {
   // the stored empty value has one spelling in every language: a translated word would come back as that word and
   // be saved as a URL, a name or a number (the selects carry their own value, so their labels may be translated)
   const text = v == null ? "" : v === "" ? "off" : Array.isArray(v) ? v.join(", ") : String(v);
-  return `<input class="st-input" id="${id}" ${k.kind === "number" ? 'type="number" step="any" min="0"' : 'type="text"'} ` +
-    `value="${esc(text)}" placeholder="${esc(placeholder)}" autocomplete="off">`;
+  const numAttrs = k.kind === "number"
+    ? `type="number" step="${esc(k.step != null ? String(k.step) : "any")}" min="${esc(k.min != null ? String(k.min) : "0")}"`
+    : 'type="text"';
+  const hint = k.default != null ? `${k.default} (${placeholder})` : placeholder;
+  return `<input class="st-input" id="${id}" ${numAttrs} ` +
+    `value="${esc(text)}" placeholder="${esc(hint)}" autocomplete="off">`;
 }
 async function loadConfig() {
   let r;

@@ -61,6 +61,8 @@ EDITABLE = [
     ("vram_reserve_mib", ("arg", "--vram-reserve-mib"),
      ("VRAM in MiB the engine leaves free for other programs (engine default: a 32nd of the card's memory, "
       "between 700 and 768 MiB)")),
+    ("parallel", "int>=1",
+     "Parallel requests decoded together in batch slots (1: one at a time, default; 2-16: concurrent slots)"),
     ("custom_args", "args",
      "Extra arguments added to the engine command when this model starts (empty: defaults)"),
     ("search_engine", ("enum", list(option_values.SEARCH_ENGINES)),
@@ -98,6 +100,15 @@ def value_of(cfg: dict, key: str):
         return s.get(key.split(".", 1)[1]) if isinstance(s, dict) else None
     if isinstance(kind, tuple) and kind[0] == "arg":
         return _arg(cfg, kind[1])
+    if key == "parallel":
+        v = cfg.get("parallel")
+        if isinstance(v, int) and not isinstance(v, bool):
+            return v
+        for flag in ("--batch", "--slots"):
+            a = _arg(cfg, flag)
+            if isinstance(a, int):
+                return a
+        return None
     return cfg.get(key)
 
 
@@ -115,7 +126,8 @@ def view(cfg: dict, path: str | Path, settings: dict | None = None, settings_pat
     for key, kind, help_ in EDITABLE:
         k = kind[0] if isinstance(kind, tuple) else kind
         row = {"key": key, "value": value_of(cfg, key), "help": help_,
-               "kind": "number" if k in ("sampling", "arg", "int>=0", "num>=0") else k,
+               "kind": "number" if k in ("sampling", "arg", "int>=0", "int>=1", "num>=0") else k,
+               **({"min": 1, "step": 1, "default": 1} if k == "int>=1" else {}),
                **({"choices": kind[1]} if k == "enum" else {}), "scopes": ["model"]}
         if k == "secret":                                # its value never leaves the server: only whether it is set
             row.update({"value": None, "scopes": ["global"], "global": None, "set": bool(settings.get(key))})
@@ -205,6 +217,8 @@ def check(key: str, v, cfg: dict):
         return shlex.join(tokens) if tokens else None
     if k == "int>=0":
         return _number(key, v, whole=True)
+    if k == "int>=1":
+        return _number(key, v, whole=True, lo=1)
     if k == "num>=0":
         return _number(key, v)
     if k == "arg":
@@ -263,6 +277,18 @@ def apply(cfg: dict, changes: dict, scope: str = "model") -> tuple[dict, list[st
             elif v is not None:
                 a += [flag, str(v)]
             new["args"] = a
+        elif key == "parallel":
+            if isinstance(new.get("args"), list):
+                a = list(new["args"])
+                for flag in ("--batch", "--slots"):
+                    while flag in a[:-1]:
+                        i = a.index(flag)
+                        del a[i:i + 2]
+                new["args"] = a
+            if v is None:
+                new.pop("parallel", None)
+            else:
+                new["parallel"] = v
         elif v is None:
             new.pop(key, None)
         else:
