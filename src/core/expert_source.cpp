@@ -4156,6 +4156,7 @@ struct TierStats {
         double gap = 0, prep = 0, run = 0, net = 0;                     // ms
         std::vector<int64_t> last;                                      // layers each worker's compute was the longest
         std::vector<double> each;                                       // each worker's compute, ms
+        double most = 0, wire = 0;   // ms: each layer's longest compute, and what the helpers took beyond it where they ended last
     } by[kWidths];
     Clock::time_point win_last{};
     int64_t win_layer = -2;
@@ -4251,6 +4252,8 @@ std::string tier_stats_widths(int64_t n_layers) {
                 std::snprintf(b, sizeof b, " %.1f", (double) c / n);
                 out += b;
             }
+            std::snprintf(b, sizeof b, "; the layers' longest %.1f, their way %.1f ms", w.most / n, w.wire / n);
+            out += b;
             for (size_t j = 0; j < w.each.size(); ++j) {
                 std::snprintf(b, sizeof b, "%s%.1f", j == 0 ? ", their compute " : " ", w.each[j] / n);
                 out += b;
@@ -4860,6 +4863,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                     if (ms > most) { most = ms; who = i; }
                 }
             if (who < now.size()) ++wide->last[who];
+            wide->most += most;
+            if (who < now.size() && ms_between(own_end, c4) > 0.03) wide->wire += std::max(0.0, ms_between(c1, c4) - most);
         }
     }
     if (stats) {

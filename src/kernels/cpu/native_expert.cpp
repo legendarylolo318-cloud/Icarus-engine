@@ -128,6 +128,28 @@ bool native_row_to_float(int type, const void* src, float* dst, int64_t n) {
     return true;
 }
 
+bool native_part_fmt(const NativeFmt& f, int64_t from, int64_t n_ff, NativeFmt& p, std::string& err) {
+    if (from < 0 || n_ff <= 0 || from + n_ff > f.n_ff || from % kNativePart != 0 || n_ff % kNativePart != 0) {
+        err = "native experts: a part starts and ends at a multiple of " + std::to_string(kNativePart);
+        return false;
+    }
+    if (f.tail_off != 0 || f.had_block != 0 || f.gu_colscale != nullptr || f.r1q2 || f.gu_packed || f.d_packed || f.d_sparse ||
+        tq_supported(f.gu_type) || tq_supported(f.d_type) || kNativePart % ggml_blck_size((ggml_type) f.d_type) != 0) {
+        err = "native experts: this layout is not cut into parts";
+        return false;
+    }
+    p = NativeFmt{};
+    return native_fmt(f.no_gate ? f.up_type : f.gu_type, f.d_type, f.n_embd, n_ff, p, err, f.up_type, f.no_gate);
+}
+
+void native_part_blob(const NativeFmt& f, const NativeFmt& p, int64_t from, const uint8_t* blob, uint8_t* part) {
+    if (!f.no_gate) std::memcpy(part, blob + (size_t) from * f.gu_row, (size_t) p.n_ff * f.gu_row);
+    std::memcpy(part + p.up_off, blob + f.up_off + (size_t) from * f.up_row, (size_t) p.n_ff * f.up_row);
+    const size_t skip = ggml_row_size((ggml_type) f.d_type, from);
+    for (int64_t r = 0; r < f.n_embd; ++r)
+        std::memcpy(part + p.down_off + (size_t) r * p.d_row, blob + f.down_off + (size_t) r * f.d_row + skip, p.d_row);
+}
+
 bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err, int up_type,
                 bool no_gate) {
     init_once();

@@ -71,6 +71,11 @@ bool layout_wire_ok(const std::vector<kernels::cpu::NativeFmt>& fmt, std::string
 /// engine's combine is unchanged; five to ten times the bytes).
 enum class Reply : uint8_t { Sum = 0, Rows = 1 };
 
+/// A request with this flag names parts of experts too (NetGroup's XESTRATA_NET_PARTS): the host's layout has each layer
+/// twice, whole experts in the first half and this worker's parts of them in the second, and `expert` + n_expert is the part
+/// of `expert` in the layer's second copy.  Whole experts and parts run in one request, one reply.
+inline constexpr uint16_t kPartsFlag = 2;
+
 /// One expert a token wants from the worker: row `tok` of the request's input, expert `expert`, the router's weight.
 struct Entry {
     uint16_t tok = 0;
@@ -94,6 +99,7 @@ struct WorkerInfo {
         return layer >= 0 && layer < (int64_t) n_layers && expert >= 0 && expert < (int64_t) n_expert &&
                (held[(size_t) layer * row + (size_t) (expert >> 3)] >> (expert & 7) & 1) != 0;
     }
+    bool parts = false;      ///< a request may name parts of experts (kPartsFlag)
 };
 
 /// What a Hold's worker asks the host for, when it has no model files: the experts' hashes, then the bytes of those it
@@ -358,6 +364,16 @@ public:
     bool open(const std::string& host, uint16_t port, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert,
               bool fp16_rows, std::string& err, bool insecure = false);
     void close();
+    /// Before open(): this worker also takes parts of experts, the share [lo, hi) of `of` of each one's hidden values.
+    void set_part(int lo, int hi, int of) { part_lo_ = lo; part_hi_ = hi; part_of_ = of; }
+    bool takes_parts() const { return part_of_ > 0; }
+    /// The worker holds its part of (layer, expert).
+    bool holds_part(int64_t layer, int32_t expert) const {
+        return part_of_ > 0 && client_.connected() && client_.holds(layer + layers(), expert);
+    }
+    /// The model's layers (n_layers_ counts a worker of parts' twice), and the bytes of this worker's part of an expert.
+    int64_t layers() const { return part_of_ > 0 ? n_layers_ / 2 : n_layers_; }
+    uint64_t part_bytes(int64_t layer) const { return fmt_[(size_t) (layer + layers())].bytes; }
     /// open() was called and the address is a worker's: the dispatch asks this tier, also while the worker is away.
     bool configured() const { return configured_; }
     bool online() const { return client_.connected(); }
@@ -435,18 +451,23 @@ public:
     /// claimed entries, so the combine's w x row gives the sum.  Only the tokens with a claimed entry are sent.
     bool begin(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
                std::string& err, const float* w = nullptr);
+    /// `part` (n_tok x k, null: none): entries to ask this worker's part of, whatever `kind` says.
+    bool begin_parts(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
+                     std::string& err, const float* w, const uint8_t* part);
     /// A worker that cannot be reached while sending claims nothing (true all the same): the CPU computes the entries.
     bool owns(int64_t i) const { return i >= 0 && i < (int64_t) claimed_.size() && claimed_[(size_t) i] != 0; }
     /// False with `err` when the worker did not answer in time, or at all: the link is dropped, `out` is as it was and
     /// owns() still names the entries, which the caller computes itself (the dispatch does, in net_recompute).
-    bool finish(float* out, std::string& err);
+    /// `add`: the rows are added to `out`, whose claimed ones the caller has set to zero (parts of one expert).
+    bool finish(float* out, std::string& err, bool add = false);
     /// Batched prefill: sends up to net::kMaxTokens tokens and explicit (tok, expert, weight) entries.
     /// When `use_sum` is true, requests Reply::Sum (1 weighted sum row per touched token, ~6-8x less wire RX)
     /// and finish_prefill writes sum/w_slot into the token's largest-weight claimed slot and 0 into the others;
     /// when false (e.g. XESTRATA_EXACT=1), requests Reply::Rows (unweighted per-entry rows).
     bool begin_prefill(int64_t layer, const float* x, int64_t n_tok, const std::vector<net::Entry>& entries,
                        const std::vector<float*>& outs, bool use_sum, std::string& err);
-    bool finish_prefill(std::string& err);
+    /// `add`: as finish(), under this lock.
+    bool finish_prefill(std::string& err, std::mutex* add = nullptr);
     const net::Client& client() const { return client_; }
     uint64_t claimed_entries() const { return claimed_total_; }
     /// Cumulative counters for the run's report; two snapshots' difference is a stretch of it (the decode).
@@ -494,6 +515,8 @@ private:
     std::string host_;
     uint16_t port_ = 0;
     uint32_t n_layers_ = 0, n_expert_ = 0;
+    int part_lo_ = 0, part_hi_ = 0, part_of_ = 0;   ///< set_part; 0: whole experts only
+    std::vector<int64_t> part_from_;                ///< a layer's first hidden value of this worker's part
     platform::Sha256Digest layout_{};
     bool have_layout_ = false, send_layout_ = false;
     std::vector<platform::Sha256Digest> hashes_;   ///< the experts' SHA-256 as far as a worker asked (have_hash_)
@@ -605,6 +628,11 @@ public:
 
 private:
     std::string combined() const;
+    /// Every worker of parts is there and holds its part of (layer, expert): they compute it together.
+    bool holds_parts(int64_t layer, int32_t expert) const;
+    size_t parts_ = 0;                        ///< the workers of parts at open(); fewer now: no expert is whole in them
+    std::vector<uint8_t> part_;               ///< the request's entries computed in parts
+    bool any_part_ = false;
     std::vector<std::unique_ptr<NetExperts>> w_;
     std::vector<std::string> address_;
     std::vector<std::pair<int32_t, int32_t>> spares_;

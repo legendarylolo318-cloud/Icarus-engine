@@ -298,6 +298,7 @@ bool Client::connect(const std::string& host, uint16_t port, uint32_t n_embd, ui
     w.streams = (wflags & 1u) != 0;
     w.stats = (wflags & 2u) != 0;
     w.bench = (wflags & 4u) != 0;
+    w.parts = (wflags & 8u) != 0;
     info_ = std::move(w);
     window_ = 0;
     pending_ = false;
@@ -491,8 +492,13 @@ bool Client::begin(int64_t layer, const float* x, int64_t n_tok, const Entry* en
         err = "request of " + std::to_string(n_tok) + " tokens and " + std::to_string(n_entries) + " entries refused";
         return false;
     }
-    for (int64_t i = 0; i < n_entries; ++i)
-        if (entries[i].tok >= n_tok || entries[i].expert >= info_.n_expert) { err = "entry out of range"; return false; }
+    const bool twice = info_.parts && info_.n_layers % 2 == 0 && layer < (int64_t) info_.n_layers / 2;
+    bool parts = false;
+    for (int64_t i = 0; i < n_entries; ++i) {
+        const bool part = entries[i].expert >= info_.n_expert;
+        if (entries[i].tok >= n_tok || entries[i].expert >= info_.n_expert * (twice ? 2u : 1u)) { err = "entry out of range"; return false; }
+        parts = parts || part;
+    }
     const auto t0 = Clock::now();
     const int64_t H = info_.n_embd;
     begin_msg(tx_);
@@ -502,7 +508,7 @@ bool Client::begin(int64_t layer, const float* x, int64_t n_tok, const Entry* en
     put<uint8_t>(tx_, (uint8_t) x_elem);
     put<uint8_t>(tx_, (uint8_t) out_elem);
     if (x_elem == Elem::Act && !act_ok(layer)) { err = "layer " + std::to_string(layer) + ": no Act inputs"; return false; }
-    put<uint16_t>(tx_, (uint16_t) ((reply == Reply::Rows ? 1 : 0) |
+    put<uint16_t>(tx_, (uint16_t) ((reply == Reply::Rows ? 1 : 0) | (parts ? kPartsFlag : 0) |
                                    (x_elem == Elem::Act ? (unsigned) fmt_[(size_t) layer].gu_act << 8 : 0u)));
     for (int64_t i = 0; i < n_entries; ++i) {
         put<uint16_t>(tx_, entries[i].tok);
@@ -911,7 +917,8 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
                     if (held) out[o + (size_t) l * row + (size_t) (e >> 3)] |= (uint8_t) (1u << (e & 7));
                 }
             put_memory(out, cfg_);
-            put<uint32_t>(out, (cfg_.configure ? 1u : 0u) | (cfg_.stats ? 2u : 0u) | 4u);
+            put<uint32_t>(out, (cfg_.configure ? 1u : 0u) | (cfg_.stats ? 2u : 0u) | 4u |
+                              (cfg_.accel == nullptr ? 8u : 0u));
             if (!send_msg(s, out, Msg::HelloOk, h.window, err)) return false;
             continue;
         }
@@ -1082,9 +1089,17 @@ bool Worker::handle(platform::TcpSocket& s, const std::atomic<bool>& stop, std::
             return false;
         }
         entries.resize(n_entries);
+        const bool parts = (flags & kPartsFlag) != 0;
+        // (the parts read the activation quantized for the whole experts: the same format)
+        if (parts && (cfg_.accel != nullptr || cfg_.n_layers % 2 != 0 || (int) layer >= cfg_.n_layers / 2 ||
+                      cfg_.fmt[layer].gu_act != cfg_.fmt[layer + (uint32_t) cfg_.n_layers / 2].gu_act)) {
+            err = "a Request for parts this worker does not have";
+            send_error(s, h.window, err);
+            return false;
+        }
         for (uint32_t i = 0; i < n_entries; ++i)
             if (!r.get(entries[i].tok) || !r.get(entries[i].expert) || !r.get(entries[i].weight) ||
-                entries[i].tok >= n_tok || entries[i].expert >= (uint32_t) cfg_.n_expert) {
+                entries[i].tok >= n_tok || entries[i].expert >= (uint32_t) cfg_.n_expert * (parts ? 2u : 1u)) {
                 err = "malformed Request entry";
                 send_error(s, h.window, err);
                 return false;
@@ -1175,13 +1190,26 @@ bool Worker::compute(uint32_t layer, int64_t n_tok, const float* x, const uint8_
     jobs_.clear();
     zc_fmts_.clear();
     zc_fmts_.reserve((size_t) nc);
+    const int32_t E = cfg_.n_expert;
     if (cfg_.begin_layer) {
-        std::vector<int32_t> ids((size_t) ne);
-        for (int64_t i = 0; i < ne; ++i) ids[(size_t) i] = entries[(size_t) i].expert;
-        cfg_.begin_layer(layer, ids.data(), ne);
+        std::vector<int32_t> ids, part_ids;
+        ids.reserve((size_t) ne);
+        for (int64_t i = 0; i < ne; ++i) {
+            const int32_t e = entries[(size_t) i].expert;
+            if (e < E) ids.push_back(e);
+            else part_ids.push_back(e - E);
+        }
+        cfg_.begin_layer(layer, ids.data(), (int64_t) ids.size());
+        if (!part_ids.empty()) cfg_.begin_layer(layer + (uint32_t) cfg_.n_layers / 2, part_ids.data(), (int64_t) part_ids.size());
     }
+    size_t whole_jobs = 0;   // the parts' jobs come after them (an expert's number + E), in their own layer's format
+    const uint32_t asked_layer = layer;
     for (int64_t i = 0; i < nc;) {
-        const uint16_t e = entries[(size_t) order[(size_t) i]].expert;
+        const uint16_t asked = entries[(size_t) order[(size_t) i]].expert;
+        const bool is_part = asked >= E;
+        const uint16_t e = (uint16_t) (is_part ? asked - E : asked);
+        layer = is_part ? asked_layer + (uint32_t) cfg_.n_layers / 2 : asked_layer;
+        const cpu::NativeFmt& f = cfg_.fmt[layer];
         const uint8_t* zp[3] = {nullptr, nullptr, nullptr};
         const bool zc = f.tail_off == 0 && cfg_.blob_roles && cfg_.blob_roles(layer, e, zp);
         const uint8_t* zbase = f.no_gate ? zp[1] : zp[0];
@@ -1198,7 +1226,7 @@ bool Worker::compute(uint32_t layer, int64_t n_tok, const float* x, const uint8_
             job_fmt = &zf;
         }
         int64_t j = i;
-        while (j < nc && entries[(size_t) order[(size_t) j]].expert == e) ++j;
+        while (j < nc && entries[(size_t) order[(size_t) j]].expert == asked) ++j;
         for (int64_t a = i; a < j; a += cpu::MAXT) {
             cpu::ExpertJobMulti job;
             job.blob = blob;
@@ -1211,11 +1239,14 @@ bool Worker::compute(uint32_t layer, int64_t n_tok, const float* x, const uint8_
             }
             jobs_.push_back(job);
         }
+        if (!is_part) whole_jobs = jobs_.size();
         i = j;
     }
-    for (size_t i = 0; i < jobs_.size(); i += (size_t) cpu::ExpertPool::kMaxSplitMulti) {
-        const int n = (int) std::min<size_t>((size_t) cpu::ExpertPool::kMaxSplitMulti, jobs_.size() - i);
-        pool_.run_split_multi_native(f, jobs_.data() + i, n);
+    for (size_t i = 0; i < jobs_.size();) {
+        const size_t end = i < whole_jobs ? whole_jobs : jobs_.size();
+        const int n = (int) std::min<size_t>((size_t) cpu::ExpertPool::kMaxSplitMulti, end - i);
+        pool_.run_split_multi_native(i < whole_jobs ? f : cfg_.fmt[asked_layer + (uint32_t) cfg_.n_layers / 2], jobs_.data() + i, n);
+        i += (size_t) n;
     }
     if (accel_pending && !cfg_.accel->finish(rows_.data(), err)) return false;
     if (per_entry) {   // the rows as the pool wrote them, one per entry
@@ -1282,6 +1313,11 @@ bool NetExperts::connect_to(net::Client& c, std::string& err, int timeout_ms) co
     if (!c.connect(host_, port_, (uint32_t) n_embd_, n_layers_, n_expert_, err, have_layout_ ? &layout_ : nullptr, timeout_ms,
                    send_layout_ ? &fmt_ : nullptr))
         return false;
+    if (part_of_ > 0 && !c.info().parts) {
+        err = "it does not take parts of experts (XESTRATA_NET_PARTS): an older icarus-net-worker, or one that uses a GPU";
+        c.drop();
+        return false;
+    }
     if (act_inputs_) c.set_formats(fmt_);
     return true;
 }
@@ -1307,6 +1343,21 @@ bool NetExperts::open(const std::string& host, uint16_t port, uint32_t n_embd, u
         send_layout_ = net::layout_wire_ok(fmt_, ignored);
     }
     act_inputs_ = have_layout_ && (v == nullptr || std::strcmp(v, "0") != 0);
+    if (part_of_ > 0) {   // each layer again, this worker's part of its experts
+        if (!send_layout_ || 2 * n_expert > 65535) { err = "XESTRATA_NET_PARTS: this model's experts are not cut into parts"; return false; }
+        part_from_.assign(n_layers, 0);
+        for (uint32_t l = 0; l < n_layers; ++l) {
+            const int64_t n = fmt_[l].n_ff / strata::kernels::cpu::kNativePart;
+            const auto at = [&](int share) { return (n * share + part_of_ / 2) / part_of_ * strata::kernels::cpu::kNativePart; };
+            strata::kernels::cpu::NativeFmt p;
+            part_from_[l] = at(part_lo_);
+            const int64_t end = part_hi_ == part_of_ ? fmt_[l].n_ff : at(part_hi_);
+            if (!strata::kernels::cpu::native_part_fmt(fmt_[l], part_from_[l], end - part_from_[l], p, err)) return false;
+            fmt_.push_back(p);
+        }
+        n_layers_ = 2 * n_layers;
+        layout_ = net::layout_fingerprint(fmt_);
+    }
     const char* plain = strata::env_get("NET_INSECURE");
     tls_ = nullptr;
     if (insecure || (plain != nullptr && std::strcmp(plain, "1") == 0)) {
@@ -1449,7 +1500,7 @@ std::string NetExperts::speed_path() const {
     const auto same = [](const strata::kernels::cpu::NativeFmt& a, const strata::kernels::cpu::NativeFmt& b) {
         return a.gu_type == b.gu_type && a.up_type == b.up_type && a.d_type == b.d_type && a.n_embd == b.n_embd && a.n_ff == b.n_ff;
     };
-    for (size_t l = 0; l < fmt_.size(); ++l) {   // each format once: with or without a draft layer it is the same experts
+    for (size_t l = 0; l < std::min(fmt_.size(), (size_t) layers()); ++l) {   // each format once: with or without a draft layer it is the same experts
         const auto& f = fmt_[l];
         if (std::any_of(fmt_.begin(), fmt_.begin() + (std::ptrdiff_t) l, [&](const auto& g) { return same(f, g); })) continue;
         mix((uint64_t) f.gu_type); mix((uint64_t) f.up_type); mix((uint64_t) f.d_type); mix((uint64_t) f.n_embd); mix((uint64_t) f.n_ff);
@@ -1503,6 +1554,7 @@ void NetExperts::note_speed() {
     seen_.clear();
     int64_t n[2] = {0, 0};
     for (const net::Entry& e : entries_) {
+        if (e.expert >= n_expert_) return;   // parts are no whole expert's time
         if (std::find(seen_.begin(), seen_.end(), e.expert) != seen_.end()) continue;   // one read serves its tokens
         seen_.push_back(e.expert);
         ++n[on_gpu_[(size_t) client_.pending_layer() * n_expert_ + e.expert] != 0 ? 0 : 1];
@@ -1820,6 +1872,17 @@ bool NetExperts::assign_exact(const std::vector<std::pair<int32_t, int32_t>>& wa
     held = 0;
     if (!configured_) { err = "not connected"; return false; }
     blob_ = std::move(blob);
+    if (part_of_ > 0 && blob_)
+        blob_ = [this, whole = std::move(blob_)](int64_t l, int64_t e, std::vector<uint8_t>& bytes) {
+            const int64_t n = layers();
+            if (l < n) return whole(l, e, bytes);
+            static thread_local std::vector<uint8_t> all;
+            if (!whole(l - n, e, all)) return false;
+            const auto &f = fmt_[(size_t) (l - n)], &p = fmt_[(size_t) l];
+            bytes.resize(p.bytes);
+            strata::kernels::cpu::native_part_blob(f, p, part_from_[(size_t) (l - n)], all.data(), bytes.data());
+            return true;
+        };
     change_ = std::move(change);
     want_ = want;
     if (!client_.connected()) { start_retry(); return true; }
@@ -1840,7 +1903,7 @@ bool NetExperts::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                         ChangeFn change) {
     held = 0;
     if (!configured_) { err = "not connected"; return false; }
-    const struct { uint32_t n_layers, n_expert; } w{n_layers_, n_expert_};
+    const struct { uint32_t n_layers, n_expert; } w{(uint32_t) layers(), n_expert_};
     std::vector<std::pair<int32_t, int32_t>> want;
     std::vector<uint8_t> seen((size_t) w.n_layers * w.n_expert, 0);
     auto add = [&](int32_t l, int32_t e) {
@@ -1858,6 +1921,11 @@ bool NetExperts::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
 
 bool NetExperts::begin(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k,
                        const int32_t* kind, std::string& err, const float* w) {
+    return begin_parts(layer, x, ids, n_tok, k, kind, err, w, nullptr);
+}
+
+bool NetExperts::begin_parts(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k,
+                             const int32_t* kind, std::string& err, const float* w, const uint8_t* part) {
     const int64_t n = n_tok * k;
     claimed_.assign((size_t) n, 0);
     entries_.clear();
@@ -1870,8 +1938,11 @@ bool NetExperts::begin(int64_t layer, const float* x, const int32_t* ids, int64_
     if (!client_.connected() || n_tok > (int64_t) net::kMaxTokens || k > (int64_t) net::kMaxEntriesPerToken) return true;
     // the tokens with an entry the worker takes, renumbered in order: only their rows go
     std::vector<int32_t> sent((size_t) n_tok, -1);
+    bool parts = false;
     for (int64_t i = 0; i < n; ++i) {
-        if ((kind != nullptr && kind[i] != -1) || ids[i] < 0 || !client_.holds(layer, ids[i])) continue;
+        const bool cut = part != nullptr && part[i] != 0;
+        if (!cut && ((kind != nullptr && kind[i] != -1) || ids[i] < 0 || !client_.holds(layer, ids[i]))) continue;
+        parts = parts || cut;
         const int64_t t = i / k;
         if (sent[(size_t) t] < 0) {
             sent[(size_t) t] = (int32_t) tok_of_.size();
@@ -1882,7 +1953,7 @@ bool NetExperts::begin(int64_t layer, const float* x, const int32_t* ids, int64_
         // Sum: the token's sum goes to its claimed entry of largest weight (the combine multiplies it back)
         if (sum_ && w[i] > w[slot_of_[(size_t) st]]) slot_of_[(size_t) st] = (int32_t) i;
         claimed_[(size_t) i] = 1;
-        entries_.push_back({(uint16_t) st, (uint16_t) ids[i], sum_ ? w[i] : 1.0f});
+        entries_.push_back({(uint16_t) st, (uint16_t) (ids[i] + (cut ? (int32_t) n_expert_ : 0)), sum_ ? w[i] : 1.0f});
         entry_row_.push_back((int32_t) i);
     }
     if (entries_.empty()) return true;
@@ -1895,7 +1966,8 @@ bool NetExperts::begin(int64_t layer, const float* x, const int32_t* ids, int64_
         xs = xs_.data();
     }
     // compact (the default): the inputs in the layer's activation format where it allows (else FP16), the rows FP16
-    const net::Elem out_el = fp16_ ? net::Elem::F16 : net::Elem::F32;
+    // (parts of a sum come as FP32: each would be rounded to FP16 before they are added)
+    const net::Elem out_el = fp16_ && !parts ? net::Elem::F16 : net::Elem::F32;
     const net::Elem in_el = !fp16_ ? net::Elem::F32 : act_inputs_ && client_.act_ok(layer) ? net::Elem::Act : net::Elem::F16;
     client_.set_timeout(reply_timeout_ms());
     if (!client_.begin(layer, xs, ns, entries_.data(), (int64_t) entries_.size(), in_el, out_el, err,
@@ -1911,7 +1983,7 @@ bool NetExperts::begin(int64_t layer, const float* x, const int32_t* ids, int64_
     return true;
 }
 
-bool NetExperts::finish(float* out, std::string& err) {
+bool NetExperts::finish(float* out, std::string& err, bool add) {
     if (!pending_) return true;
     pending_ = false;
     const size_t H = (size_t) n_embd_;
@@ -1927,7 +1999,7 @@ bool NetExperts::finish(float* out, std::string& err) {
     if (sum_) {
         rows_.resize(tok_of_.size() * H);
         if (!answered(rows_.data())) return false;
-        for (size_t e = 0; e < entries_.size(); ++e)   // every claimed entry's row zero, then each token's sum in its slot
+        for (size_t e = 0; !add && e < entries_.size(); ++e)   // every claimed entry's row zero, then each token's sum in its slot
             std::memset(out + (size_t) entry_row_[e] * H, 0, H * sizeof(float));
         for (size_t t = 0; t < tok_of_.size(); ++t) {
             const int32_t slot = slot_of_[t];
@@ -1936,14 +2008,17 @@ bool NetExperts::finish(float* out, std::string& err) {
             const float inv = 1.0f / wt;
             float* dst = out + (size_t) slot * H;
             const float* src = rows_.data() + t * H;
-            for (size_t h = 0; h < H; ++h) dst[h] = src[h] * inv;
+            if (add) for (size_t h = 0; h < H; ++h) dst[h] += src[h] * inv;
+            else for (size_t h = 0; h < H; ++h) dst[h] = src[h] * inv;
         }
         return true;
     }
     rows_.resize(entries_.size() * H);
     if (!answered(rows_.data())) return false;
-    for (size_t e = 0; e < entries_.size(); ++e)
-        std::memcpy(out + (size_t) entry_row_[e] * H, rows_.data() + e * H, H * sizeof(float));
+    for (size_t e = 0; e < entries_.size(); ++e) {
+        if (add) net::accumulate_rows(out + (size_t) entry_row_[e] * H, rows_.data() + e * H, 1.0f, (int64_t) H);
+        else std::memcpy(out + (size_t) entry_row_[e] * H, rows_.data() + e * H, H * sizeof(float));
+    }
     return true;
 }
 
@@ -2001,7 +2076,7 @@ bool NetExperts::begin_prefill(int64_t layer, const float* x, int64_t n_tok, con
     return true;
 }
 
-bool NetExperts::finish_prefill(std::string& err) {
+bool NetExperts::finish_prefill(std::string& err, std::mutex* add) {
     if (!pending_) return true;
     pending_ = false;
     const size_t H = (size_t) n_embd_;
@@ -2009,7 +2084,8 @@ bool NetExperts::finish_prefill(std::string& err) {
         rows_.resize(tok_of_.size() * H);
         if (!client_.finish(rows_.data(), err)) { lose(err); return false; }
         ++replies_;
-        for (size_t e = 0; e < prefill_outs_.size(); ++e)
+        const std::unique_lock<std::mutex> lock = add != nullptr ? std::unique_lock<std::mutex>(*add) : std::unique_lock<std::mutex>();
+        for (size_t e = 0; add == nullptr && e < prefill_outs_.size(); ++e)
             std::memset(prefill_outs_[e], 0, H * sizeof(float));
         for (size_t t = 0; t < tok_of_.size(); ++t) {
             const float wt = prefill_slot_w_[t];
@@ -2017,15 +2093,19 @@ bool NetExperts::finish_prefill(std::string& err) {
             const float inv = 1.0f / wt;
             float* dst = prefill_outs_[(size_t) prefill_slot_of_[t]];
             const float* src = rows_.data() + t * H;
-            for (size_t h = 0; h < H; ++h) dst[h] = src[h] * inv;
+            if (add != nullptr) for (size_t h = 0; h < H; ++h) dst[h] += src[h] * inv;
+            else for (size_t h = 0; h < H; ++h) dst[h] = src[h] * inv;
         }
         return true;
     }
     rows_.resize(entries_.size() * H);
     if (!client_.finish(rows_.data(), err)) { lose(err); return false; }
     ++replies_;
-    for (size_t e = 0; e < entries_.size(); ++e)
-        std::memcpy(prefill_outs_[e], rows_.data() + e * H, H * sizeof(float));
+    const std::unique_lock<std::mutex> lock = add != nullptr ? std::unique_lock<std::mutex>(*add) : std::unique_lock<std::mutex>();
+    for (size_t e = 0; e < entries_.size(); ++e) {
+        if (add != nullptr) net::accumulate_rows(prefill_outs_[e], rows_.data() + e * H, 1.0f, (int64_t) H);
+        else std::memcpy(prefill_outs_[e], rows_.data() + e * H, H * sizeof(float));
+    }
     return true;
 }
 
@@ -2035,6 +2115,28 @@ bool NetExperts::finish_prefill(std::string& err) {
 
 bool NetGroup::open(const std::string& addresses, uint32_t n_embd, uint32_t n_layers, uint32_t n_expert, bool fp16_rows,
                     std::string& err, bool insecure) {
+    // XESTRATA_NET_PARTS=0,8,8,12: a share for each address, in their order; the workers with one compute the most used of
+    // their experts together, each its share of the hidden values, and the others of them whole.  An option because the
+    // parts' sums round otherwise than a whole expert's.  (NemoChonk-Flash, 12 + 8 + 8 on an E5-2680 v2 and two E3-1240 v5
+    // over 1 GbE: 26 -> 32 tok/s, 2026-12-22; one of them killed in an answer: it went on, at 3)
+    std::vector<int> shares;
+    int of = 0;
+    if (const char* v = strata::env_get("NET_PARTS"); v != nullptr && v[0] != '\0' && std::strcmp(v, "0") != 0) {
+        for (const char* p = v; *p != '\0';) {
+            char* end = nullptr;
+            const long s = std::strtol(p, &end, 10);
+            if (end == p || s < 0 || s > 1000 || (*end != '\0' && *end != ',')) { err = "XESTRATA_NET_PARTS: shares with commas, not '" + std::string(v) + "'"; return false; }
+            shares.push_back((int) s);
+            of += (int) s;
+            p = *end == ',' ? end + 1 : end;
+        }
+        if ((size_t) std::count(addresses.begin(), addresses.end(), ',') + 1 != shares.size() ||
+            std::count_if(shares.begin(), shares.end(), [](int s) { return s > 0; }) < 2) {
+            err = "XESTRATA_NET_PARTS: one share for each worker, two or more of them above 0";
+            return false;
+        }
+    }
+    int share_at = 0;
     for (size_t at = 0; at <= addresses.size();) {
         const size_t comma = std::min(addresses.find(',', at), addresses.size());
         const std::string one = addresses.substr(at, comma - at);
@@ -2048,6 +2150,11 @@ bool NetGroup::open(const std::string& addresses, uint32_t n_embd, uint32_t n_la
         const std::string host = one.substr(0, colon);
         const bool here = host == "localhost" || host.rfind("127.", 0) == 0;
         auto w = std::make_unique<NetExperts>();
+        if (const int s = shares.empty() ? 0 : shares[w_.size()]; s > 0) {
+            w->set_part(share_at, share_at + s, of);
+            share_at += s;
+            ++parts_;
+        }
         if (!w->open(host, (uint16_t) port, n_embd, n_layers, n_expert, fp16_rows, err, insecure || here)) {
             err = one + ": " + err;
             return false;
@@ -2065,7 +2172,18 @@ bool NetGroup::online() const {
 
 bool NetGroup::holds(int64_t layer, int32_t expert) const {
     for (const auto& w : w_) if (w->holds(layer, expert)) return true;
-    return false;
+    return holds_parts(layer, expert);
+}
+
+bool NetGroup::holds_parts(int64_t layer, int32_t expert) const {
+    if (parts_ == 0) return false;
+    size_t n = 0;
+    for (const auto& w : w_) {
+        if (!w->takes_parts()) continue;
+        if (!w->holds_part(layer, expert)) return false;
+        ++n;
+    }
+    return n == parts_;
 }
 
 bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
@@ -2173,7 +2291,7 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                     it.picks = picks[(size_t) l * E + (size_t) e];
                     it.cost = (double) it.bytes / (double) std::max<uint64_t>(1, (uint64_t) lay.blob_bytes(0, 0));
                     for (size_t i = 0; i < w_.size() && i < 32; ++i)   // --keep-ram's from the Hello, or the last Hold's
-                        if (w_[i]->online() && w_[i]->holds(l, e)) it.held |= 1u << i;
+                        if (w_[i]->online() && (w_[i]->holds(l, e) || (w_[i]->takes_parts() && holds_parts(l, e)))) it.held |= 1u << i;
                     items.push_back(it);
                 }
                 std::stable_sort(items.begin(), items.end(), [](const SplitItem& a, const SplitItem& b) { return a.picks > b.picks; });
@@ -2181,13 +2299,46 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                     const char* v = strata::env_get("NET_KEEP_MS");
                     return v != nullptr ? std::strtod(v, nullptr) : 0.3;
                 }();
-                const SplitPlan best = split_plan(items, pools, L, keep_ms);
+                SplitPlan best = split_plan(items, pools, L, keep_ms);
+                // The workers of parts: the most used of what they were given goes to all of them, in parts, as far as each
+                // has the room; the one with the most RAM takes the others whole.
+                std::vector<uint8_t> cut(items.size(), 0);
+                size_t there = 0;
+                int big = -1;
+                for (size_t i = 0; i < w_.size(); ++i) {
+                    if (!w_[i]->takes_parts() || !w_[i]->online()) continue;
+                    ++there;
+                    if (big < 0 || w_[i]->room() > w_[(size_t) big]->room()) big = (int) i;
+                }
+                if (parts_ > 0 && there == parts_) {
+                    constexpr uint64_t kSlack = 256ull << 20;
+                    std::vector<uint64_t> used(w_.size(), kSlack);
+                    int64_t n_cut = 0, n_whole = 0;
+                    bool full = false;
+                    for (size_t k = 0; k < items.size(); ++k) {
+                        if (best.worker[k] < 0 || !w_[(size_t) best.worker[k]]->takes_parts()) continue;
+                        for (size_t i = 0; !full && i < w_.size(); ++i)
+                            full = w_[i]->takes_parts() && used[i] + w_[i]->part_bytes(items[k].layer) > w_[i]->room();
+                        if (full) { best.worker[k] = big; ++n_whole; continue; }
+                        for (size_t i = 0; i < w_.size(); ++i)
+                            if (w_[i]->takes_parts()) used[i] += w_[i]->part_bytes(items[k].layer);
+                        cut[k] = 1;
+                        ++n_cut;
+                    }
+                    std::fprintf(stderr, "icarus: %lld experts in parts over %zu workers, %lld whole on %s\n", (long long) n_cut,
+                                 parts_, (long long) n_whole, address_[(size_t) big].c_str());
+                }
                 int most = -1;   // what no place has the room for is named to the worker with the most
                 for (size_t i = 0; i < w_.size(); ++i)
                     if (w_[i]->online() && (most < 0 || w_[i]->room() > w_[(size_t) most]->room())) most = (int) i;
                 for (int pass = 0; pass < 2; ++pass)
                     for (size_t k = 0; k < items.size(); ++k) {
                         if ((best.worker[k] < 0) != (pass == 1)) continue;
+                        if (cut[k] != 0) {
+                            for (size_t i = 0; i < w_.size(); ++i)
+                                if (w_[i]->takes_parts()) plan[i].emplace_back(items[k].layer + (int32_t) L, items[k].expert);
+                            continue;
+                        }
                         const int w = pass == 0 ? best.worker[k] : most;
                         if (w >= 0) plan[(size_t) w].emplace_back(items[k].layer, items[k].expert);
                     }
@@ -2204,7 +2355,8 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                 for (size_t i = 0; i < w_.size(); ++i) {
                     if (!w_[i]->online()) continue;
                     left[i] = (int64_t) w_[i]->room() - kSlack;
-                    for (const auto& [l, e] : plan[i]) left[i] -= (int64_t) lay.blob_bytes(l, e);
+                    for (const auto& [l, e] : plan[i])
+                        left[i] -= (int64_t) (l < (int32_t) L ? lay.blob_bytes(l, e) : w_[i]->part_bytes(l - (int32_t) L));
                 }
                 int64_t n = 0, bytes = 0;
                 for (const auto& [l, e] : spares_) {
@@ -2299,7 +2451,7 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                 int64_t h = 0;
                 const bool ok = w_[i]->assign(ranked, [&](int64_t l, int64_t e) {
                     for (size_t b = 0; b < w_.size(); ++b) if (b != i && w_[b]->holds(l, (int32_t) e)) return true;
-                    return local(l, e);
+                    return holds_parts(l, (int32_t) e) || local(l, e);
                 }, h, err, blob, any);
                 if (!ok) {
                     if (w_.size() == 1) { err = address_[i] + ": " + err; return false; }
@@ -2316,6 +2468,11 @@ bool NetGroup::assign(const std::vector<std::pair<int32_t, int32_t>>& ranked,
                 }
                 held += h;
                 ++i;
+            }
+            if (parts_ > 0) {   // an expert in parts was counted by each of its workers
+                held = 0;
+                for (const auto& [l, e] : overflow) held += holds(l, e) ? 1 : 0;
+                for (const auto& [l, e] : spares_) held += holds(l, e) ? 1 : 0;
             }
             // If a worker failed during the parallel load, re-plan all overflow experts across the surviving online workers.
             if (any_shortfall && keep.size() < nw) {
@@ -2414,12 +2571,27 @@ std::vector<std::pair<int32_t, int32_t>> NetGroup::hot_pairs(const std::vector<s
 bool NetGroup::begin(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
                      std::string& err, const float* w) {
     std::fill(failed_.begin(), failed_.end(), 0);
+    any_part_ = false;
     if (w_.size() == 1) return w_[0]->begin(layer, x, ids, n_tok, k, kind, err, w);
     const size_t n = (size_t) (n_tok * k);
     if (kind != nullptr) kind_.assign(kind, kind + n);
     else kind_.assign(n, -1);
-    for (auto& one : w_) {   // an entry two hold (one was away when the other was assigned) is the first's
-        if (!one->begin(layer, x, ids, n_tok, k, kind_.data(), err, w)) return false;
+    if (parts_ > 0) {
+        part_.assign(n, 0);
+        for (size_t i = 0; i < n; ++i) {
+            if (kind_[i] != -1 || ids[i] < 0 || !holds_parts(layer, ids[i])) continue;
+            part_[i] = 1;
+            kind_[i] = 2;
+            any_part_ = true;
+        }
+    }
+    for (size_t at = 0; at < w_.size(); ++at) {   // an entry two hold (one was away when the other was assigned) is the first's
+        auto& one = w_[at];
+        const bool parts = any_part_ && one->takes_parts();
+        if (!one->begin_parts(layer, x, ids, n_tok, k, kind_.data(), err, w, parts ? part_.data() : nullptr)) return false;
+        // a worker of parts gone while it was asked: the others' sums hold parts of what is missing, none of them is used
+        if (parts && !one->online())
+            for (size_t b = 0; b < w_.size(); ++b) if (w_[b]->takes_parts()) failed_[b] = 1;
         for (size_t i = 0; i < n; ++i) if (one->owns((int64_t) i)) kind_[i] = 2;
     }
     return true;
@@ -2435,12 +2607,25 @@ bool NetGroup::on_gpu(int64_t layer, int32_t expert) const {
 }
 
 bool NetGroup::finish(float* out, std::string& err) {
-    bool ok = true;
-    for (size_t i = 0; i < w_.size(); ++i)
-        if (!w_[i]->finish(out, err)) {
+    bool ok = true, parts_ok = true;
+    if (any_part_) {   // their rows are added up: zero first
+        const size_t H = (size_t) w_[0]->client().info().n_embd;
+        for (size_t i = 0; i < part_.size(); ++i)
+            if (std::any_of(w_.begin(), w_.end(), [&](const auto& w) { return w->takes_parts() && w->owns((int64_t) i); }))
+                std::memset(out + i * H, 0, H * sizeof(float));
+    }
+    for (size_t i = 0; i < w_.size(); ++i) {
+        const bool parts = any_part_ && w_[i]->takes_parts();
+        if (!w_[i]->finish(out, err, parts)) {
             failed_[i] = 1;
             ok = false;
         }
+        if (parts && failed_[i] != 0) parts_ok = false;
+    }
+    if (!parts_ok) {   // all that the workers of parts were asked is computed here (lost)
+        ok = false;
+        for (size_t i = 0; i < w_.size(); ++i) if (w_[i]->takes_parts()) failed_[i] = 1;
+    }
     return ok;
 }
 
@@ -2471,6 +2656,21 @@ bool NetGroup::run_prefill(int64_t layer, const float* x, int64_t n_tok, const s
     for (size_t i = 0; i < items.size(); ++i)
         for (size_t wi = 0; wi < W && owner[i] < 0; ++wi)
             if (w_[wi]->holds(layer, items[i].expert)) owner[i] = (int32_t) wi;
+    // Experts in parts: every worker of parts adds its own to the rows, which start at zero; a chunk one of them did not
+    // answer is left to the caller, their whole experts of it too (one sum holds both).
+    std::vector<uint8_t> part(items.size(), 0);
+    std::vector<uint8_t> part_worker(W, 0);
+    std::vector<std::atomic<int>> failed_chunk(n_chunks);
+    std::mutex adding;
+    bool any_part = false;
+    for (size_t i = 0; parts_ > 0 && i < items.size(); ++i)
+        if (owner[i] < 0 && holds_parts(layer, items[i].expert)) part[i] = 1, any_part = true;
+    if (any_part) {
+        for (size_t wi = 0; wi < W; ++wi) part_worker[wi] = w_[wi]->takes_parts() ? 1 : 0;
+        for (size_t i = 0; i < items.size(); ++i)
+            if (part[i] != 0 || (owner[i] >= 0 && part_worker[(size_t) owner[i]] != 0)) std::memset(items[i].out, 0, (size_t) H * sizeof(float));
+    }
+    const int32_t E = (int32_t) w_[0]->client().info().n_expert;
     auto run = [&](size_t wi) {
         std::vector<net::Entry> entries;
         std::vector<float*> outs;
@@ -2482,16 +2682,19 @@ bool NetGroup::run_prefill(int64_t layer, const float* x, int64_t n_tok, const s
             outs.clear();
             idx.clear();
             for (size_t i : by_chunk[c]) {
-                if (owner[i] != (int32_t) wi) continue;
+                const bool cut = part[i] != 0 && part_worker[wi] != 0;
+                if (!cut && owner[i] != (int32_t) wi) continue;
                 const PrefillItem& it = items[i];
-                entries.push_back({(uint16_t) (it.tok - t0), (uint16_t) it.expert, it.weight});
+                entries.push_back({(uint16_t) (it.tok - t0), (uint16_t) (it.expert + (cut ? E : 0)), it.weight});
                 outs.push_back(it.out);
                 idx.push_back(i);
             }
             if (entries.empty() || !w_[wi]->begin_prefill(layer, x + t0 * H, nt, entries, outs, use_sum, werr) ||
-                !w_[wi]->finish_prefill(werr))
+                !w_[wi]->finish_prefill(werr, part_worker[wi] != 0 ? &adding : nullptr)) {
+                if (!entries.empty() && part_worker[wi] != 0) failed_chunk[c] = 1;
                 continue;
-            for (size_t i : idx) done[i] = 1;
+            }
+            for (size_t i : idx) if (part[i] == 0) done[i] = 1;
         }
     };
     {
@@ -2500,6 +2703,11 @@ bool NetGroup::run_prefill(int64_t layer, const float* x, int64_t n_tok, const s
         run(0);
         for (std::thread& t : threads) t.join();
     }
+    for (size_t c = 0; any_part && c < n_chunks; ++c)
+        for (size_t i : by_chunk[c]) {
+            if (part[i] != 0) done[i] = failed_chunk[c] == 0 ? 1 : 0;
+            else if (failed_chunk[c] != 0 && owner[i] >= 0 && part_worker[(size_t) owner[i]] != 0) done[i] = 0;
+        }
     if (timing) {
         const double wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_all).count();
         const auto after = stats();

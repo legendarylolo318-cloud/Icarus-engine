@@ -555,6 +555,161 @@ int main() {
         }
         cpu::expert_layout_set(before);
     }
+    // experts in parts (XESTRATA_NET_PARTS): three workers compute most of theirs together, a fourth keeps whole ones; the
+    // parts add up to the experts, in a request and in a prompt, and one of the three gone loses all they were asked
+    for (const bool gate : {true, false}) {
+        cpu::NativeFmt pf;
+        const int type = gate ? GGML_TYPE_Q4_0 : GGML_TYPE_IQ2_XXS;
+        constexpr int64_t kFF = 1280;
+        if (!cpu::native_fmt(type, type, cpu::H, kFF, pf, err, type, !gate)) continue;
+        std::vector<std::vector<uint8_t>> pb(kBlobs);
+        for (int i = 0; i < kBlobs; ++i) net::test::synth_native_blob(pf, i, pb[(size_t) i]);
+        const auto whole = [&](int64_t l, int64_t e) -> const std::vector<uint8_t>& { return pb[(size_t) ((l * kExperts + e) % kBlobs)]; };
+        cpu::ExpertLayout lay;
+        lay.native = true;
+        lay.n_layers = kLayers;
+        lay.n_expert = kExperts;
+        lay.fmt.assign((size_t) kLayers, pf);
+        for (int l = 0; l < kLayers; ++l) lay.offset.push_back((uint64_t) l * kExperts * pf.bytes);
+        lay.bytes.assign((size_t) kLayers, pf.bytes);
+        lay.max_blob = pf.bytes;
+        const cpu::ExpertLayout before = cpu::expert_layout();
+        cpu::expert_layout_set(lay);
+        struct One {
+            cpu::ExpertPool pool{1, false};
+            std::vector<cpu::NativeFmt> fmt;
+            std::vector<std::vector<uint8_t>> mem;
+            std::unique_ptr<net::Worker> worker;
+            std::atomic<bool> stop{false};
+            std::thread thread;
+            void end() {
+                stop = true;
+                if (thread.joinable()) thread.join();
+                worker.reset();
+            }
+        };
+        const auto make = [&](One& o, int64_t room) {
+            net::WorkerConfig c;
+            c.configure = [&o](const std::vector<cpu::NativeFmt>& got, int64_t, std::string&) {
+                o.fmt = got;
+                o.mem.assign(got.size() * kExperts, {});
+                return true;
+            };
+            c.holds = [&o](int64_t l, int64_t e) { return !o.mem[(size_t) (l * kExperts + e)].empty(); };
+            c.blob = [&o](int64_t l, int64_t e) -> const uint8_t* {
+                const auto& b = o.mem[(size_t) (l * kExperts + e)];
+                return b.empty() ? nullptr : b.data();
+            };
+            c.assign = [&o](const std::vector<std::pair<int32_t, int32_t>>& want, net::HostBlobs& h, std::string& why) {
+                for (const auto& [l, e] : want) {
+                    auto& b = o.mem[(size_t) (l * kExperts + e)];
+                    b.resize(o.fmt[(size_t) l].bytes);
+                    if (!h.blob(l, e, b.data(), b.size(), why)) return false;
+                }
+                return true;
+            };
+            c.memory = [room](uint64_t& ram, uint64_t& vram) { ram = (uint64_t) room; vram = 0; };
+            o.worker = std::make_unique<net::Worker>(c, o.pool);
+            check(o.worker->listen("127.0.0.1", 0, err), "listen (parts)");
+            o.thread = std::thread([&o] { o.worker->serve(o.stop); });
+            return "127.0.0.1:" + std::to_string(o.worker->port());
+        };
+        const auto set_parts = [](const char* v) {
+#if defined(_WIN32)
+            _putenv_s("XESTRATA_NET_PARTS", v);
+#else
+            setenv("XESTRATA_NET_PARTS", v, 1);
+#endif
+        };
+        One w[4];
+        const int64_t base = (2ll << 30) + (256ll << 20);   // what room() and the plan leave free
+        std::string where = make(w[0], 2ll << 30);          // (whole experts, and no room: the split leaves it empty)
+        where += "," + make(w[1], base + 20 * (int64_t) (pf.bytes / 5)) + "," + make(w[2], base + (4ll << 30)) + "," + make(w[3], base + (3ll << 30));
+        set_parts("1,1");
+        check(!strata::core::NetGroup().open(where, (uint32_t) cpu::H, kLayers, kExperts, true, err), "a share for each worker");
+        err.clear();
+        set_parts("0,1,2,2");
+        strata::core::NetGroup g;
+        check(g.open(where, (uint32_t) cpu::H, kLayers, kExperts, true, err) && g.size() == 4, "four workers, three with a share");
+        std::vector<std::pair<int32_t, int32_t>> ranked;
+        for (int e = 0; e < kExperts; ++e) for (int l = 0; l < kLayers; ++l) ranked.emplace_back(l, e);
+        int64_t n = 0;
+        const auto read = [&](int64_t l, int64_t e, std::vector<uint8_t>& b) { b = whole(l, e); return true; };
+        const bool given = g.assign(ranked, [](int64_t, int64_t) { return false; }, n, err, read);
+        check(given && n == kLayers * kExperts, "every expert is held, each counted once");
+        int in_parts = 0, in_one = 0;
+        for (int l = 0; l < kLayers; ++l)
+            for (int e = 0; e < kExperts; ++e) {
+                int whole_in = 0, part_in = 0;
+                for (size_t i = 0; i < 4; ++i) {
+                    whole_in += g.at(i).holds(l, e) ? 1 : 0;
+                    part_in += g.at(i).holds_part(l, e) ? 1 : 0;
+                }
+                check((whole_in == 1 && part_in == 0) || (whole_in == 0 && part_in == 3), "whole in one or a part in each of three");
+                in_one += whole_in;
+                in_parts += part_in == 3 ? 1 : 0;
+            }
+        check(in_parts >= 12 && in_one > 0 && g.at(1).holds_part(0, 0) && !g.at(1).holds(kLayers - 1, kExperts - 1),
+              "the most used in parts, the others whole on the one with the most RAM");
+        // two tokens of four experts each, among them ones in parts and whole ones, against the pool here
+        constexpr int nt = 2, k = 4;
+        const int32_t ids[nt * k] = {0, 3, kExperts - 1, kExperts - 2, 0, 1, 2, kExperts - 1};
+        const float wt[nt * k] = {0.4f, 0.3f, 0.2f, 0.1f, 0.1f, 0.5f, 0.2f, 0.2f};
+        std::vector<float> x((size_t) (nt * cpu::H)), ref((size_t) (nt * k * cpu::H));
+        for (size_t i = 0; i < x.size(); ++i) x[i] = (float) ((int) (i * 7 % 23) - 11) / 11.0f;
+        for (int i = 0; i < nt * k; ++i) {
+            cpu::NativeAct na;
+            cpu::native_quant_act(pf, x.data() + (size_t) (i / k) * cpu::H, na.bytes);
+            cpu::ExpertJobMulti job;
+            job.blob = whole(1, ids[i]).data();
+            job.nt = 1;
+            job.nact[0] = na.bytes;
+            job.out[0] = ref.data() + (size_t) i * cpu::H;
+            pool.run_split_multi_native(pf, &job, 1);
+        }
+        const auto apart = [&](const std::vector<float>& got) {   // the combine's w x row, summed: the largest relative difference
+            double worst = 0, top = 1e-9;
+            for (int t = 0; t < nt; ++t)
+                for (int h = 0; h < cpu::H; ++h) {
+                    double a = 0, b = 0;
+                    for (int j = 0; j < k; ++j) {
+                        const size_t at = (size_t) (t * k + j) * cpu::H + (size_t) h;
+                        a += (double) wt[t * k + j] * (double) got[at];
+                        b += (double) wt[t * k + j] * (double) ref[at];
+                    }
+                    worst = std::max(worst, std::abs(a - b));
+                    top = std::max(top, std::abs(b));
+                }
+            return worst / top;
+        };
+        for (const bool sums : {true, false}) {
+            std::vector<float> got(ref.size(), 7.0f);
+            check(g.begin(1, x.data(), ids, nt, k, nullptr, err, sums ? wt : nullptr) && g.owns(0) && g.owns(2) && g.finish(got.data(), err),
+                  "a request with parts and whole experts");
+            const double d = apart(got);
+            if (!(d < 2e-3)) std::fprintf(stderr, "parts (%s, %s): %.2e apart\n", gate ? "gate" : "no gate", sums ? "sums" : "rows", d);
+            check(d < 2e-3, "the parts add up to the experts");
+            std::fill(got.begin(), got.end(), 7.0f);
+            std::vector<strata::core::NetGroup::PrefillItem> items;
+            for (int i = 0; i < nt * k; ++i) items.push_back({i / k, ids[i], wt[i], got.data() + (size_t) i * cpu::H});
+            std::vector<uint8_t> done;
+            check(g.run_prefill(1, x.data(), nt, items, done, err, sums) &&
+                      std::all_of(done.begin(), done.end(), [](uint8_t v) { return v != 0; }) && apart(got) < 2e-3,
+                  "the same in a prompt");
+        }
+        std::vector<float> got(ref.size(), 0.0f);
+        check(g.begin(1, x.data(), ids, nt, k, nullptr, err, wt), "asked again");
+        w[1].end();
+        if (!g.finish(got.data(), err)) check(g.lost(0) && g.lost(1) && g.lost(2) && g.lost(7), "one of the three gone: all of theirs is lost");
+        const bool sent = g.begin(1, x.data(), ids, nt, k, nullptr, err, wt);
+        if (sent && !g.finish(got.data(), err)) check(g.lost(0), "gone while it was asked: the same");
+        check(g.begin(1, x.data(), ids, nt, k, nullptr, err, wt) && !g.holds(1, 0) && !g.owns(0) && g.owns(2) && g.finish(got.data(), err),
+              "then the whole ones go on and the parts are this machine's");
+        g.close();
+        set_parts("0");
+        for (One& o : w) o.end();
+        cpu::expert_layout_set(before);
+    }
     // SHA-256 against FIPS 180-4's examples, in one piece and byte by byte
     {
         const auto hex = [](const strata::platform::Sha256Digest& d) {

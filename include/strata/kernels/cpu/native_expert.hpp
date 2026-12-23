@@ -83,6 +83,13 @@ bool native_experts_available() noexcept;
 bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt& f, std::string& err,
                 int up_type = -1, bool no_gate = false);
 
+/// A part of an expert: hidden values [from, from + p.n_ff) of `f`'s, as an expert of its own (their gate and up rows, and
+/// those columns of every down row).  The parts' outputs add up to the expert's.  native_part_fmt is false with a reason
+/// for a layout whose rows cannot be cut (a tail, a rotated basis, the trellis types); parts start and end at kNativePart.
+inline constexpr int64_t kNativePart = 256;
+bool native_part_fmt(const NativeFmt& f, int64_t from, int64_t n_ff, NativeFmt& p, std::string& err);
+void native_part_blob(const NativeFmt& f, const NativeFmt& p, int64_t from, const uint8_t* blob, uint8_t* part);
+
 /// Build a bih3 R1Q2 format from types 182..194 and the gate, up and down scale tables.
 bool native_r1q2_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, const float (&p2)[3][4],
                       NativeFmt& f, std::string& err);
