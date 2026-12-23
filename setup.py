@@ -1998,13 +1998,19 @@ def model_width(path) -> int | None:
 
 
 def reader_beside(folder, width: int | None):
-    """A picture reader the person put beside their own model files: an mmproj*.gguf in `folder` that projects to
-    the model's width (the first by name), None when there is none."""
+    """A picture reader the person put beside their own model files: an mmproj*.gguf in `folder` (or its parent
+    folder, for quant-subfolder layouts like `<model>/UD-Q4_K_XL/`) that projects to the model's width (the first by
+    name), None when there is none."""
     if not folder or not width:
         return None
-    for f in sorted(Path(folder).glob("mmproj*.gguf")):
-        if f.is_file() and reader_width(f) == width:
-            return f
+    base = Path(folder)
+    dirs = [base] if base.parent == base else [base, base.parent]
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for f in sorted(d.glob("mmproj*.gguf")):
+            if f.is_file() and reader_width(f) == width:
+                return f
     return None
 # A picture reader the person may already have instead of the pinned one: Unsloth's mmproj-F16.gguf for Flash-Next
 # (the same vision tower in F16; the engine runs its F16 mode - nothing changes on the engine side).  Accepted only
@@ -10179,13 +10185,19 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
              "the engine reads the experts neither holds from the model file through the OS file cache (slower)")
     ok(f"size: {model}")
     tag = fam["tag"] + model
-    # images: the family's picture reader, asked as for Qwen3.8-Flash-Next (the GPU encoder from 24 GB of VRAM)
+    # images: the family's picture reader, or an mmproj*.gguf beside a custom multimodal model (the GPU encoder from
+    # 24 GB of VRAM)
+    custom_mmproj = None
+    if d.get("custom") and not fam.get("mmproj") and fam.get("arch") in ("qwen35", "qwen35moe", "sensenova_loop", "nemochonk"):
+        first_file = Path(a.custom["files"][0]["path"])
+        custom_mmproj = reader_beside(first_file.parent, model_width(first_file))
+    has_vision = bool(fam.get("mmproj")) or custom_mmproj is not None
     vision = "none"
-    if on_cpu and fam.get("mmproj"):                   # the CPU's forward takes no picture's embeddings
+    if on_cpu and has_vision:                          # the CPU's forward takes no picture's embeddings
         if a.vision not in (None, "no", "none"):
             warn("images are not available on the CPU (its forward reads text only): off")
         ok("images: not available on the CPU (a GPU reads them)")
-    elif not fam.get("mmproj"):
+    elif not has_vision:
         if a.vision not in (None, "no", "none"):
             warn(f"images are not available with {fam['title']} yet: off")
     elif a.vision:
@@ -10193,7 +10205,7 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
     else:
         asked = ask_option("vision", a.yes or not a.setup)   # on (OPTIONS' default) unless asked with --setup
         vision = "none" if asked == "no" else images_encoder(asked, gpu)
-    if fam.get("mmproj") and not on_cpu:
+    if has_vision and not on_cpu:
         ok("images: " + {"none": "off", "gpu": "on (encoder on the GPU, the CPU encoder as fallback)",
                          "cpu": "on (encoder on the CPU)"}[vision])
     # the context: up to the model's trained length, recommended by the smallest card's memory as for
@@ -10279,11 +10291,13 @@ def setup_plain(a, family: str, fam: dict, gpu: dict, chosen: list, sel: list, f
     have = all_there(models_dir)
     left = 0 if have else d["size"] / 1e9
     mm = fam.get("mmproj") if vision != "none" else None
-    mmproj = models_dir / Path(mm["path"]).name if mm else None   # the picture reader, beside the model
+    mmproj = (models_dir / Path(mm["path"]).name) if mm else (custom_mmproj if vision != "none" else None)
     if mm is not None and mmproj is not None and not mmproj.exists():
         near = mmproj_beside(a.gguf_dir, mmproj.name, mm["size"])   # the person's own folder, or the one above it
         if near is not None:
             mmproj = near
+    if mm is None and mmproj is not None:
+        ok(f"vision encoder: {mmproj} (beside the model, projection width {reader_width(mmproj)})")
     if mm is not None and mmproj is not None and not (mmproj.exists() and (done(mmproj) or own)):
         left += mm["size"] / 1e9
     if left and free_gb(models_dir) < left:

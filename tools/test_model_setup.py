@@ -5,6 +5,7 @@ the registry is mocked where it would scan the disk, setup.py is never run for r
 canned --json event lines), and the pool's state file is redirected into a tmp folder - no test touches
 the live server (:8095) or the real ~/.config/xestrata."""
 import json
+import struct
 import tempfile
 import threading
 import unittest
@@ -319,6 +320,78 @@ class SetupTests(unittest.TestCase):
             rows[0].pop("configured")           # a row the lookup never got to touch
             net_pool._mark_configured(Broken(), rows)
         self.assertNotIn("configured", rows[0])
+
+    # -- vision mmproj auto-detection and POST /models/vision ---------------------
+
+    @staticmethod
+    def _write_gguf(path: Path, kvs: list) -> None:
+        buf = bytearray(b"GGUF")
+        buf += struct.pack("<IQQ", 3, 0, len(kvs))
+        for k, v in kvs:
+            kb = k.encode("utf-8")
+            buf += struct.pack("<Q", len(kb)) + kb
+            if isinstance(v, str):
+                vb = v.encode("utf-8")
+                buf += struct.pack("<IQ", 8, len(vb)) + vb
+            else:
+                buf += struct.pack("<II", 4, int(v))
+        path.write_bytes(bytes(buf))
+
+    def test_find_mmproj_same_and_parent_dir_width_match(self):
+        sub = self.root / "NemoChonk" / "UD-Q4_K_XL"
+        sub.mkdir(parents=True)
+        model = sub / "NemoChonk-Nano.gguf"
+        self._write_gguf(model, [("general.architecture", "nemochonk"), ("nemochonk.embedding_length", 3072)])
+        wrong = sub.parent / "mmproj-wrong.gguf"
+        self._write_gguf(wrong, [("general.architecture", "clip"), ("clip.vision.projection_dim", 2048)])
+        self.assertIsNone(net_pool.find_mmproj(model, arch="nemochonk", embd=3072))
+        right = sub.parent / "mmproj-BF16.gguf"
+        self._write_gguf(right, [("general.architecture", "clip"), ("clip.vision.projection_dim", 3072),
+                                 ("clip.projector_type", "pixtral")])
+        self.assertEqual(net_pool.find_mmproj(model, arch="nemochonk", embd=3072), str(right))
+        # non-vision architecture returns None even when a matching width mmproj sits beside it
+        self.assertIsNone(net_pool.find_mmproj(model, arch="glm5next", embd=3072))
+
+    def test_setup_vision_flag(self):
+        code, _, calls = self.call({"id": "ornith-1.5-122b", "vision": False})
+        self.assertEqual(code, 200)
+        self.assertEqual(calls[0][0][-2:], ["--vision", "no"])
+        net_pool._JOBS.clear()
+        code, _, calls = self.call({"id": "ornith-1.5-122b", "vision": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(calls[0][0][-2:], ["--vision", "auto"])
+
+    def test_model_vision_toggle_enable_and_disable(self):
+        mm = self.gguf.parent / "mmproj-BF16.gguf"
+        self._write_gguf(mm, [("general.architecture", "clip"), ("clip.vision.projection_dim", 3072)])
+        cfg_file = self.cfg_dir / "xestrata-nano.json"
+        cfg_file.write_text(json.dumps({
+            "exe": str(self.root / "engine" / "icarus-engine"),
+            "args": ["--native", str(self.gguf), "--max-context", "131072"],
+            "model_name": "NemoChonk-Nano",
+            "custom_args": "--vision --ram-reserve-mib 8192",
+        }), encoding="utf-8")
+        row = self.row(id="nemochonk-nano", title="NemoChonk-Nano", family="nemochonk",
+                       mmproj=str(mm), mmproj_name=mm.name, configured=True)
+        reg = {"models": [row], "active": None, "dirs": []}
+        with mock.patch.object(net_pool, "registry", return_value=reg):
+            code, resp = net_pool.model_vision(self.svc, {}, {"id": "nemochonk-nano", "enabled": True})
+        self.assertEqual(code, 200)
+        self.assertIs(resp["vision_enabled"], True)
+        self.assertEqual(resp["mmproj_name"], "mmproj-BF16.gguf")
+        saved = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved["vision"]["mmproj"], str(mm.resolve()))
+        self.assertIn("--vision", saved["args"])
+        self.assertTrue(cfg_file.with_name(cfg_file.name + ".bak").exists())
+
+        with mock.patch.object(net_pool, "registry", return_value=reg):
+            code, resp = net_pool.model_vision(self.svc, {}, {"id": "nemochonk-nano", "enabled": False})
+        self.assertEqual(code, 200)
+        self.assertIs(resp["vision_enabled"], False)
+        saved = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.assertNotIn("vision", saved)
+        self.assertNotIn("--vision", saved["args"])
+        self.assertEqual(saved["custom_args"], "--ram-reserve-mib 8192")
 
 
 if __name__ == "__main__":

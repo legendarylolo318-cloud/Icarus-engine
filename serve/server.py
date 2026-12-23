@@ -9797,7 +9797,7 @@ def make_handler(svc: Service):
                     self._json(503, {"error": {"type": "server_error", "message": str(e)}})
                 return
             if path in ("/models/install", "/models/install/cancel", "/models/setup",   # the Models view (serve/net_pool.py)
-                       "/models/load", "/models/unload", "/models/build-engine"):
+                       "/models/load", "/models/unload", "/models/build-engine", "/models/vision"):
                 if not self._own_page("a model can be installed, set up, loaded, unloaded or have its engine built"):
                     return
                 body = self._body()
@@ -9816,6 +9816,8 @@ def make_handler(svc: Service):
                     code, obj = net_pool.model_load(svc, net_pool.run_config(svc), req)
                 elif path == "/models/setup":
                     code, obj = net_pool.model_setup(svc, net_pool.run_config(svc), req)
+                elif path == "/models/vision":
+                    code, obj = net_pool.model_vision(svc, net_pool.run_config(svc), req)
                 elif path == "/models/build-engine":
                     # a model of another shape (a Qwen4-35B-A3B) whose text engine is not built yet: resolve its
                     # shape from the id (net_pool.model_shape) and compile it as a build job (engine_build)

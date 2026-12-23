@@ -22,6 +22,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -51,6 +53,8 @@ _SKIP_DIRS = {"node_modules", "__pycache__", ".cache", ".git", "site-packages"}
 _SKIP_PREFIX = ("mmproj", "mtp-", "draft-", "tokenizer", "projector_")
 _SKIP_SUFFIX = (".part", ".tmp", ".incomplete", ".download", ".crdownload")
 _PACK_FILES = ("dense.bin", "native_experts.txt", "experts.v2.bin")
+_VISION_ARCHES = frozenset({"qwen35", "qwen35moe", "sensenova_loop", "nemochonk", "qwen4exp", "qwen38"})
+_VISION_EXE = "icarus-vision.exe" if os.name == "nt" else "icarus-vision"
 
 _state_lock = threading.Lock()
 _jobs_lock = threading.Lock()
@@ -147,7 +151,7 @@ def gguf_info(path):
             n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
             if n_tensors > (1 << 24) or n_kv > (1 << 20):
                 return None
-            info: dict = {"context": None, "arch": None, "name": None}
+            info: dict = {"context": None, "arch": None, "name": None, "embd": None, "proj_dim": None, "projector": None}
             for _ in range(n_kv):
                 key = _gguf_str(f)
                 kind = struct.unpack("<I", f.read(4))[0]
@@ -157,16 +161,56 @@ def gguf_info(path):
                         info["arch"] = val
                     elif key == "general.name" and not info["name"]:
                         info["name"] = val
+                    elif key == "clip.projector_type" and not info["projector"]:
+                        info["projector"] = val
                 elif kind in (4, 5, 10, 11):            # u32, i32, u64, i64
                     raw = f.read(_GGUF_KIND_SIZE[kind])
                     val = struct.unpack({4: "<I", 5: "<i", 10: "<Q", 11: "<q"}[kind], raw)[0]
                     if key.endswith("context_length") and info["context"] is None:
                         info["context"] = int(val)
+                    elif key == "clip.vision.projection_dim" and info["proj_dim"] is None:
+                        info["proj_dim"] = int(val)
+                    elif (key.endswith(".embedding_length") and not key.startswith("clip.")
+                          and info["embd"] is None):
+                        info["embd"] = int(val)
                 else:
                     _gguf_skip(f, kind)
             return info
     except (OSError, ValueError, struct.error):
         return None
+
+
+def find_mmproj(model_path, arch=None, embd=None) -> str | None:
+    """Auto-detect a matching mmproj*.gguf in the model's folder or its parent folder (quant-subfolder layouts
+    like <model>/UD-Q4_K_XL/).  Matches clip.vision.projection_dim against the model's embedding_length when
+    known so an unrelated model's projection file in a shared parent folder never false-matches."""
+    if not model_path:
+        return None
+    if arch and arch != "pack" and arch not in _VISION_ARCHES:
+        return None
+    try:
+        p = Path(str(model_path))
+    except (TypeError, ValueError):
+        return None
+    base = p.parent if p.is_file() else p
+    dirs = [base] if base.parent == base else [base, base.parent]
+    for d in dirs:
+        try:
+            if not d.is_dir():
+                continue
+            candidates = sorted(d.glob("mmproj*.gguf"))
+        except OSError:
+            continue
+        for f in candidates:
+            if not f.is_file():
+                continue
+            gi = gguf_info(f)
+            if not gi or not isinstance(gi.get("proj_dim"), int):
+                continue
+            if embd is not None and gi["proj_dim"] != embd:
+                continue
+            return str(f)
+    return None
 
 
 # --------------------------------------------------------------------------- scan roots and walking
@@ -341,6 +385,7 @@ def _row_for_gguf(m: dict, used: set) -> dict:
     info = info or {}
     quant = _quant_of(m["stem"], m["dir"].name)
     title = info.get("name") or _strip_quant(m["stem"], quant) or m["stem"]
+    mmproj = find_mmproj(files[0], arch=info.get("arch"), embd=info.get("embd")) if files else None
     return {
         "id": _dedup_id(_slug(title) or _slug(m["stem"]), used),
         "title": title,
@@ -353,6 +398,9 @@ def _row_for_gguf(m: dict, used: set) -> dict:
         "status": "unloaded",
         "fit": {},
         "path": str(files[0]) if files else "",
+        "mmproj": mmproj,
+        "mmproj_name": Path(mmproj).name if mmproj else None,
+        "vision_enabled": None,
         "_files": [str(f) for f in files],
         "_match": m["stem"],
         "_incomplete": m["sharded"] and not m["complete"],
@@ -390,6 +438,7 @@ def _row_for_pack(p: Path, used: set) -> dict:
                 size += f.stat().st_size
         except OSError:
             pass
+    mmproj = find_mmproj(p, arch="pack")
     return {
         "id": _dedup_id(_slug(p.name), used),
         "title": title,
@@ -402,6 +451,9 @@ def _row_for_pack(p: Path, used: set) -> dict:
         "status": "unloaded",
         "fit": {},
         "path": str(p),
+        "mmproj": mmproj,
+        "mmproj_name": Path(mmproj).name if mmproj else None,
+        "vision_enabled": None,
         "_files": [],
         "_match": p.name,
         "_incomplete": False,
@@ -594,6 +646,12 @@ def _mark_configured(svc, rows) -> None:
                 row["geometry"] = custom.get("geometry")
                 exe = str(cfg.get("exe") or "")
                 row["engine_built"] = bool(exe) and Path(exe).exists()
+                vis = cfg.get("vision")
+                vis_mm = str(vis.get("mmproj") or "") if isinstance(vis, dict) else ""
+                row["vision_enabled"] = bool(vis_mm)
+                if vis_mm and Path(vis_mm).is_file():
+                    row["mmproj"] = vis_mm
+                    row["mmproj_name"] = Path(vis_mm).name
     except Exception:                                              # noqa: BLE001 - a registry scan never raises
         pass
 
@@ -1105,5 +1163,129 @@ def model_setup(svc, cfg, body, hooks=None):
     # always --gguf: setup.py takes the model's first shard file or its folder (a pack IS a folder).
     # (setup.py has no --pack flag; router_swap's 501 text suggesting one predates this endpoint.)
     argv = [hooks["python"], str(ROOT / "setup.py"), "--setup", "--gguf", path, "--yes", "--no-start", "--json"]
+    vis = body.get("vision")
+    if vis is False:
+        argv += ["--vision", "no"]
+    elif vis is True:
+        argv += ["--vision", "auto"]
     hooks["spawn"](lambda: _run_setup(jid, argv, hooks))
     return 200, {"ok": True, "job": jid, "id": mid}
+
+
+def _vision_exe_for(cfg: dict) -> Path:
+    """Locate icarus-vision beside the model's engine binary, falling back to ROOT/engine/."""
+    exe = str(cfg.get("exe") or "")
+    if exe:
+        near = Path(exe).parent / _VISION_EXE
+        if near.is_file():
+            return near
+    return ROOT / "engine" / _VISION_EXE
+
+
+def _vision_threads() -> int:
+    return max(1, (os.cpu_count() or 4) // 2)
+
+
+def _strip_vision_flag(raw: str) -> str:
+    """Remove standalone --vision tokens from a custom_args string without touching other flags."""
+    try:
+        toks = shlex.split(raw)
+    except ValueError:
+        return raw
+    kept = [t for t in toks if t != "--vision"]
+    if len(kept) == len(toks):
+        return raw
+    return shlex.join(kept)
+
+
+def model_vision(svc, cfg, body):
+    """POST /models/vision {"id": …, "enabled": true|false, "mmproj": optional, "gpu": optional}:
+    toggle a configured model's vision encoder on or off, auto-detecting mmproj*.gguf in its folder (or
+    parent folder) when enabling and writing/removing the "vision" block in its run config atomically."""
+    mid = str(body.get("id") or "").strip()
+    if not mid:
+        return 400, {"ok": False, "error": {"message":
+            "send {\"id\": …, \"enabled\": true|false} - a model's id from GET /models/registry"}}
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        return 400, {"ok": False, "error": {"message": "\"enabled\" must be true or false"}}
+    from serve import router_swap                    # function level: net_pool <-> router_swap, one way
+    reg = registry(svc, cfg)
+    row = next((m for m in reg["models"] if m.get("id") == mid), None)
+    if row is None:
+        return 404, {"ok": False, "error": {"message": f"no model {mid} in the registry (moved or deleted?)"}}
+    cfg_path = router_swap.find_config_for(row, router_swap.config_dir(svc))
+    if cfg_path is None:
+        return 409, {"ok": False, "error": {"message":
+            f"{row.get('title') or mid} has no run config yet - set it up first"}}
+    target = router_swap.read_config(cfg_path)
+    if not target:
+        return 500, {"ok": False, "error": {"message": f"could not read {cfg_path}"}}
+    args = list(target.get("args") or [])
+    mmproj_path = None
+    if enabled:
+        req_mm = str(body.get("mmproj") or "").strip()
+        existing_vis = target.get("vision") if isinstance(target.get("vision"), dict) else {}
+        existing_mm = str(existing_vis.get("mmproj") or "").strip()
+        for cand in (req_mm, existing_mm, str(row.get("mmproj") or "").strip()):
+            if cand and Path(cand).is_file():
+                mmproj_path = str(Path(cand).resolve())
+                break
+        if not mmproj_path:
+            mmproj_path = find_mmproj(row.get("path"), arch=row.get("family"))
+        if not mmproj_path or not Path(mmproj_path).is_file():
+            return 400, {"ok": False, "error": {"message":
+                f"no matching mmproj*.gguf found in {Path(str(row.get('path') or '.')).parent}"}}
+        model_arg = str(row.get("path") or "")
+        for i, a in enumerate(args):
+            if a in ("--native", "--pack") and i + 1 < len(args):
+                model_arg = str(args[i + 1])
+                break
+        vexe = str(_vision_exe_for(target))
+        cpu_enc = {"exe": vexe, "gpu": False, "max_tokens": 256, "threads": _vision_threads()}
+        use_gpu = body.get("gpu")
+        if not isinstance(use_gpu, bool):
+            use_gpu = bool(existing_vis.get("gpu")) if existing_vis else False
+        if use_gpu:
+            vis_cfg = {"mmproj": mmproj_path, "model": model_arg, "exe": vexe, "gpu": True,
+                       "max_tokens": 1024, "fallback": cpu_enc}
+            if target.get("gpu_pci"):
+                vis_cfg["gpu_pci"] = target["gpu_pci"]
+        else:
+            vis_cfg = {"mmproj": mmproj_path, "model": model_arg, **cpu_enc}
+        target["vision"] = vis_cfg
+        if "--vision" not in args:
+            args.append("--vision")
+        target["args"] = args
+    else:
+        target.pop("vision", None)
+        target["args"] = [a for a in args if a != "--vision"]
+        if isinstance(target.get("custom_args"), str) and "--vision" in target["custom_args"]:
+            cleaned = _strip_vision_flag(target["custom_args"])
+            if cleaned:
+                target["custom_args"] = cleaned
+            else:
+                target.pop("custom_args", None)
+        mmproj_path = row.get("mmproj")
+    try:
+        if cfg_path.exists():
+            shutil.copy2(cfg_path, cfg_path.with_name(cfg_path.name + ".bak"))
+        tmp = cfg_path.with_name(cfg_path.name + ".tmp")
+        tmp.write_text(json.dumps(target, indent=1), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, cfg_path)
+    except OSError as e:
+        return 500, {"ok": False, "error": {"message": f"could not save {cfg_path.name}: {e}"}}
+    _invalidate_registry_cache()
+    reload_needed = bool(reg.get("active") == mid and _loaded(svc))
+    return 200, {
+        "ok": True,
+        "id": mid,
+        "vision_enabled": enabled,
+        "mmproj": mmproj_path,
+        "mmproj_name": Path(mmproj_path).name if mmproj_path else None,
+        "reload": reload_needed,
+    }
