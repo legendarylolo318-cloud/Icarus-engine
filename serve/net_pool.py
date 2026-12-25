@@ -1167,7 +1167,9 @@ def model_setup(svc, cfg, body, hooks=None):
     if vis is False:
         argv += ["--vision", "no"]
     elif vis is True:
-        argv += ["--vision", "auto"]
+        # setup.py's --vision choices are yes/no/none/gpu/cpu - there is no "auto"; "yes" is the
+        # auto choice: the reader for this card (the GPU from 24 GB of VRAM, the CPU under it).
+        argv += ["--vision", "yes"]
     hooks["spawn"](lambda: _run_setup(jid, argv, hooks))
     return 200, {"ok": True, "job": jid, "id": mid}
 

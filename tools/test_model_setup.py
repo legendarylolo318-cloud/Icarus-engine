@@ -359,7 +359,7 @@ class SetupTests(unittest.TestCase):
         net_pool._JOBS.clear()
         code, _, calls = self.call({"id": "ornith-1.5-122b", "vision": True})
         self.assertEqual(code, 200)
-        self.assertEqual(calls[0][0][-2:], ["--vision", "auto"])
+        self.assertEqual(calls[0][0][-2:], ["--vision", "yes"])
 
     def test_model_vision_toggle_enable_and_disable(self):
         mm = self.gguf.parent / "mmproj-BF16.gguf"

@@ -295,7 +295,7 @@
     const id = m && m.id != null ? String(m.id) : "";
     const hasMm = !!(m && m.mmproj);
     const visOn = state.setupVision[id] !== false;
-    const visArg = hasMm && !visOn ? " --vision no" : "";
+    const visArg = hasMm ? (visOn ? " --vision yes" : " --vision no") : "";
     $("models-setup-cmd").textContent =
       `icarus add ${(m && m.path) || "?"} --yes --no-start${visArg}`;
   }
