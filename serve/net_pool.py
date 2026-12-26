@@ -1123,14 +1123,23 @@ def model_shape(svc, cfg, mid):
 
 
 def model_setup(svc, cfg, body, hooks=None):
-    """POST /models/setup {"id": …}: build a listed model's run config once, through setup.py itself
-    (--setup --gguf <its first shard or its folder> --yes --no-start --json), as a job the page polls at
-    GET /models/install/<id>.  The config is what lets POST /models/load swap into the model instead of
-    answering the 501 that names setup.py; --no-start keeps setup.py off the port this server holds, so
-    nothing is loaded or stopped here - the user loads the model afterwards from the table.
-    Idempotent: a model that already has a config answers 200 {"status": "configured"} without running
-    anything.  One setup runs at a time (setup.py writes the same config folder).  `hooks` replaces the
-    pieces of the real world (tools/test_model_setup.py drives a fake setup.py through it)."""
+    """POST /models/setup {"id": …, "mode"?, "context"?, "vision"?}: build a listed model's run config
+    once, through setup.py itself (--setup --gguf <its first shard or its folder> --yes --no-start
+    --json), as a job the page polls at GET /models/install/<id>.  The config is what lets POST
+    /models/load swap into the model instead of answering the 501 that names setup.py; --no-start keeps
+    setup.py off the port this server holds, so nothing is loaded or stopped here - the user loads the
+    model afterwards from the table.  Idempotent: a model that already has a config answers 200
+    {"status": "configured"} without running anything.  One setup runs at a time (setup.py writes the
+    same config folder).  `hooks` replaces the pieces of the real world (tools/test_model_setup.py
+    drives a fake setup.py through it).
+
+    mode "adopt" is the moved-drive edge case (serve/model_adopt.py): an existing config for this model
+    whose recorded files are gone - its paths are repaired in place (shards from the registry, engine
+    and vision binaries from the engine folder, everything else remapped from the old drive's root), no
+    setup job runs, and a missing engine is compiled through engine_build's jobs instead.  mode
+    "overwrite" moves a colliding config aside (<name>.json.replaced-<stamp>) and runs setup.py fresh
+    with the body's "context" (an int, passed as --context) and "vision".  Without a mode, a colliding
+    config answers 409 naming the two choices - nothing is overwritten without the user's choice."""
     mid = str(body.get("id") or "").strip()
     if not mid:
         return 400, {"ok": False, "error": {"message":
@@ -1148,11 +1157,33 @@ def model_setup(svc, cfg, body, hooks=None):
         return 409, {"ok": False, "error": {"message":
             f"{row.get('title') or mid}: its files are not on this PC anymore ({path or 'no path recorded'}) - "
             "install it again first"}}
+    from serve import model_adopt                    # function level: the same one-way rule as router_swap
+    collides = model_adopt.find_existing(row, router_swap.config_dir(svc))
+    mode = str(body.get("mode") or "").strip()
+    if mode not in ("", "adopt", "overwrite"):
+        return 400, {"ok": False, "error": {"message":
+            'unknown "mode": send "adopt" (repair the existing configuration in place) or '
+            '"overwrite" (move it aside and run setup.py fresh)'}}
     with _jobs_lock:
         busy = next((j for j in _JOBS.values() if j.get("state") == "setting"), None)
+    if mode == "adopt":
+        # no setup job and no busy guard: adopting repairs paths, it does not run setup.py
+        return _adopt(row, collides, busy)
+    if collides is not None and mode != "overwrite":
+        return 409, {"ok": False, "error": {"message":
+            f"a configuration for {row.get('title') or mid} already exists ({collides}) but the files it "
+            "records are no longer there - send {\"mode\": \"adopt\"} to repair it in place or "
+            "{\"mode\": \"overwrite\"} to run setup.py fresh"}, "existing": str(collides)}
     if busy is not None:
         return 409, {"ok": False, "error": {"message":
             f"a setup is already running ({busy.get('source') or 'another model'}) - wait for it to finish"}}
+    moved = None
+    if mode == "overwrite" and collides is not None:
+        try:
+            moved = model_adopt.move_aside(collides)
+        except OSError as e:
+            return 500, {"ok": False, "error": {"message":
+                f"could not move the old configuration aside: {e}"}}
 
     hooks = {**_setup_hooks(), **(hooks or {})}
     with _state_lock:
@@ -1170,8 +1201,66 @@ def model_setup(svc, cfg, body, hooks=None):
         # setup.py's --vision choices are yes/no/none/gpu/cpu - there is no "auto"; "yes" is the
         # auto choice: the reader for this card (the GPU from 24 GB of VRAM, the CPU under it).
         argv += ["--vision", "yes"]
+    ctx = body.get("context")
+    if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+        # the card's context choice (GET /models/setup/plan lists the steps the model's trained length
+        # allows); setup.py validates it against the trained length either way
+        argv += ["--context", str(ctx)]
+    elif isinstance(ctx, str) and ctx.strip().isdigit():
+        argv += ["--context", str(int(ctx.strip()))]
     hooks["spawn"](lambda: _run_setup(jid, argv, hooks))
-    return 200, {"ok": True, "job": jid, "id": mid}
+    return 200, {"ok": True, "job": jid, "id": mid,
+                 **({"moved_aside": str(moved)} if moved else {})}
+
+
+def _adopt(row, collides, busy):
+    """mode "adopt" for model_setup: repair the colliding config's paths in place
+    (serve/model_adopt.py), drop the registry cache so the row's `configured` flips on the next poll,
+    and - when the engine this model needs is not built and no setup is running - start its compile as
+    a build job (engine_build's own; a setup compiles the engine too, so two at once is not safe).
+    Never starts a setup job."""
+    if collides is None:
+        return 409, {"ok": False, "error": {"message":
+            "this model has no existing configuration to adopt - it was never set up on this PC"}}
+    from serve import engine_build, model_adopt      # function level: the one-way import rule
+    try:
+        report = model_adopt.repair(row, collides)
+    except OSError as e:
+        return 500, {"ok": False, "error": {"message": f"could not repair the configuration: {e}"}}
+    if not report.get("ok"):
+        return 500, {"ok": False, "error": {"message": str(report.get("error") or "repair failed")}}
+    _invalidate_registry_cache()
+    eng = report.get("engine") or {}
+    build_job = None
+    if not eng.get("built") and busy is None:
+        geo = eng.get("geometry")
+        try:
+            code, obj = (engine_build.start_shape({"geometry": geo}) if geo else engine_build.start({}))
+        except Exception:                                                    # noqa: BLE001 - the repair stands
+            code, obj = 500, {}
+        if code == 200:
+            build_job = obj.get("job")
+    return 200, {"ok": True, "status": "adopted", "id": row.get("id"), "path": report.get("path"),
+                 "repaired": report.get("repaired") or [], "missing": report.get("missing") or [],
+                 "engine": eng, "build_job": build_job}
+
+
+def setup_plan(svc, cfg, mid):
+    """GET /models/setup/plan ?id=…: what the Set up card shows before Run setup - an existing
+    configuration for this model and whether its recorded files still exist, the engine the model needs
+    and whether it is built, and the context steps the model's trained length allows.
+    serve/model_adopt.py does the work; a card served by an older server (no such route) keeps its
+    plain form and Run setup works as it always did."""
+    mid = str(mid or "").strip()
+    if not mid:
+        return 400, {"ok": False, "error": {"message":
+            "send ?id=… - a model's id from GET /models/registry"}}
+    from serve import model_adopt, router_swap       # function level: the one-way import rule
+    reg = registry(svc, cfg)
+    row = next((m for m in reg["models"] if m.get("id") == mid), None)
+    if row is None:
+        return 404, {"ok": False, "error": {"message": f"no model {mid} in the registry (moved or deleted?)"}}
+    return 200, model_adopt.plan(row, router_swap.config_dir(svc))
 
 
 def _vision_exe_for(cfg: dict) -> Path:

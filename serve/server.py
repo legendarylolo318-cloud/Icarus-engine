@@ -9146,6 +9146,16 @@ def make_handler(svc: Service):
                     return
                 self._json(200, engine_build.status())
                 return
+            if path == "/models/setup/plan":
+                # the Set up card's "an existing configuration?" branch (serve/model_adopt.py): the
+                # colliding config, the engine this model needs and the context choices.  An older
+                # server has no such route and the card keeps its plain form.
+                if not self._authorized():
+                    return
+                plan_id = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+                code, obj = net_pool.setup_plan(svc, net_pool.run_config(svc), plan_id)
+                self._json(code, obj)
+                return
             if path == "/api/requests" and svc.api_monitor:
                 if self._authorized():
                     request_id = parse_qs(urlsplit(self.path).query).get("id", [None])[0]

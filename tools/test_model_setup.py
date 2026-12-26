@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from serve import net_pool
+from serve import engine_build, model_adopt, net_pool
 
 
 class FakeSvc:
@@ -392,6 +392,158 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn("vision", saved)
         self.assertNotIn("--vision", saved["args"])
         self.assertEqual(saved["custom_args"], "--ram-reserve-mib 8192")
+
+
+    # -- existing-config detection, adopt and overwrite (serve/model_adopt.py) ------
+
+    def stale_row(self):
+        """A row whose files live under <root>/llamaModels/NemoChonk - the shape a moved drive has on
+        the new side - with its mmproj beside them and a trained length of 196608."""
+        sub = self.root / "llamaModels" / "NemoChonk"
+        sub.mkdir(parents=True, exist_ok=True)
+        model = sub / "M-00001-of-00003.gguf"
+        model.write_bytes(b"\0" * 2048)
+        mm = sub / "mmproj-BF16.gguf"
+        mm.write_bytes(b"\0" * 64)
+        return (self.row(id="nano", title="NemoChonk-Nano", family="nemochonk", path=str(model),
+                         _files=[str(model)], mmproj=str(mm), context=196608), model, mm)
+
+    def stale_config(self, old_root="/old/drive", name="xestrata-custom-m.json"):
+        """The run config a moved drive leaves behind: every recorded path under the old root, the
+        name setup.py gives this model's files (its first shard's stem, slugged: custom-m)."""
+        old = f"{old_root}/llamaModels/NemoChonk/M-00001-of-00003.gguf"
+        cfg = {
+            "exe": f"{old_root}/Icarus-engine/engine/icarus-engine",
+            "tokenizer": f"{old_root}/XeStrata-data/tokenizers/custom-m/tokenizer",
+            "model_name": "nemochonk-custom-m",
+            "args": ["--native", old, "--max-context", "196608"],
+            "custom_args": f"--mtp {old_root}/llamaModels/NemoChonk/mtp.gguf --layer-split auto",
+            "lib_dirs": [f"{old_root}/Icarus-engine/.tools/lib"],
+            "model_gb": 53.4,
+            "custom": {"name": "custom-m", "arch": "nemochonk",
+                       "files": [{"path": old, "size": 123, "mtime": 1}], "plain": True},
+            "vision": {"mmproj": f"{old_root}/llamaModels/NemoChonk/mmproj-BF16.gguf",
+                       "model": old, "exe": f"{old_root}/Icarus-engine/engine/icarus-vision"},
+        }
+        p = self.cfg_dir / name
+        p.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+        return p, cfg
+
+    def test_model_tag_slugs_the_first_shard(self):
+        row = {"path": "/mnt/x/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf"}
+        self.assertEqual(model_adopt.model_tag(row),
+                         "custom-nemochonk-nano-95b-a7b-preview-ud-q4-k-xl")
+        self.assertEqual(model_adopt.model_tag({"path": ""}), "")
+
+    def test_find_existing_is_none_when_already_configured(self):
+        row, model, _ = self.stale_row()
+        # a config whose --native matches the row's current files: configured, not colliding
+        (self.cfg_dir / "xestrata-nano.json").write_text(
+            json.dumps({"args": ["--native", str(model)]}), encoding="utf-8")
+        self.assertIsNone(model_adopt.find_existing(row, self.cfg_dir))
+
+    def test_setup_plan_reports_the_colliding_config(self):
+        row, _, _ = self.stale_row()
+        cfg_path, _ = self.stale_config()
+        reg = {"models": [row], "active": None, "dirs": []}
+        with mock.patch.object(net_pool, "registry", return_value=reg), \
+             mock.patch.object(model_adopt, "engine_state", return_value={
+                 "built": False, "geometry": None, "engine_dir": str(model_adopt.ROOT / "engine"),
+                 "version": None}):
+            code, resp = net_pool.setup_plan(self.svc, {}, "nano")
+        self.assertEqual(code, 200)
+        self.assertEqual(resp["existing"]["path"], str(cfg_path))
+        self.assertEqual(resp["existing"]["files_missing"], 1)
+        self.assertEqual(resp["existing"]["context"], 196608)
+        self.assertEqual(resp["contexts"], [8192, 32768, 65536, 131072, 196608])
+        self.assertFalse(resp["engine"]["built"])
+        # an unknown id is a 404, and a model with no colliding config gets existing: null
+        with mock.patch.object(net_pool, "registry", return_value=reg):
+            self.assertEqual(net_pool.setup_plan(self.svc, {}, "nope")[0], 404)
+        (self.cfg_dir / "xestrata-custom-m.json").unlink()
+        with mock.patch.object(net_pool, "registry", return_value=reg):
+            code, resp = net_pool.setup_plan(self.svc, {}, "nano")
+        self.assertEqual(code, 200)
+        self.assertIsNone(resp["existing"])
+
+    def test_adopt_repairs_the_config_in_place(self):
+        row, model, mm = self.stale_row()
+        cfg_path, _ = self.stale_config()
+        # the tokenizer's new-drive self, so the repair can bring it back
+        tok = self.root / "XeStrata-data" / "tokenizers" / "custom-m" / "tokenizer"
+        tok.parent.mkdir(parents=True)
+        tok.write_text("x", encoding="utf-8")
+        reg = {"models": [row], "active": None, "dirs": []}
+        with mock.patch.object(net_pool, "registry", return_value=reg), \
+             mock.patch.object(model_adopt, "engine_state", return_value={
+                 "built": False, "geometry": None, "engine_dir": str(model_adopt.ROOT / "engine"),
+                 "version": None}), \
+             mock.patch.object(engine_build, "start", return_value=(200, {"job": "fakebuild"})), \
+             mock.patch.object(engine_build, "start_shape", return_value=(200, {"job": "fakebuild"})):
+            code, resp = net_pool.model_setup(self.svc, {}, {"id": "nano", "mode": "adopt"})
+        self.assertEqual(code, 200)
+        self.assertEqual(resp["status"], "adopted")
+        self.assertEqual(resp["build_job"], "fakebuild")      # the engine is not built: a build job starts
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["args"][saved["args"].index("--native") + 1], str(model))
+        self.assertEqual(saved["custom"]["files"][0]["path"], str(model))
+        self.assertEqual(saved["tokenizer"], str(tok))        # brought back via the drive remap
+        self.assertIn(str(self.root) + "/llamaModels/NemoChonk/mtp.gguf", saved["custom_args"])
+        self.assertEqual(saved["vision"]["mmproj"], str(mm))  # the row's mmproj, it exists
+        self.assertEqual(saved["vision"]["model"], str(model))
+        self.assertEqual(saved["exe"], str(model_adopt.ROOT / "engine" / "icarus-engine"))
+        self.assertEqual(saved["vision"]["exe"], str(model_adopt.ROOT / "engine" / "icarus-vision"))
+        self.assertNotIn("/old/drive/Icarus-engine/.tools/lib", saved["lib_dirs"])
+        # what could not be brought back is reported, and the old file is kept beside the new one
+        self.assertIn(str(self.root) + "/llamaModels/NemoChonk/mtp.gguf", resp["missing"])
+        self.assertTrue(resp["repaired"])
+        backup = cfg_path.with_name(cfg_path.name + ".pre-adopt")
+        self.assertTrue(backup.exists())
+        self.assertIn("/old/drive", backup.read_text(encoding="utf-8"))
+
+    def test_adopt_without_a_config_409s(self):
+        row, _, _ = self.stale_row()
+        reg = {"models": [row], "active": None, "dirs": []}
+        with mock.patch.object(net_pool, "registry", return_value=reg):
+            code, resp = net_pool.model_setup(self.svc, {}, {"id": "nano", "mode": "adopt"})
+        self.assertEqual(code, 409)
+        self.assertIn("never set up", resp["error"]["message"])
+
+    def test_collision_without_a_mode_409s_and_runs_nothing(self):
+        row, _, _ = self.stale_row()
+        cfg_path, _ = self.stale_config()
+        code, resp, calls = self.call({"id": "nano"}, rows=[row])
+        self.assertEqual(code, 409)
+        self.assertEqual(resp["existing"], str(cfg_path))
+        self.assertIn("adopt", resp["error"]["message"])
+        self.assertIn("overwrite", resp["error"]["message"])
+        self.assertEqual(calls, [])
+
+    def test_unknown_mode_400s(self):
+        row, _, _ = self.stale_row()
+        self.stale_config()
+        code, resp, calls = self.call({"id": "nano", "mode": "frobnicate"}, rows=[row])
+        self.assertEqual(code, 400)
+        self.assertIn("mode", resp["error"]["message"])
+        self.assertEqual(calls, [])
+
+    def test_overwrite_moves_the_config_aside_and_runs_setup(self):
+        row, model, _ = self.stale_row()
+        cfg_path, _ = self.stale_config()
+        code, resp, calls = self.call({"id": "nano", "mode": "overwrite", "context": 196608},
+                                      rows=[row])
+        self.assertEqual(code, 200)
+        self.assertTrue(Path(resp["moved_aside"]).exists())
+        self.assertFalse(cfg_path.exists())                    # the old name is free for setup.py
+        argv, _ = calls[0]
+        self.assertEqual(argv[argv.index("--gguf") + 1], str(model))
+        self.assertEqual(argv[argv.index("--context") + 1], "196608")
+
+    def test_context_choice_reaches_argv(self):
+        code, _, calls = self.call({"id": "ornith-1.5-122b", "context": 131072})
+        self.assertEqual(code, 200)
+        argv, _ = calls[0]
+        self.assertEqual(argv[argv.index("--context") + 1], "131072")
 
 
 if __name__ == "__main__":

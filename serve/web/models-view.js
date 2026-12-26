@@ -31,6 +31,9 @@
     jobs: [],            // install jobs: {id, source, st, progress, gb, speed, error, notified}
     setupFor: null,      // model id whose "Set up" card is open (null = closed)
     setupVision: {},     // id -> bool: desired vision toggle for unconfigured models before Set up
+    setupPlan: null,     // GET models/setup/plan's answer for the open card (null = plain form / older server)
+    setupMode: "",       // "" = fresh setup, "overwrite" = run setup.py fresh over a colliding config
+    setupContext: "",    // the card's context choice ("" = Auto); carried from a colliding config's own
     fetching: false,     // a registry GET is in flight
     sig: "",             // the table's last-rendered signature (a poll must not rebuild it needlessly)
     jobSig: "",
@@ -202,6 +205,16 @@
       `<label class="mv-setup__vis" id="models-setup-vis-wrap" hidden>` +
       `<input type="checkbox" id="models-setup-vis">` +
       `<span id="models-setup-vis-text"></span></label>` +
+      `<div id="models-setup-existing" hidden>` +
+      `<div class="muted" id="models-setup-existing-text"></div>` +
+      `<div class="mv-setup__row">` +
+      `<button type="button" class="st-btn st-btn--primary mv-btn" id="models-setup-adopt" data-i18n="models.setup.existing.adopt">${esc(tr("models.setup.existing.adopt", "Use existing configuration"))}</button>` +
+      `<button type="button" class="st-btn st-btn--secondary mv-btn" id="models-setup-overwrite" data-i18n="models.setup.existing.overwrite">${esc(tr("models.setup.existing.overwrite", "Overwrite…"))}</button>` +
+      `</div></div>` +
+      `<div class="mv-setup__row" id="models-setup-ctx-wrap" hidden>` +
+      `<span class="muted" data-i18n="models.setup.context">${esc(tr("models.setup.context", "Context"))}</span>` +
+      `<select class="st-input" id="models-setup-context" aria-label="${esc(tr("models.setup.context", "Context"))}"></select>` +
+      `</div>` +
       `<code class="mv-setup__cmd" id="models-setup-cmd"></code>` +
       `<div class="mv-setup__row">` +
       `<button type="button" class="st-btn st-btn--primary mv-btn" id="models-setup-go">${esc(tr("models.setup.go", "Run setup"))}</button>` +
@@ -253,6 +266,12 @@
       if (m) syncSetupCmd(m);
       renderTable();
     };
+    $("models-setup-adopt").onclick = () => adoptSetup();
+    $("models-setup-overwrite").onclick = () => chooseOverwrite();
+    $("models-setup-context").onchange = () => {
+      const m = state.models.find((x) => String(x.id) === String(state.setupFor));
+      if (m) syncSetupCmd(m);
+    };
     $("models-engine-build").onclick = () => buildEngine();
     $("models-engine-cancel").onclick = () => cancelEngineBuild();
     $("models-tbody").onclick = (e) => {
@@ -296,14 +315,19 @@
     const hasMm = !!(m && m.mmproj);
     const visOn = state.setupVision[id] !== false;
     const visArg = hasMm ? (visOn ? " --vision yes" : " --vision no") : "";
+    const ctxSel = $("models-setup-context");
+    const ctxArg = ctxSel && ctxSel.value ? ` --context ${ctxSel.value}` : "";
     $("models-setup-cmd").textContent =
-      `icarus add ${(m && m.path) || "?"} --yes --no-start${visArg}`;
+      `icarus add ${(m && m.path) || "?"} --yes --no-start${ctxArg}${visArg}`;
   }
 
   function openSetup(m) {
     const id = m && m.id != null ? String(m.id) : "";
     if (!id) return;
     state.setupFor = id;
+    state.setupPlan = null;
+    state.setupMode = "";
+    state.setupContext = "";
     const name = m.title || m.id || id;
     $("models-setup-title").textContent = tr("models.setup.title", "Set up {name}", {name});
     const visWrap = $("models-setup-vis-wrap"), visBox = $("models-setup-vis"), visTxt = $("models-setup-vis-text");
@@ -318,12 +342,106 @@
     syncSetupCmd(m);
     $("models-setup").hidden = false;
     $("models-setup-go").focus();
+    applySetupPlan();            // the plain form until the plan arrives (an older server keeps it)
+    fetchSetupPlan(id);
   }
 
   function closeSetup() {
     state.setupFor = null;
+    state.setupPlan = null;
+    state.setupMode = "";
     const card = $("models-setup");
     if (card) card.hidden = true;
+  }
+
+  // The Set up card's plan (GET /models/setup/plan, serve/model_adopt.py): an existing configuration for
+  // this model that the registry no longer matches - a moved drive: its recorded files are gone - the
+  // engine the model needs, and the context steps the model's trained length allows.  An older server
+  // has no such route: the card keeps its plain form and Run setup works as it always did.
+  async function fetchSetupPlan(id) {
+    let p = null;
+    try { p = await api("models/setup/plan?id=" + encodeURIComponent(id), {headers: headers()}); }
+    catch (e) { p = null; }
+    if (state.setupFor !== id) return;          // the card moved on while the plan was in flight
+    state.setupPlan = p && p.ok ? p : null;
+    applySetupPlan();
+  }
+
+  function applySetupPlan() {
+    const p = state.setupPlan;
+    const ex = p && p.existing ? p.existing : null;
+    const exWrap = $("models-setup-existing"), ctxWrap = $("models-setup-ctx-wrap");
+    const goBtn = $("models-setup-go"), cmd = $("models-setup-cmd");
+    if (!exWrap || !ctxWrap || !goBtn || !cmd) return;
+    if (ex && state.setupMode !== "overwrite") {
+      const n = Number(ex.files_missing) || 0;
+      exWrap.hidden = false;
+      $("models-setup-existing-text").textContent =
+        tr("models.setup.existing.found",
+           "An existing configuration was found, but the files it records are no longer at those paths{missing}. Its tuning choices (context, GPUs, vision) are kept.",
+           {missing: n ? tr("models.setup.existing.missing", " ({n} files missing)", {n}) : ""});
+      ctxWrap.hidden = true;
+      goBtn.hidden = true;
+      cmd.hidden = true;
+    } else {
+      exWrap.hidden = true;
+      goBtn.hidden = false;
+      cmd.hidden = false;
+      fillSetupContexts(p);
+    }
+  }
+
+  function fillSetupContexts(p) {
+    const sel = $("models-setup-context"), wrap = $("models-setup-ctx-wrap");
+    if (!sel || !wrap) return;
+    sel.textContent = "";
+    sel.add(new Option(tr("models.setup.context.auto", "Auto (setup.py recommends)"), ""));
+    const list = p && Array.isArray(p.contexts) ? p.contexts : [];
+    for (const c of list) sel.add(new Option(`${Math.round(c / 1024)}K`, String(c)));
+    const def = state.setupContext || (p && p.default_context != null ? String(p.default_context) : "");
+    if (def && list.map(String).includes(def)) sel.value = def;
+    wrap.hidden = false;
+  }
+
+  // "Overwrite…": run setup.py fresh.  The server moves the old configuration aside
+  // (<name>.json.replaced-<stamp>); the form starts from the old config's context choice.
+  function chooseOverwrite() {
+    const p = state.setupPlan;
+    const ex = p && p.existing ? p.existing : null;
+    state.setupMode = "overwrite";
+    state.setupContext = ex && ex.context != null ? String(ex.context) : "";
+    applySetupPlan();
+    const sel = $("models-setup-context");
+    if (sel) sel.focus();
+  }
+
+  // "Use existing configuration": POST /models/setup {mode: "adopt"} - the server repairs the config's
+  // paths in place (no setup job), and starts the engine's compile as a build job when it is missing.
+  async function adoptSetup() {
+    const id = state.setupFor;
+    if (!id) return;
+    const btn = $("models-setup-adopt");
+    btn.disabled = true;
+    try {
+      const r = await post("models/setup", {id, mode: "adopt"});
+      const n = r && Array.isArray(r.repaired) ? r.repaired.length : 0;
+      const miss = r && Array.isArray(r.missing) ? r.missing.length : 0;
+      toast("success", tr("models.setup.adopted", "Reused the existing configuration ({n} paths repaired)", {n}));
+      if (miss) toast("info", tr("models.setup.adopted.missing", "{n} recorded paths are still missing on this PC", {n}));
+      const eng = r && r.engine ? r.engine : null;
+      const job = r && r.build_job != null ? String(r.build_job) : "";
+      if (job) {
+        if (eng && eng.geometry) { state.shapeJob = {id, job}; startShapePoll(); }
+        else { state.engineJob = job; startEnginePoll(); }
+        toast("info", tr("models.setup.engine.building", "The engine this model needs is not built - a build job is running"));
+      } else if (eng && !eng.built) {
+        toast("info", tr("models.setup.engine.unbuilt", "The engine this model needs is not built - use the Build button on the engine notice"));
+      }
+      closeSetup();
+      refresh(true);
+    } catch (e) {
+      toast("error", tr("models.setup.failed", "Setup failed"), errText(e));
+    } finally { btn.disabled = false; }
   }
 
   // ------------------------------------------------------------------ rendering
@@ -779,12 +897,18 @@
     btn.disabled = true;
     try {
       const payload = m.mmproj ? {id, vision: state.setupVision[id] !== false} : {id};
+      if (state.setupMode === "overwrite") payload.mode = "overwrite";
+      const ctxSel = $("models-setup-context");
+      if (ctxSel && ctxSel.value) payload.context = Number(ctxSel.value);
       const r = await post("models/setup", payload);
       closeSetup();
       if (r && r.status === "configured") {
         toast("info", tr("models.setup.already", "{name} is already set up - load it any time", {name}));
         refresh();
         return;
+      }
+      if (r && r.moved_aside) {
+        toast("info", tr("models.setup.moved", "The old configuration is kept at {path}", {path: r.moved_aside}));
       }
       const job = r && r.job != null ? String(r.job) : "";
       if (!job) throw new Error(tr("models.setup.noJob", "The server did not return a job id"));
