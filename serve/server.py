@@ -45,6 +45,7 @@ import math
 import os
 import queue
 import re
+import secrets
 import select
 import shutil
 import signal
@@ -1810,6 +1811,17 @@ class StrataEngine:
             self.last.update(offloaded=int(f[15]))
 
     @staticmethod
+    def seeded(sampling: dict | None) -> dict:
+        """A sampled request without a seed of its own gets a random one, once for all its legs (upstream 1e4384073):
+        the plain engine draws an absent seed as 0, so the same prompt gave the same reply every time.  A greedy
+        request and a seed the client (or the config) set stay as they are."""
+        sampling = dict(sampling or {})
+        t, seed = sampling.get("temperature"), sampling.get("seed")
+        if isinstance(t, (int, float)) and float(t) > 0.0 and not (type(seed) is int and seed > 0):
+            sampling["seed"] = 1 + secrets.randbelow(0x7ffffffe)
+        return sampling
+
+    @staticmethod
     def leg_keys(sampling: dict, written: int) -> str:
         """sampling_keys for a leg of a --batch request that continues a reply (a slot after the one-at-a-time path, or
         that path again): the prompt's last `written` tokens are the reply so far, which its grammar goes on from."""
@@ -2259,7 +2271,8 @@ class StrataEngine:
             raise EngineDied("the engine is unavailable; this request was not sent")
         self.progress, self.progress_ms, self.reused = None, 0, 0
         born = self.gen                                 # the engine process this request is sent to
-        keys = self.sampling_keys(sampling or {})
+        sampling = self.seeded(sampling)
+        keys = self.sampling_keys(sampling)
         cache_key = (sampling or {}).get("prompt_cache_key")
         cache_key = cache_key if isinstance(cache_key, str) and cache_key else None
         # logprobs: only a request the server let through (max_tokens 1, see the handler) asks for them here; its LP
@@ -2704,8 +2717,9 @@ class StrataEngine:
         self.prefill_tok_s_mean = None
         self.own_lp_lines(sampling, cancel)             # this request's LP lines only
         # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
-        head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {})} {embeddings}" if embeddings else \
-            f"GEN {int(max_new)}{self.sampling_keys(sampling or {})}"
+        sampling = self.seeded(sampling)
+        head = f"GENI {int(max_new)}{self.sampling_keys(sampling)} {embeddings}" if embeddings else \
+            f"GEN {int(max_new)}{self.sampling_keys(sampling)}"
         if prefill_only:                                 # split serving (serve/split.py): read the prompt, no token
             if embeddings or int(max_new) != 0:
                 raise ValueError("prefill_only is a text prompt and max_new 0")

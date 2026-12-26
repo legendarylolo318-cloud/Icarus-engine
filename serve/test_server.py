@@ -1984,6 +1984,19 @@ class SamplingKeys(unittest.TestCase):
     def keys(self, **sampling):
         return StrataEngine.sampling_keys(sampling).split()
 
+    def test_a_sampled_request_without_a_seed_gets_a_random_one(self):
+        seeds = [StrataEngine.seeded({"temperature": 0.7, "seed": s})["seed"] for s in (None, 0, -3, True) * 8]
+        self.assertTrue(all(type(s) is int and 0 < s < 2 ** 31 for s in seeds), seeds)
+        self.assertGreater(len(set(seeds)), 16)
+        self.assertIn(f"seed={seeds[0]}", self.keys(temperature=0.7, seed=seeds[0]))
+        kept = {"temperature": 0.7, "seed": 7}
+        self.assertEqual(StrataEngine.seeded(kept), kept)          # its own seed repeats a reply
+        for greedy in ({}, None, {"temperature": 0}, {"temperature": 0, "seed": 0}):
+            self.assertEqual(StrataEngine.seeded(greedy), greedy or {})
+        asked = {"temperature": 0.7}
+        StrataEngine.seeded(asked)
+        self.assertEqual(asked, {"temperature": 0.7})              # the caller's dict is not written to
+
     def test_top_k(self):
         self.assertIn("top_k=10", self.keys(temperature=0.7, top_k=10))
         self.assertIn("top_k=64", self.keys(temperature=0.7, top_k=64))
