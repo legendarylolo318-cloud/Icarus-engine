@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <numeric>
 
 namespace strata::core {
@@ -217,6 +218,42 @@ bool SplitSpeed::fit(double& fixed_ms, double& each_ms) const {
     fixed_ms = fixed;
     each_ms = each;
     return true;
+}
+
+bool parse_lend(const char* text, LendCost& cost) {
+    LendCost c;
+    int end = 0;
+    if (std::sscanf(text, "%lf,%lf,%lf%n", &c.own, &c.each, &c.fixed, &end) != 3 || text[end] != '\0') return false;
+    if (!(c.own > 0 && c.each > 0 && c.fixed >= 0 && std::isfinite(c.own + c.each + c.fixed))) return false;
+    cost = c;
+    return true;
+}
+
+void lend_entries(const int32_t* experts, std::vector<LendAt>& at, const LendCost& cost) {
+    struct Own { int32_t expert, rows; bool both; };
+    static thread_local std::vector<Own> own;
+    own.clear();
+    int64_t there = 0;
+    for (size_t i = 0; i < at.size(); ++i) {
+        if (at[i] == LendAt::Parts) ++there;
+        if (at[i] != LendAt::Own && at[i] != LendAt::Both) continue;
+        const auto same = std::find_if(own.begin(), own.end(), [&](const Own& o) { return o.expert == experts[i]; });
+        if (same != own.end()) ++same->rows;
+        else own.push_back({experts[i], 1, at[i] == LendAt::Both});
+    }
+    const auto time = [&](const Own& o) { return cost.own * (1 + 0.2 * (o.rows - 1)); };   // a second row costs a fifth
+    const auto parts = [&](int64_t entries) { return entries > 0 ? cost.fixed + cost.each * (double) entries : 0.0; };
+    double here = 0;
+    for (const Own& o : own) here += time(o);
+    std::stable_sort(own.begin(), own.end(), [](const Own& a, const Own& b) { return a.rows < b.rows; });
+    for (const Own& o : own) {
+        if (!o.both) continue;
+        if (std::max(here - time(o), parts(there + o.rows)) >= std::max(here, parts(there)) - 0.01) break;
+        here -= time(o);
+        there += o.rows;
+        for (size_t i = 0; i < at.size(); ++i)
+            if (at[i] == LendAt::Both && experts[i] == o.expert) at[i] = LendAt::Lent;
+    }
 }
 
 }  // namespace strata::core

@@ -588,6 +588,8 @@ public:
     bool online() const;   ///< one of them at least
     bool holds(int64_t layer, int32_t expert) const;
     bool on_gpu(int64_t layer, int32_t expert) const;
+    /// Every worker of parts is there and holds its part of (layer, expert): they compute it together.
+    bool holds_parts(int64_t layer, int32_t expert) const;
     /// Experts of this machine the workers hold a second copy of, in this order, in the RAM the others leave free: one
     /// can then give its place here to another without having to be read from the files afterwards.  Before assign.
     void set_spares(std::vector<std::pair<int32_t, int32_t>> spares) { spares_ = std::move(spares); }
@@ -628,8 +630,6 @@ public:
 
 private:
     std::string combined() const;
-    /// Every worker of parts is there and holds its part of (layer, expert): they compute it together.
-    bool holds_parts(int64_t layer, int32_t expert) const;
     size_t parts_ = 0;                        ///< the workers of parts at open(); fewer now: no expert is whole in them
     std::vector<uint8_t> part_;               ///< the request's entries computed in parts
     bool any_part_ = false;

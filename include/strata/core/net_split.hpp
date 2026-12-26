@@ -56,4 +56,24 @@ struct SplitSpeed {
     bool fit(double& fixed_ms, double& each_ms) const;
 };
 
+/// XESTRATA_NET_LEND=OWN,EACH,FIXED, in ms: the host's time for an expert, the time of the workers of parts for a routed
+/// entry, and theirs before the first.  Set numbers and not measured ones: who computes a row changes its last digits, and
+/// the same picks are to give the same rows.
+struct LendCost {
+    double own = 0, each = 0, fixed = 0;   ///< own 0: off
+};
+bool parse_lend(const char* text, LendCost& cost);   ///< false: not three numbers, the first two above 0
+
+/// Who computes a routed entry of the CPU's in a layer.
+enum class LendAt : uint8_t {
+    Other,    ///< neither side below
+    Own,      ///< the host, the only one that holds it
+    Both,     ///< the host, and the workers of parts hold a second copy
+    Parts,    ///< the workers of parts
+    Lent,     ///< lend_entries: was Both, the workers of parts compute it
+};
+/// The host's experts with a second copy go to the workers of parts, those with the fewest entries first, as long as the
+/// layer (the later of the two sides) then ends sooner.  All entries of an expert go together.
+void lend_entries(const int32_t* experts, std::vector<LendAt>& at, const LendCost& cost);
+
 }  // namespace strata::core

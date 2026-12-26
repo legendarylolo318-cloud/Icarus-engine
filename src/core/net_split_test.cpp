@@ -95,6 +95,30 @@ int main() {
     for (int i = 0; i < 600; ++i) one.add(1, 0.3);
     check(!one.fit(fixed, each), "one expert every time: the two parts cannot be told apart");
 
+    // the host's experts lent to the workers of parts
+    sc::LendCost lend;
+    check(sc::parse_lend("0.082,0.058,0.33", lend) && lend.own == 0.082 && lend.each == 0.058 && lend.fixed == 0.33, "three times");
+    for (const char* bad : {"", "0", "0.1,0.1", "0.1,0.1,0.3,1", "0.1,0.1,0.3x", "0,0.1,0.3", "0.1,-1,0.3", "0.1,0.1,-0.3", "nan,0.1,0.3", "0.1,inf,0.3"})
+        check(!sc::parse_lend(bad, lend) && lend.own == 0.082, "not three times: refused, nothing written");
+    using At = sc::LendAt;
+    const auto lent = [&](const std::vector<int32_t>& e, std::vector<At> at) { sc::lend_entries(e.data(), at, lend); return at; };
+    const std::vector<int32_t> ids = {1, 2, 3, 4, 5, 6, 7, 8, 1, 9};
+    std::vector<At> all_own(ids.size(), At::Both);
+    all_own[9] = At::Parts;
+    const auto some = lent(ids, all_own);
+    check(some[0] == At::Both && some[8] == At::Both && some[9] == At::Parts, "the expert with two entries stays longest");
+    check(std::count(some.begin(), some.end(), At::Lent) == 2, "8 experts here (0.67 ms), one there (0.39): two go (0.51 / 0.50)");
+    check(lent(ids, all_own) == some, "the same picks, the same choice");
+    check(lent({1, 2}, {At::Both, At::Both}) == std::vector<At>({At::Both, At::Both}), "a short layer waits for no one");
+    std::vector<At> only(ids.size(), At::Own);
+    check(lent(ids, only) == only, "no second copy: nothing goes");
+    std::vector<At> busy(ids.size(), At::Parts);
+    busy[0] = At::Both;
+    check(lent({1, 2, 3, 4, 5, 6, 7, 8, 10, 9}, busy) == busy, "the workers end last already: nothing goes");
+    const auto pair = lent({1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6}, std::vector<At>(12, At::Both));
+    for (size_t i = 0; i < pair.size(); i += 2) check(pair[i] == pair[i + 1], "an expert's entries go together");
+    check(lent({}, {}).empty(), "no entries");
+
     std::printf(failures == 0 ? "net_split_test: PASS\n" : "net_split_test: %d failures\n", failures);
     return failures == 0 ? 0 : 1;
 }

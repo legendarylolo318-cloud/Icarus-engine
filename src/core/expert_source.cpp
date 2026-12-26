@@ -7,6 +7,7 @@
 #include "strata/core/conversation_memory.hpp"
 #include "strata/core/remote_experts.hpp"
 #include "strata/core/net_experts.hpp"
+#include "strata/core/net_split.hpp"
 
 #include "strata/kernels/cpu/canon_expert.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
@@ -3541,6 +3542,29 @@ const int32_t* hide_resident(const ExpertDispatch& d, const int32_t* ids, int64_
         if (kind[i] == -1 && d.src->has_resident(d.layers, ids[i])) mine[(size_t) i] = -2;
     return mine.data();
 }
+
+// XESTRATA_NET_LEND: in a window of a few tokens, experts this machine holds go to the workers of parts
+// (XESTRATA_NET_PARTS), which have second copies of them (XESTRATA_RAM_ADAPT), while the layer then ends sooner.
+void lend_to_parts(const ExpertDispatch& d, const int32_t* ids, int64_t n, const int32_t* kind, std::vector<int32_t>& mine) {
+    static const LendCost cost = [] {
+        LendCost c;
+        const char* v = strata::env_get("NET_LEND");
+        if (v != nullptr && v[0] != '\0' && std::strcmp(v, "0") != 0 && !parse_lend(v, c))
+            std::fprintf(stderr, "icarus: XESTRATA_NET_LEND: three times in ms, as 0.082,0.058,0.33, not '%s': off\n", v);
+        return c;
+    }();
+    if (cost.own <= 0) return;
+    static thread_local std::vector<LendAt> at;
+    at.assign((size_t) n, LendAt::Other);
+    for (int64_t i = 0; i < n; ++i) {
+        if (kind[i] != -1 || ids[i] < 0 || ids[i] >= d.n_expert) continue;
+        const bool parts = d.net->holds_parts(d.layers, ids[i]);
+        if (mine[(size_t) i] == -2) at[(size_t) i] = parts ? LendAt::Both : LendAt::Own;
+        else if (parts) at[(size_t) i] = LendAt::Parts;
+    }
+    lend_entries(ids, at, cost);
+    for (int64_t i = 0; i < n; ++i) if (at[(size_t) i] == LendAt::Lent) mine[(size_t) i] = -1;
+}
 }  // namespace
 
 bool net_recompute(ExpertDispatch& d, const float* x_f, const int32_t* ids, int64_t n_tok, int64_t k, float* out) {
@@ -4600,7 +4624,9 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     if (d.net != nullptr) {   // the entries still left for the CPU that the network worker holds
         static thread_local std::string net_error;
         static thread_local std::vector<int32_t> net_kind;
-        if (!d.net->begin(d.layers, x_f, ids, n_tok, k, hide_resident(d, ids, n, kind, net_kind), net_error, w)) {
+        hide_resident(d, ids, n, kind, net_kind);
+        if (!drafting && n_tok <= 4) lend_to_parts(d, ids, n, kind, net_kind);
+        if (!d.net->begin(d.layers, x_f, ids, n_tok, k, net_kind.data(), net_error, w)) {
             d.failed = true; d.fail = net_error.c_str(); d.fail_layer = d.layers; return;
         }
         for (int64_t i = 0; i < n; ++i) if (d.net->owns(i)) kind[i] = 2;
