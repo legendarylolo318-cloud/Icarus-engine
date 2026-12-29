@@ -9152,7 +9152,8 @@ def make_handler(svc: Service):
                 # for the user's decision, and what was decided
                 if not self._authorized():
                     return
-                self._json(200, first_choice.state())
+                from serve import router_swap
+                self._json(200, first_choice.state(config_dir=router_swap.config_dir(svc)))
                 return
             if path == "/engine/status":
                 # the Models tab's "engine is not built" notice (serve/engine_build.py)

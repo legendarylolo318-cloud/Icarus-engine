@@ -53,15 +53,38 @@ def read(conf: Path | None = None) -> dict:
         return {}
 
 
-def state(conf: Path | None = None) -> dict:
-    """GET /first-choice: what the window needs - is an earlier install waiting for the user's decision, what
-    was decided, and the pending marker's earlier-install details when there is one."""
+def _model_config(path: Path) -> bool:
+    """Whether *path* is a readable Icarus run config (setup.py's model_config rule)."""
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+        return isinstance(cfg, dict) and bool(cfg.get("exe")) and isinstance(cfg.get("args"), list)
+    except (OSError, ValueError):
+        return False
+
+
+def _has_model_config(folder: Path) -> bool:
+    """Look for a model config without importing setup.py or touching the live engine."""
+    try:
+        files = Path(folder).glob("xestrata-*.json")
+        return any(_model_config(p) for p in files if not p.name.endswith(".shared-settings.json"))
+    except OSError:
+        return False
+
+
+def state(conf: Path | None = None, config_dir: Path | None = None) -> dict:
+    """GET /first-choice: the decision window and whether this server still needs first setup.
+
+    A valid run config is persistent server-side install state.  A decision also suppresses auto-open:
+    the existing/fresh window, rather than a new browser client, owns that setup flow.
+    """
     d = read(conf)
     decision = d.get("decision") if isinstance(d.get("decision"), dict) else None
     marker = d.get("pending") if isinstance(d.get("pending"), dict) else None
+    folder = Path(config_dir) if config_dir is not None else _conf(conf)
     return {"ok": True,
             "pending": decision is None and marker is not None,
-            "decision": decision, "previous": marker}
+            "decision": decision, "previous": marker,
+            "setup_required": decision is None and not _has_model_config(folder)}
 
 
 def decide(choice, conf: Path | None = None) -> tuple[int, dict]:

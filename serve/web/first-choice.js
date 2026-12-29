@@ -56,7 +56,7 @@
   // the wizard waits for this window: while a decision is pending (or not yet known) its autoOpen stays out
   function blocksAutoOpen() {
     if (!fetched) return true;                       // not asked yet: let this window decide first
-    return !!(choice && choice.pending);
+    return !!(choice && (choice.pending || choice.setup_required === false));
   }
 
   // ---- the overlay (wizard.css's .wz-* classes; only this window's layout is injected here)

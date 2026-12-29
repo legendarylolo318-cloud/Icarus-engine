@@ -42,6 +42,23 @@ class FirstChoiceTests(unittest.TestCase):
         self.assertFalse(s["pending"])
         self.assertIsNone(s["decision"])
         self.assertIsNone(s["previous"])
+        self.assertTrue(s["setup_required"])
+
+    def test_state_existing_model_config_needs_no_setup(self):
+        (self.conf / "xestrata-test.json").write_text(
+            json.dumps({"exe": "/engine", "args": []}), encoding="utf-8")
+        s = first_choice.state(self.conf)
+        self.assertFalse(s["setup_required"])
+
+    def test_state_shared_settings_and_broken_config_are_not_installed(self):
+        (self.conf / "xestrata-test.shared-settings.json").write_text(
+            json.dumps({"exe": "/engine", "args": []}), encoding="utf-8")
+        (self.conf / "xestrata-broken.json").write_text("{broken", encoding="utf-8")
+        self.assertTrue(first_choice.state(self.conf)["setup_required"])
+
+    def test_state_decision_prevents_auto_open_without_config(self):
+        self._write({"decision": {"choice": "fresh", "at": 1.0}})
+        self.assertFalse(first_choice.state(self.conf)["setup_required"])
 
     def test_state_pending_with_marker(self):
         self._write({"pending": {"path": "/x/xestrata-qwen-iq4_xxs.json", "model": "IQ4_XS"}})
