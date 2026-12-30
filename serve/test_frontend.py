@@ -453,6 +453,28 @@ class ThinkingLevels(unittest.TestCase):
         self.assertTrue(self.render(t, **effort_kwargs("none")).endswith(no_thinking))
         self.assertTrue(self.render(t).endswith("hi" + HARMONY_TURN))
 
+    def test_mistral_extra_brace_between_the_objects_of_a_list(self):
+        from serve.frontend import MistralOutputParser
+        tools = [{"name": "edit"}]
+
+        def read(text, step):
+            p = MistralOutputParser(thinking=False, tools=tools)
+            evs = [e for i in range(0, len(text), step) for e in p.feed(text[i:i + step])] + p.finish("stop")
+            return ([(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"],
+                    "".join(e.text or "" for e in evs if e.kind == "content"))
+        good = '[TOOL_CALLS]edit[ARGS]{"edits": [{"a": "}},{"}, {"b": {"c": 2}}, {"d": 3}], "path": "x"}'
+        bad = good.replace('{"c": 2}}, ', '{"c": 2}}}, ')
+        want = [("edit", {"edits": [{"a": "}},{"}, {"b": {"c": 2}}, {"d": 3}], "path": "x"})]
+        for step in (1, 3, 1000):
+            self.assertEqual(read(good, step), (want, ""))
+            self.assertEqual(read(bad, step), (want, ""))
+            self.assertEqual(read(bad + bad, step), (want * 2, ""))
+        # another mistake is not guessed at: the text stays what the model wrote
+        for text in ('[TOOL_CALLS]edit[ARGS]{"edits": [{"a": 1}}, 2]}', '[TOOL_CALLS]edit[ARGS]{"edits": [{"a": 1}}'):
+            calls, content = read(text, 4)
+            self.assertEqual(calls, [])
+            self.assertEqual(content, text)
+
     def test_mistral_forced_tool_choice_waits_for_think_end(self):
         from serve.frontend import MISTRAL_ARGS, MISTRAL_CALL, MistralOutputParser, forced_call
 

@@ -3389,6 +3389,23 @@ class MistralOutputParser(OutputParser):
     def reasoning_now(self) -> bool:
         return self._in_think or self._expect_think
 
+    def _decode_args(self, s: str) -> tuple[object, int]:
+        """raw_decode of a call's arguments.  One mistake is repaired (upstream #11931): a stray `}` after an object
+        of a list, `[{"a": 1}}, {"b": 2}]`, when a comma and the next object follow it and the whole reads without
+        it."""
+        gone = 0
+        while True:
+            try:
+                obj, end = self._dec.raw_decode(s)
+                return obj, end + gone
+            except json.JSONDecodeError as e:
+                p = e.pos
+                after = s[p + 1:].lstrip()
+                if (s[p:p + 1] != "}" or not s[:p].rstrip().endswith("}") or not after.startswith(",") or
+                        not after[1:].lstrip().startswith("{")):
+                    raise
+                s, gone = s[:p] + s[p + 1:], gone + 1
+
     def _emit_call(self, raw_name: str, obj) -> list[Event]:
         name = raw_name.strip()
         if not self._callable(name):
@@ -3426,7 +3443,7 @@ class MistralOutputParser(OutputParser):
                         self._mbuf, self._in_call = "", False
                     break
                 try:
-                    obj, end_idx = self._dec.raw_decode(s)
+                    obj, end_idx = self._decode_args(s)
                 except json.JSONDecodeError:
                     if final or len(self._mbuf) > RCALL_MAX:
                         events += super().feed(MISTRAL_CALL + self._mbuf)
