@@ -64,7 +64,7 @@ The slot count is an engine start argument (`--batch N`), so changing it while t
   Admissions are taken one at a time, and **the slots decode between prefill's chunks**.
   After each chunk they decode for half as long as the chunk took (`XESTRATA_BATCH_DECODE_SHARE`, default 0.5), so a long prompt slows the others down instead of stopping them.
   The chunks are the ones one uninterrupted read takes, so prefill's arithmetic is unchanged.
-- **A long prompt gives way to a short one**: when a request with a prompt under half as long is waiting, the server sends `BYIELD`.
+- **A long prompt gives way to a short one**: when a request that reads at most half as many tokens is waiting (the next turn of a conversation a slot holds counts with its new tokens only), the server sends `BYIELD`.
   At its next chunk boundary the long read stops, the part read so far is copied into a slot, the short request is admitted, and the long one then goes on from its slot with the same chunks (at most twice per request).
 - **Each slot is a conversation cache.** A finished slot keeps what it holds (the prompt, the answer, and the checkpoint at the prompt's last turn boundary).
   The next turn of that conversation goes to that slot and the engine copies its state back instead of reading the history again.

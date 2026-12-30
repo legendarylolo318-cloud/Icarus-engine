@@ -2153,11 +2153,16 @@ class StrataEngine:
 
     YIELDS_MAX = 2   # #656: how often one request's prompt read gives way to a shorter waiting one
 
-    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, new: bool = False):
+    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, new: bool = False,
+                      text_ids: list[int] | None = None, key: str | None = None):
         """Waits for the control lines (one prompt read at a time), yielding None heartbeats; False when cancelled.
         `after_epoch`: a request whose read gave way lets the requests waiting then go first.
-        `new`: the request's first admission (XESTRATA_ADMIT_SHORT_FIRST orders only these)."""
-        entry = [plen, time.monotonic(), new]           # (length, arrival, ordered: XESTRATA_ADMIT_SHORT_FIRST)
+        `new`: the request's first admission (XESTRATA_ADMIT_SHORT_FIRST orders only these).
+        `text_ids`: the prompt when a slot's K/V can serve its start (None: read whole), `key` its session
+        (_waiter_reads)."""
+        # (length, arrival, ordered: XESTRATA_ADMIT_SHORT_FIRST, the prompt, its session's key); one whose read gave
+        # way holds its slot already, and counts whole
+        entry = [plen, time.monotonic(), new, text_ids if after_epoch is None else None, key]
         with self.slot_cv:
             self.waiting += 1
             self.wait_lens.append(entry)
@@ -2239,10 +2244,31 @@ class StrataEngine:
         with self.slot_cv:
             return sum(1 for b in self.slot_busy if b) == 1 and self.waiting == 0
 
-    def _shorter_waiting(self, plen: int) -> bool:
-        """#656: someone waits for the control lines with a prompt under half this one's: worth giving way to."""
+    def _waiter_reads(self, entry, reader=None) -> int:
+        """The prompt tokens a waiting request (_take_control's entry) would read if it were let in now: all but the
+        start its slot holds (the caller holds slot_cv).  `reader`: the prompt and the session key of a solo read that
+        would give way; its part takes a slot first."""
+        length, ids, key = entry[0], entry[3], entry[4]
+        if ids is None:
+            return length
+        first = self.pick_slot(*reader) if reader is not None else None
+        if reader is not None and first is None:
+            return length
+        if first is not None:
+            self.slot_busy[first] = True
+        try:
+            slot = self.pick_slot(ids, key)
+            return length if slot is None else length - self._held_prefix(slot, ids)
+        finally:
+            if first is not None:
+                self.slot_busy[first] = False
+
+    def _shorter_waiting(self, plen: int, reader=None) -> bool:
+        """#656: someone waits for the control lines who reads at most half as many tokens as this one (`plen`): worth
+        giving way to.  The next turn of a conversation counts with what is new in it, not with its history (upstream
+        #11324)."""
         with self.slot_cv:
-            return any(e[0] * 2 <= plen for e in self.wait_lens)
+            return any(e[0] * 2 <= plen or self._waiter_reads(e, reader) * 2 <= plen for e in self.wait_lens)
 
     def own_lp_lines(self, sampling, cancel, make_current=True):
         """A request asking for logprobs gets LP lines of its own, tagged with its cancel Event and kept on it (one per
@@ -2288,7 +2314,8 @@ class StrataEngine:
         # #1869: the figures of the legs that ended in a hand-back to the solo path (the final DONE adds to them)
         carry = {}
         yielded_legs = []   # prompt reads that gave way before producing output (their figures are summed once)
-        ok = yield from self._take_control(cancel, len(prompt), new=True)
+        text_ids = None if embeddings else prompt
+        ok = yield from self._take_control(cancel, len(prompt), new=True, text_ids=text_ids, key=cache_key)
         if not ok:
             return
         holding, born = True, self.gen                  # (the engine it now has the control lines of)
@@ -2302,7 +2329,8 @@ class StrataEngine:
         try:
             while True:   # a request in a slot that is left alone goes back to the solo path
                 if not holding:
-                    ok = yield from self._take_control(cancel, len(prompt))
+                    ok = yield from self._take_control(cancel, len(prompt), key=cache_key,
+                                                       text_ids=None if embeddings else prompt)
                     if not ok:
                         return
                     holding, born = True, self.gen                  # (the engine it now has the control lines of)
@@ -2328,7 +2356,7 @@ class StrataEngine:
                     def give_way():
                         nonlocal reserved
                         if (reserved is None and not out and not embeddings and yields < self.YIELDS_MAX and
-                                self._shorter_waiting(len(prompt))):
+                                self._shorter_waiting(len(prompt), reader=(prompt, cache_key))):
                             with self.slot_cv:          # the slot the part read will wait in
                                 reserved = self.pick_slot(prompt, cache_key)
                                 if reserved is not None:
@@ -2416,7 +2444,8 @@ class StrataEngine:
                             if cancel.is_set():
                                 return
                             if not holding:
-                                ok = yield from self._take_control(cancel, len(prompt))
+                                ok = yield from self._take_control(cancel, len(prompt), key=cache_key,
+                                                                   text_ids=None if embeddings else prompt)
                                 if not ok:
                                     return
                                 holding, born = True, self.gen
@@ -2444,6 +2473,8 @@ class StrataEngine:
                     if own_lp is not None:
                         self.lp_lines = own_lp
                     self._send(f"{head} {','.join(str(int(t)) for t in prompt)}")
+                    # the tokens its read is worth when others wait (_shorter_waiting)
+                    reads = len(prompt) if embeddings else len(prompt) - self._held_prefix(slot, prompt)
                     self.slot_held[slot] = []               # the admission overwrites what the slot held
                     admission_pending, admission_before = True, self.last
                     phase = "admit"
@@ -2454,7 +2485,7 @@ class StrataEngine:
                     def ask():        # as give_way above, for the slot this admission reads into
                         nonlocal asked
                         if (not asked and not embeddings and yields < self.YIELDS_MAX and
-                                self._shorter_waiting(len(prompt))):
+                                self._shorter_waiting(reads)):
                             self._send(f"BYIELD {slot}")
                             asked = True
                     try:
@@ -2633,6 +2664,28 @@ class StrataEngine:
     SLOT_PREFIX_MIN = 512   # a held prefix shorter than this is not worth unbalancing the pipeline's groups
     TURN_ID = 248045        # <|im_start|>: the engine's default --turn-token (its turn checkpoint sits at the last one)
 
+    def _held_prefix(self, slot: int, prompt: list[int]) -> int:
+        """What of `prompt` the slot's cache serves: the slot's whole held stream (the prompt and what it decoded)
+        when this prompt continues it, else its turn checkpoint - the engine takes one at the last <|im_start|> of a
+        prompt (the next request of the chat renders the history again, but not the reply it decoded or the assistant
+        header), so a prompt that agrees with the held tokens up to there is that chat's next turn too (#2518, upstream
+        dd08a7d0: another slot was picked, and the request there overwrote the chat whose cache the next one needed)."""
+        h = self.slot_held[slot]
+        if not h:
+            return 0
+        if len(h) < len(prompt) and prompt[:len(h)] == h:
+            return len(h)
+        k = len(h) - 1 - h[::-1].index(self.TURN_ID) if self.TURN_ID in h else 0
+        if 0 < k < len(prompt) and prompt[:k] == h[:k]:
+            return k
+        # #52: where the prompt's last message starts (its second-to-last <|im_start|>, before the reply's header).  A
+        # prompt that agrees with a slot up to there is a branch of that slot's chat (its last question replaced),
+        # provided what it shares holds two turns or more: a new chat that shares only the system prompt is not one.
+        # It went to the slot used longest ago, and overwrote the chat that slot held.
+        turns = [i for i, t in enumerate(prompt) if t == self.TURN_ID]
+        last_msg = turns[-2] if len(turns) >= 4 else 0
+        return last_msg if 0 < last_msg <= len(h) and prompt[:last_msg] == h[:last_msg] else 0
+
     def pick_slot(self, prompt: list[int], key: str | None = None) -> int | None:
         """A free slot for `prompt` (the caller holds slot_cv): the one whose held tokens are the longest start of the
         prompt (the engine then reads only the rest), else one the same session (`key`, the request's
@@ -2642,32 +2695,10 @@ class StrataEngine:
         free = [b for b in self.slot_order if not self.slot_busy[b]]
         if not free:
             return None
-        # #52: where the prompt's last message starts (its second-to-last <|im_start|>, before the reply's header).  A
-        # prompt that agrees with a slot up to there is a branch of that slot's chat (its last question replaced),
-        # provided what it shares holds two turns or more: a new chat that shares only the system prompt is not one.
-        turns = [i for i, t in enumerate(prompt) if t == self.TURN_ID]
-        last_msg = turns[-2] if len(turns) >= 4 else 0
-
-        def held_prefix(b):
-            # what of `prompt` the slot's cache serves: the slot's whole held stream (the prompt and what it decoded)
-            # when this prompt continues it, else its turn checkpoint - the engine takes one at the last <|im_start|> of
-            # a prompt (the next request of the chat renders the history again, but not the reply it decoded or the
-            # assistant header), so a prompt that agrees with the held tokens up to there is that chat's next turn
-            # too (#2518, upstream dd08a7d0: another slot was picked, and the request there overwrote the chat whose
-            # cache the next one needed)
-            h = self.slot_held[b]
-            if not h:
-                return 0
-            if len(h) < len(prompt) and prompt[:len(h)] == h:
-                return len(h)
-            k = len(h) - 1 - h[::-1].index(self.TURN_ID) if self.TURN_ID in h else 0
-            if 0 < k < len(prompt) and prompt[:k] == h[:k]:
-                return k
-            # a branch (#52): it went to the slot used longest ago, and overwrote the chat that slot held
-            return last_msg if 0 < last_msg <= len(h) and prompt[:last_msg] == h[:last_msg] else 0
-        best = max(free, key=held_prefix)
+        held = {b: self._held_prefix(b, prompt) for b in free}
+        best = max(free, key=held.__getitem__)
         # without --batch-groups a held prefix of any length is taken, as before
-        if held_prefix(best) >= (self.SLOT_PREFIX_MIN if self.slot_groups > 1 else 1):
+        if held[best] >= (self.SLOT_PREFIX_MIN if self.slot_groups > 1 else 1):
             return best
         own = [b for b in free if key is not None and self.slot_key[b] == key]
         if own:
