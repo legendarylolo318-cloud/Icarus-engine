@@ -61,16 +61,16 @@ tar -xf icarus-contrib-cuda13.4-<version>-linux-x86_64.tar.zst && cd icarus-cont
 ```
 
 ## Building from Source
-See [Compile Icarus from Source](https://github.com/legendarylolo318-cloud/Icarus-engine/blob/main/docs/COMPILE.md)
+See [Compile Icarus from Source](docs/COMPILE.md)
 
 ## Usage
-Starting in router mode (Defualt)
+Starting in router mode (Default)
 ``` bash
-./setup.sh # or python setup.py
+./setup.sh # first run creates .venv; afterwards .venv/bin/python setup.py works too
 ```
 Or start with a model
 ``` bash
-./setup.sh --gguf /path/to/model.gguf # or python setup.py --gguf /path/to/model.gguf
+./setup.sh --gguf /path/to/model.gguf # or .venv/bin/python setup.py --gguf /path/to/model.gguf
 ```
 Model options will be available in the terminal or can be customized before hand with flags
 
@@ -95,32 +95,29 @@ From the terminal:
 ./setup.sh helper
 ```
 <details>
-  <summary>Custom path for the streamed cache over network</summary>
-  
-  ### Edit the systemd service and set a custom cache location
-  
-  ``` bash
-  systemctl --user edit icarus-helper.service  
-  ```
-  ``` bash
-  ###
+<summary>Custom path for the streamed cache over network</summary>
 
-  [Service]
-  ExecStart=
-  ExecStart=(existing flags copied from below) "--cache" "/path/to/exact/cache"
-  
-  ###
-  ```
-  ``` bash
-  systemctl --user daemon-reload && systemctl --user restart icarus-helper.service
-  ```
+### Edit the systemd service and set a custom cache location
+
+`systemctl --user edit` opens an override file (`~/.config/systemd/user/icarus-helper.service.d/override.conf`), which sits on top of the unit setup wrote — don't edit the unit file itself. Paste this into the override, copying the full command from `systemctl --user cat icarus-helper.service` (the empty `ExecStart=` line clears the inherited one, then the new line replaces it with `--cache` added):
+
+```ini
+[Service]
+ExecStart=
+ExecStart=<full existing command> "--cache" "/path/to/exact/cache"
+```
+
+Then reload and restart:
+```bash
+systemctl --user daemon-reload && systemctl --user restart icarus-helper.service
+```
 </details>
 
 ### 2. On your main PC (enter the pairing code shown on the helper)
 In the web UI, go to the "Monitor" tab, make sure role is set to "Main", press "Scan LAN" to scan for PC on network and select discovered IP:PORT address. If you know the IP:PORT for the helper already it can be entered into the respective box manually. Paste the pairing code from the helper pc into the respective box and helper pc should be paired.  
 From the terminal:
 ```
-./setup --pair-helper HOST[:PORT]
+./setup.sh --pair-helper HOST[:PORT]
 ```
 
 **Using multiple helpers (up to 8):** Run `icarus helper` on each extra PC, pair each one from the main PC with `icarus pair <IP>`, and list them comma-separated in your engine flags (or model config `"args"`):
