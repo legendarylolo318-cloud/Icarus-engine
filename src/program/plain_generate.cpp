@@ -10,6 +10,7 @@
 // `tokens: a,b,c`, the generated ids; --dump-logits writes the logits each generated token was chosen from, n_vocab
 // floats a row.  The report goes to stderr.
 #include "strata/program/message_boundary.hpp"
+#include "strata/program/root_boundary.hpp"
 #include "strata/program/conv_cache.hpp"
 #include "strata/program/plain_generate.hpp"
 #include "strata/program/batch_groups.hpp"
@@ -515,10 +516,13 @@ struct ConversationFolder {
               const std::vector<Checkpoint>& all_checks, size_t& bytes, std::string& err) {
         namespace fs = std::filesystem;
         std::vector<Checkpoint> checks = all_checks;
-        // the system prompt's first (the next new chat of the client after a restart starts there), then the longest
+        // the system prompt's first (the next new chat of the client after a restart starts there; the longer of two),
+        // then the longest
         std::sort(checks.begin(), checks.end(), [](const Checkpoint& a, const Checkpoint& b) {
             return a.root != b.root ? a.root : a.len > b.len;
         });
+        const auto rest = std::find_if(checks.begin(), checks.end(), [](const Checkpoint& c) { return !c.root; });
+        if (rest - checks.begin() > 1) std::rotate(checks.begin() + 1, rest, checks.end());
         checks.resize(std::min(checks.size(), (size_t) checkpoints));
         size_t need = snap.bytes() + ids.size() * 4 + id.size() + 64;
         for (const Checkpoint& c : checks) need += c.snap->bytes() + 64;
@@ -2130,8 +2134,18 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
         std::vector<Cut> cuts;
         if (cache.checkpoints > 0) {
             int64_t turn_at = strata::program::last_turn_boundary(ids, resume, cache.turn, cache.tail_role);
-            const int64_t root_at = resume == 0
-                ? strata::program::root_turn_boundary(ids, turn_at, cache.turn, cache.root) : -1;
+            const auto roots = strata::program::root_checkpoint_boundaries(ids, turn_at, cache.turn, cache.root, resume);
+            const int64_t root_at = roots.first;
+            // A template that opens with a system turn of its own (Qwen4's: the thinking level and the tools) writes the
+            // client's system prompt as the next one, so the first turn ends before it, and each new chat read it
+            // again.  The end of those turns is a root too, from the second request that reads it (upstream #12162);
+            // with room for both roots, a pinned prefix and one that rotates.
+            int64_t system_at = -1;
+            if (cache.checkpoints >= (req_pin > 0 ? 4 : 3)) {
+                static strata::program::SeenPrefixes seen;
+                if (roots.system_run > 0 && resume == roots.system_run) seen.used(ids, resume);
+                else if (roots.system_end > 0 && seen.split(ids, roots.system_end, false)) system_at = roots.system_end;
+            }
             int64_t pin_at = -1;
             if (req_pin > 0) {
                 if (cache.checkpoints < 3 || !req_ckpt)
@@ -2158,8 +2172,8 @@ static int plain_serve(strata::core::PlainModel& model, const strata::core::Plai
             const int64_t every = cache.every > 0 ? (cache.every + chunk - 1) / chunk * chunk : 0;
             for (int64_t p = resume + every; req_ckpt && every > 0 && p < (turn_at > 0 ? turn_at : n - 1); p += every)
                 cuts.push_back({p, false, false});
-            for (const int64_t p : {root_at, pin_at, turn_at})
-                if (p > resume) cuts.push_back({p, p == root_at, p == pin_at});
+            for (const int64_t p : {root_at, system_at, pin_at, turn_at})
+                if (p > resume) cuts.push_back({p, p == root_at || p == system_at, p == pin_at});
             // --prompt-cache-tail: one more at the last chunk boundary short of the prompt's end, the first to leave
             if (cache.tail && req_ckpt && every > 0) {
                 const int64_t p = resume + (n - 1 - resume) / chunk * chunk;

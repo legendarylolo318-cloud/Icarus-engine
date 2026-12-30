@@ -1444,6 +1444,8 @@ In practice it is the end of the system prompt, which every chat of the same cli
 The rest rotate by least recent use, so a **new** chat that shares that prefix starts reading after it instead of from token 0.
 A prompt read from the start is also checkpointed at the end of its system prompt when that is 2,048 tokens or more (upstream PR #62 and #65),
 so the root exists for agent clients with long system prompts and tool lists.
+A template that opens with a system turn of its own (Qwen4's: the thinking level and the tools) puts the client's system prompt in the next one.
+The end of those turns is checkpointed as well, from the second request that reads the same one, when it is 2,048 tokens or more past the first (upstream #12162); it is kept as the root is, with `--prompt-cache` 3 or more (4 with a pinned prefix).
 Engine options: `--prompt-cache N` (0 = off), `--prompt-cache-every N`, `--prompt-cache-root N` (0 = no system-prompt checkpoint), `--turn-token ID`.
 `--prompt-cache-every` does not set the size of the pieces a prompt is read in: the checkpoint every N tokens is taken at a chunk boundary of the prefill, and the read goes on.
 What splits a read is the end of the system prompt (`--prompt-cache-root`), the start of the last message, the `XESTRATA_CACHE_MESSAGE_BOUNDARY` boundary and the `"strata_prefix"` boundary (the chunk size is `--prefill`).

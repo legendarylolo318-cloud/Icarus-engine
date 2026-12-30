@@ -24,14 +24,6 @@ inline int64_t last_turn_boundary(const std::vector<T>& ids, int64_t resume, int
     return found;
 }
 
-template <typename T>
-inline int64_t root_turn_boundary(const std::vector<T>& ids, int64_t last, int64_t turn, int64_t minimum) {
-    if (turn < 0 || minimum <= 0) return -1;
-    for (int64_t i = 1; i < last; ++i)
-        if (ids[std::size_t(i)] == turn) return i >= minimum ? i : -1;
-    return -1;
-}
-
 inline int64_t message_checkpoint_boundary(const std::vector<int64_t>& ids, int64_t resume,
         int64_t turn_at, int64_t turn_token, int64_t min_prefix = 8192, int64_t max_tail = 1024) {
     if (resume < 0 || turn_token < 0 || turn_at <= resume || turn_at >= int64_t(ids.size()) ||
