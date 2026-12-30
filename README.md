@@ -60,31 +60,67 @@ sudo dnf install ./icarus-contrib-cuda13.4-<version>.fc44.x86_64.rpm
 tar -xf icarus-contrib-cuda13.4-<version>-linux-x86_64.tar.zst && cd icarus-contrib-*/ && ./install.sh
 ```
 
-**Or build from source** *(~20–40 min first time; [full guide](docs/COMPILE.md)):*
+## Building from Source
+See [Compile Icarus from Source](https://github.com/legendarylolo318-cloud/Icarus-engine/blob/main/docs/COMPILE.md)
 
-```bash
-git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
-cd Icarus-engine
-./setup.sh
+## Usage
+Starting in router mode (Defualt)
+``` bash
+./setup.sh # or python setup.py
 ```
-
-Then run `icarus` and open **<http://127.0.0.1:8095>**. The setup wizard picks a model that fits your hardware automatically.
+Or start with a model
+``` bash
+./setup.sh --gguf /path/to/model.gguf # or python setup.py --gguf /path/to/model.gguf
+```
+Model options will be available in the terminal or can be customized before hand with flags
 
 - OpenAI-compatible API: `http://127.0.0.1:8095/v1` · Anthropic API: `http://127.0.0.1:8095/v1/messages`
-- Useful commands: `icarus setup` (add models/settings), `icarus add FILE` (local GGUF), `icarus inspect FILE`, `icarus pair [IP]`, `icarus chat`, `icarus monitor`, `icarus share` (LAN access), `icarus check`, `icarus bench`, `icarus help`
+- Useful commands: `setup.sh --models-dir`, `setup.sh --check`, `setup.sh --gpu --gpus`, `setup.sh --inspect`, `setup.sh --setup`, `setup.sh --calibrate`
+
+## Updating
+Simply run:
+``` bash
+./update.sh
+```
+Alternatively if updating manually, git pull latest commit, and follow build instructions in [Compile Icarus from Source](https://github.com/legendarylolo318-cloud/Icarus-engine/blob/main/docs/COMPILE.md)
 
 ---
-
 ## Add Helper PCs
 
 Helper PCs need **no model files** — just a wired Ethernet connection.
-
+### 1. On the helper PC
+Start Icarus, open the web UI, go to the "Monitor" tab, change role to "Helper" if not already set, and click "Show pairing code".  
+From the terminal:
 ```bash
-# 1. On the helper PC (from source the first time: ./setup.sh helper)
-icarus helper
+./setup.sh helper
+```
+<details>
+  <summary>Custom path for the streamed cache over network</summary>
+  
+  ### Edit the systemd service and set a custom cache location
+  
+  ``` bash
+  systemctl --user edit icarus-helper.service  
+  ```
+  ``` bash
+  ###
 
-# 2. On your main PC (enter the pairing code shown on the helper)
-icarus connect
+  [Service]
+  ExecStart=
+  ExecStart=(existing flags copied from below) "--cache" "/path/to/exact/cache"
+  
+  ###
+  ```
+  ``` bash
+  systemctl --user daemon-reload && systemctl --user restart icarus-helper.service
+  ```
+</details>
+
+### 2. On your main PC (enter the pairing code shown on the helper)
+In the web UI, go to the "Monitor" tab, make sure role is set to "Main", press "Scan LAN" to scan for PC on network and select discovered IP:PORT address. If you know the IP:PORT for the helper already it can be entered into the respective box manually. Paste the pairing code from the helper pc into the respective box and helper pc should be paired.  
+From the terminal:
+```
+./setup --pair-helper HOST[:PORT]
 ```
 
 **Using multiple helpers (up to 8):** Run `icarus helper` on each extra PC, pair each one from the main PC with `icarus pair <IP>`, and list them comma-separated in your engine flags (or model config `"args"`):
