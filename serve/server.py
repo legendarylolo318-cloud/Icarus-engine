@@ -101,6 +101,7 @@ from serve import skills as skills_api  # noqa: E402
 from serve import tool_parallel  # noqa: E402
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from serve import logit_bias as bias_api  # noqa: E402
+from serve.fifo_lock import FifoLock  # noqa: E402
 from serve import kernel_check  # noqa: E402
 from serve import release_check  # noqa: E402
 from serve import loop_guard  # noqa: E402
@@ -4894,7 +4895,7 @@ class Service:
         self.config_effort = None
         # the model card whose sampling a request with none gets ("qwen4exp", "qwen35moe"): None = greedy as asked
         self.model_arch: str | None = None
-        self.fifo = threading.Lock()
+        self.fifo = FifoLock()                          # the engine's single turn, in arrival order
         self.vram_reserve: int | None = None           # #533: the last POST /v1/vram reserve (None: the start's)
         self.slot_save_path: str | None = None        # --slot-save-path: /slots/0?action=save|restore (off when None)
         self.embeddings = threading.local()           # the current request's image embeddings file (GENI)
@@ -6023,7 +6024,8 @@ class Service:
         if cancel is None:
             self.fifo.acquire()
         else:
-            while not self.fifo.acquire(timeout=0.25):
+            since = time.perf_counter()                 # its place in line, kept between two tries
+            while not self.fifo.acquire(timeout=0.25, since=since):
                 if cancel.is_set():
                     raise ClientGone()
         try:
@@ -6645,7 +6647,7 @@ class Service:
                 got = False
                 try:
                     while not got:
-                        got = self.fifo.acquire(timeout=QUEUE_BEAT_S)
+                        got = self.fifo.acquire(timeout=QUEUE_BEAT_S, since=waiting)     # keeps its place
                         if got:
                             turn.callback(self.fifo.release)
                         elif cancel.is_set():
