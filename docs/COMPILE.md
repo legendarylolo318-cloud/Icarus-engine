@@ -17,7 +17,6 @@ You need on each PC:
 - **GPU:** AMD (RX 6000+), Intel Arc, or NVIDIA.
 - **Disk:** ~30 GB for the build (plus 20–110 GB for models on the main PC).
 - **Time:** 20–40 minutes for the first build (+15 min if setup needs to build its compiler first; it asks before doing so).
-- **Git:** `sudo apt install git`, `sudo dnf install git`, or `sudo pacman -S git`.
 
 | GPU | Build Mode | Notes |
 | --- | --- | --- |
@@ -25,82 +24,123 @@ You need on each PC:
 | **NVIDIA** | `contrib-llvm` | Requires NVIDIA driver + CUDA toolkit |
 
 ---
+## Build Dependencies
+### Core Dependencies
+| Distribution | Install command |
+| --- | --- |
+| Fedora | `sudo dnf install python3 git cmake ninja-build gcc-c++ lld hwloc-devel libzstd-devel libzstd-static openssl-devel opencl-headers blosc2-devel`
+| Ubuntu (26.04) | `sudo apt install python3-venv git cmake ninja-build build-essential lld libhwloc-dev libzstd-dev libssl-dev opencl-headers libblosc2-dev`
+| Arch | `sudo pacman -S python git cmake ninja base-devel lld hwloc zstd openssl opencl-headers blosc2`
 
-## The main PC
+### AMD GPUs
+| Distribution | Install command |
+| --- | --- |
+| Fedora | `sudo dnf install rocm-hip-devel rocm-device-libs rocm-clang rocm-clang-runtime-devel rocblas-devel hipblaslt-devel hipblas-common-devel`
+| Ubuntu (26.04) | `sudo apt install libamdhip64-dev rocm-device-libs-21 clang-21 libclang-rt-21-dev librocblas-dev libhipblaslt-dev libhipblas-common-dev`
+| Arch | `sudo pacman -S hip-runtime-amd rocm-device-libs rocm-llvm rocblas hipblaslt hipblas-common`
 
-### 1. Clone the repository
+### Nvidia GPUs
+| Distribution | Install command |
+| --- | --- |
+| Fedora 45 | `sudo dnf install cuda-toolkit-13-5`
+| Fedora 44 | `sudo dnf install cuda-toolkit-13-4`
+| Ubuntu (26.04) | `sudo apt install nvidia-cuda-toolkit`
+| Arch | `sudo pacman -S cuda`
+
+Specific CUDA toolkits (manual): https://developer.nvidia.com/cuda-downloads
+
+### Intel GPUs
+| Distribution | Install command |
+| --- | --- |
+| Fedora | `sudo dnf install oneapi-level-zero oneapi-level-zero-devel intel-level-zero`
+| Ubuntu (26.04) | `sudo apt install libze1 libze-intel-gpu1 libigc2 libigdfcl2`
+| Arch | `sudo pacman -S level-zero-loader intel-compute-runtime`
+
+## Building
+First clone the repository
 ```bash
 git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
 cd Icarus-engine
 ```
-
-### 2. Run setup
+### Automatic Build/Compilation
+Run the setup script (alternatively with python setup.py)
 ```bash
 ./setup.sh
 ```
-- Press **Enter** to accept the recommended model.
-- Setup lists missing build packages and asks your password to install them.
-- It then compiles the engine, downloads the model, and starts the server. *(Safe to re-run if interrupted — it resumes where it left off.)*
+- On a local network, append `--host` if accessing externally within that network
+- On first launch a setup wizard will have the option to build the engine
+- Alternatively the engine can be compiled in the UI in the "Models" tab if the UI detects no model has been built
 
-### 3. Use it
-Your browser opens <http://127.0.0.1:8095>, and `icarus` works from any terminal:
+### Manual Build/Compilation
+Setup venv and install python deps
+``` bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+Build the compiler (skip if dpclang++ >= 7 is installed and you use free mode)
+``` bash
+.venv/bin/python tools/intel_llvm_build.py --yes            # free
+.venv/bin/python tools/intel_llvm_build.py --contrib --yes  # NVIDIA / contrib
+```
+Fetch pinned llama.cpp (or omit -DSTRATA_GGML_DIR and let CMake FetchContent do it)
+``` bash
+curl -L -o third_party/main/llama.cpp-3cf0325.zip \
+  https://github.com/ggml-org/llama.cpp/archive/3cf03257f219afbe7334045ff7c6a06ac68c627d.zip
+unzip -q -o third_party/main/llama.cpp-3cf0325.zip -d third_party/main/_unpack
+mv third_party/main/_unpack/llama.cpp-3cf03257f219afbe7334045ff7c6a06ac68c627d \
+   third_party/main/llama.cpp
+rm third_party/main/llama.cpp-3cf0325.zip
+```
+#### Free (Intel / AMD) — set HIP_ARCHS for AMD, leave empty for Intel-only
+Note that gfx1200 is used as a AMD placeholder, change with the correct archetecture or leave empty for Intel. HIP_ARCHS with a non-empty flag will compile for AMD and Intel.
+``` bash
+export LD_LIBRARY_PATH=$PWD/.tools/intel-llvm/install/lib:$LD_LIBRARY_PATH
+cmake -G Ninja -DCMAKE_MAKE_PROGRAM="$(command -v ninja)" -S . -B build-xe \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=$PWD/.tools/intel-llvm/install/bin/clang++ \
+  -DCMAKE_C_COMPILER=$PWD/.tools/intel-llvm/install/bin/clang \
+  -DSTRATA_LICENSE=free \
+  -DSTRATA_CUDA_ARCHS= \
+  -DSTRATA_HIP_ARCHS=gfx1200 \
+  -DSTRATA_ONEMKL=OFF \
+  -DSTRATA_ENABLE_XE=ON -DSTRATA_NATIVE_EXPERTS=ON \
+  -DSTRATA_BUILD_TESTS=OFF -DSTRATA_PORTABLE=ON -DSTRATA_CPU_BASELINE=avx2 \
+  -DSTRATA_GGML_DIR=$PWD/third_party/main/llama.cpp
+```
+#### Contrib (NVIDIA; add oneMKL only with an Intel GPU + oneMKL 2026.2)
+Note that gfx1200 is used as a AMD placeholder, change with the correct archetecture or leave empty for Intel. HIP_ARCHS with a non-empty flag will compile for AMD and Intel along side Nvidia.
+``` bash
+export LD_LIBRARY_PATH=$PWD/.tools/intel-llvm-contrib/install/lib:$LD_LIBRARY_PATH
+cmake -G Ninja -DCMAKE_MAKE_PROGRAM="$(command -v ninja)" -S . -B build-xe \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=$PWD/.tools/intel-llvm-contrib/install/bin/clang++ \
+  -DCMAKE_C_COMPILER=$PWD/.tools/intel-llvm-contrib/install/bin/clang \
+  -DSTRATA_LICENSE=contrib \
+  -DSTRATA_CUDA_ARCHS=auto \
+  -DSTRATA_HIP_ARCHS=gfx1200 \
+  -DSTRATA_ONEMKL=ON -DMKL_ROOT=/opt/intel/oneapi/mkl/2026.2 \
+  -DSTRATA_ENABLE_XE=ON -DSTRATA_NATIVE_EXPERTS=ON \
+  -DSTRATA_BUILD_TESTS=OFF -DSTRATA_PORTABLE=ON -DSTRATA_CPU_BASELINE=avx2 \
+  -DSTRATA_GGML_DIR=$PWD/third_party/main/llama.cpp
+  ```
+Build all parts (jobs = max(2, min(cores/2, RAM_GiB/12)))
+``` bash
+cmake --build build-xe \
+  --target strata strata-device strata-image strata-vision icarus-net-worker -j <jobs>
+  ```
 
-| Task | Command |
-| --- | --- |
-| Start Icarus | `icarus` |
-| Terminal chat | `icarus chat` |
-| Swarm mode ([SWARM.md](SWARM.md)) | `icarus chat --swarm 2 "a task"` |
-| Monitor PC &amp; helper load | `icarus monitor` |
-| Add a model / change settings | `icarus change` |
-| List commands | `icarus help` |
-| Update after `git pull` | `./update.sh` |
-
-> [!TIP]
-> If `icarus` isn't found, `~/.local/bin` isn't on your `PATH`. Run `./setup.sh` from the repo folder instead (e.g., `./setup.sh change`).
-
----
-
-## A helper PC
-
-The helper PC needs **no model files** — it just runs a lightweight worker that lends its RAM and GPU over Ethernet.
-
-### 1. Clone the repository
-```bash
-git clone https://github.com/legendarylolo318-cloud/Icarus-engine.git
-cd Icarus-engine
+Install into engine/ (setup also writes engine/BUILD.json; raw build does not)
+``` bash
+cp build-xe/strata            engine/icarus-engine
+cp build-xe/strata-device     engine/icarus-device
+cp build-xe/strata-image      engine/icarus-image
+cp build-xe/strata-vision     engine/icarus-vision
+cp build-xe/icarus-net-worker engine/icarus-net-worker
 ```
 
-### 2. Build, start, and get a pairing code
-```bash
-./setup.sh helper
-```
-First run installs build dependencies and compiles the engine (20–40 min). It then starts a background service, prints the helper's IP address, and displays a one-time pairing code.
+For a more in-depth explanation of the build as well as additional flags refer to [Building Icarus](https://github.com/legendarylolo318-cloud/Icarus-engine/blob/main/docs/BUILD.md)
 
-### 3. Open the firewall
-If a firewall is active, run the port `5555` command printed in step 2.
-
-### 4. Connect from the main PC
-```bash
-icarus connect                    # auto-discover on LAN
-# or specify the IP directly:
-icarus connect 192.168.1.20
-```
-Enter the pairing code when prompted. Setup counts both PCs' memory, recommends a model that fits, and tells you if swapping roles (main vs. helper) would be faster.
-
-### Helper management commands
-
-| Task | Command |
-| --- | --- |
-| Check service status | `icarus helper status` |
-| Show a new pairing code | `icarus helper pair` |
-| Update after `git pull` | `./update.sh` *(rebuilds &amp; restarts automatically)* |
-| Stop &amp; disable helper | `icarus helper off` |
-
-For full networking and tuning details, see [NET_EXPERTS.md](NET_EXPERTS.md).
-
----
-
-## When something goes wrong
+## Troubleshooting
 
 - **"No access to the GPU":** Add your user to the `render` group, then log out and back in:
   ```bash
@@ -111,7 +151,3 @@ For full networking and tuning details, see [NET_EXPERTS.md](NET_EXPERTS.md).
 - **Main PC can't find helper:** Verify `icarus helper status` shows it running, port `5555` is open, and pass the IP address explicitly (`icarus connect 192.168.1.20`).
 
 ---
-
-## Building by hand
-
-For development without `setup.sh`: build the compiler with `tools/intel_llvm_build.py`, then configure and build with CMake. See [BUILD.md](BUILD.md#the-engine) for flags and tests.
