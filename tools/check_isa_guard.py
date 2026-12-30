@@ -64,7 +64,10 @@ WIDE_OBJECTS = ("expert.cpp", "iq_avx512.cpp", "iq_avx2.cpp", "q2_avx2.cpp", "kq
                 # functions in the anonymous namespace, reached only through latent_u_row's cpu_avx512_latent_ok /
                 # cpu_avxvnni_ok / cpu_avx2_ok; the file itself stays on the baseline so the dispatcher and the
                 # scalar form run on any x86-64
-                "latent_rows.cpp")
+                "latent_rows.cpp",
+                # the canonical experts' AVX-VNNI rows (canon_expert_rows.inl, namespace vnni in the anonymous one):
+                # reached only through vnni_on(), cpu_avxvnni_ok
+                "canon_expert.cpp")
 
 # An instruction is "wide" if it is EVEX encoded (first byte 0x62 in 64-bit mode), or one of these VEX / legacy
 # extensions that an AVX2 CPU may lack.  AVX-VNNI is VEX encoded (vpdpbusd, vpdpwssd ...).
@@ -114,6 +117,25 @@ def is_avx2_level(mnemonic, ops):
     return m.startswith("vp") and "ymm" in ops and AVX1_YMM_INTEGER.match(m) is None
 
 
+_INSN_PREFIX = re.compile(r"^(?:\{(?:vex|vex2|vex3|evex|rex|rex2|disp8|disp32)\}|data16|addr32|rep|repe|repne|repz|repnz"
+                          r"|lock)\s+", re.IGNORECASE)
+
+
+def strip_insn_prefix(text):
+    """objdump's text of an instruction -> (mnemonic, operands), without the prefixes it writes before the mnemonic
+    (`{vex} vpdpbusd ...`), which would hide an AVX-VNNI instruction from is_wide."""
+    text = text.strip()
+    while m := _INSN_PREFIX.match(text):
+        text = text[m.end():].lstrip()
+    parts = text.split(None, 1)
+    return (parts[0] if parts else ""), (parts[1] if len(parts) > 1 else "")
+
+
+def object_source(obj):
+    """An object's path, or MSVC's library:member, -> its source file's name (`x/expert.cpp.o` -> `expert.cpp`)."""
+    return re.sub(r"\.(?:o|obj)$", "", re.split(r"[:/\\]", obj)[-1])
+
+
 def is_wide(raw0, mnemonic, ops):
     if raw0 == 0x62 or WIDE_MNEMONIC.match(mnemonic) is not None or WIDE_OPERAND.search(ops) is not None:
         return True
@@ -133,7 +155,7 @@ def judge(name, obj, wide_text, guarded, weak, is_elf):
     if weak:
         return "weak / COMDAT symbol: the linker may pick this wide copy for every caller (ODR)"
     objects = WIDE_OBJECTS + (AVX2_ONLY_OBJECTS if BASELINE == "avx" else ())
-    if obj is not None and not any(obj.endswith(o + ".obj") or obj.endswith(o + ".o") or o in obj for o in objects):
+    if obj is not None and object_source(obj) not in objects:
         return "wide-ISA code outside the wide-ISA translation units (object %s)" % obj
     if anon or base in WIDE_PUBLIC or (BASELINE == "avx" and base in AVX2_PUBLIC):
         return None
@@ -177,12 +199,11 @@ def run_elf(path):
         if len(parts) < 3:
             continue
         raw = parts[1].split()
-        text = parts[2].strip().split(None, 1)
-        if not raw or not text:
+        mnemonic, ops = strip_insn_prefix(parts[2])
+        if not raw or not mnemonic:
             continue
-        ops = text[1] if len(text) > 1 else ""
-        if is_wide(int(raw[0], 16), text[0], ops):
-            e = wide.setdefault((obj, cur), [0, text[0]])
+        if is_wide(int(raw[0], 16), mnemonic, ops):
+            e = wide.setdefault((obj, cur), [0, mnemonic])
             e[0] += 1
     bad = []
     for (obj, name), (n, first) in sorted(wide.items(), key=lambda kv: (kv[0][0] or "", kv[0][1])):
@@ -244,7 +265,7 @@ def run_pe(path, mapf):
     for (b, sym, obj), (n, first, guarded) in sorted(wide.items()):
         why = judge(sym, obj.split(":")[-1], "", guarded, False, False)
         # an inline function defined in a header comes out of the map as `f i`; the wide-ISA files must have none
-        in_wide_obj = any(o in obj for o in WIDE_OBJECTS)
+        in_wide_obj = object_source(obj) in WIDE_OBJECTS
         if why is None and in_wide_obj and not guarded and re.search(r"std@@|\?\$", sym) and "?A0x" not in sym:
             why = "template / std:: instantiation inside a wide-ISA object (COMDAT: the linker may share it)"
         if why:
