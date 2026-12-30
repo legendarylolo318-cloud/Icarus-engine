@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -202,7 +203,7 @@ bool parse_enc(const std::string& line, std::string& img, std::string& out) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+static int read_pictures(int argc, char** argv) {
     std::string mmproj, model, gpu_pci;
     int64_t max_tokens = 0, min_tokens = 0;
     bool gpu = false;
@@ -405,4 +406,20 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
     }
     return 0;
+}
+
+int main(int argc, char** argv) {
+    // an allocation that fails ends in words, not in a crash (upstream #12339): the server passes an ERR line on
+    try {
+        return read_pictures(argc, argv);
+    } catch (const std::bad_alloc&) {
+#if defined(_WIN32)
+        std::printf("ERR the picture reader ran out of memory (Windows has too little of its RAM + page file limit "
+                    "left: close programs or raise the page file)\n");
+#else
+        std::printf("ERR the picture reader ran out of memory\n");
+#endif
+        std::fflush(stdout);
+        return 1;
+    }
 }
