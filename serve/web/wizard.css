@@ -31,6 +31,7 @@
 .wz-body h2 { margin: 0 0 var(--st-s-3); font: 700 var(--st-fs-lg)/1.2 var(--st-font); color: var(--st-ink); }
 .wz-body p { margin: 0 0 var(--st-s-4); font: 400 var(--st-fs-md)/var(--st-lh-body) var(--st-font); color: var(--st-ink-soft); }
 .wz-hint { font-size: var(--st-fs-sm); color: var(--st-ink-muted); }
+.wz-hint a { color: var(--st-accent); }
 
 /* splash / finish */
 .wz-splash { display: flex; flex-direction: column; align-items: center; gap: var(--st-s-3); text-align: center; padding: var(--st-s-6) 0; }

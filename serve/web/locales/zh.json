@@ -1318,5 +1318,6 @@
   "mon.history.switch": "{from} → {to}",
   "mon.history.switchTitle": "模型切换",
   "mon.history.title": "历史记录",
-  "tab.models": "模型"
+  "tab.models": "模型",
+  "wiz.build.deps": "构建依赖：构建前请先安装这些软件包。"
 }

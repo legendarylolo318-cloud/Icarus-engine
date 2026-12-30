@@ -463,6 +463,7 @@
       <p>${esc(state.role === "helper"
         ? trf("wiz.build.helperText", "A helper PC needs the worker compiled and its service started: run icarus helper (or ./setup.sh helper from source) on that PC, then pair it from the main PC's Monitor tab.")
         : trf("wiz.build.text", "Sets the model up for this PC: the engine is compiled the first time (20-40 minutes), then the model is prepared. Progress shows below."))}</p>
+      ${state.role !== "helper" ? `<p class="wz-hint"><a href="https://github.com/legendarylolo318-cloud/Icarus-engine/blob/main/docs/COMPILE.md#build-dependencies" target="_blank" rel="noopener noreferrer">${esc(trf("wiz.build.deps", "Build dependencies: install these packages before building."))}</a></p>` : ""}
       ${state.role !== "helper" && state.models.length > 1 ? `<div class="wz-field">
         <label for="wz-build-model">${esc(trf("wiz.build.model", "Model"))}</label>
         <select class="st-input" id="wz-build-model" ${ph === "running" ? "disabled" : ""}>${state.models.map((m) =>

@@ -49,8 +49,8 @@ ROOT = Path(__file__).resolve().parents[1]   # the repo root: setup.py and serve
 _SHARD = re.compile(r"^(?P<stem>.*)-(?P<i>\d{5})-of-(?P<n>\d{5})(?P<ext>\.gguf)$", re.IGNORECASE)
 _SHARD_TAIL = re.compile(r"-\d{5}-of-\d{5}$", re.IGNORECASE)
 _QUANT = re.compile(r"\b((?:UD-)?(?:IQ\d+_[A-Za-z0-9]+|Q\d+(?:_[A-Za-z0-9]+)*|BF16|F16|F32))\b")
-_SKIP_DIRS = {"node_modules", "__pycache__", ".cache", ".git", "site-packages"}
-_SKIP_PREFIX = ("mmproj", "mtp-", "draft-", "tokenizer", "projector_")
+_SKIP_DIRS = {"node_modules", "__pycache__", ".cache", ".git", "site-packages", "third_party"}
+_SKIP_PREFIX = ("mmproj", "mtp-", "draft-", "tokenizer", "projector_", "ggml-vocab-")
 _SKIP_SUFFIX = (".part", ".tmp", ".incomplete", ".download", ".crdownload")
 _PACK_FILES = ("dense.bin", "native_experts.txt", "experts.v2.bin")
 _VISION_ARCHES = frozenset({"qwen35", "qwen35moe", "sensenova_loop", "nemochonk", "qwen4exp", "qwen38"})
@@ -606,9 +606,18 @@ def _scan(svc, cfg, st, roots):
     used = set()
     rows = []
     for m in _group(files):
-        rows.append(_row_for_gguf(m, used))
+        row = _row_for_gguf(m, used)
+        # a control-vector GGUF (general.architecture == "controlvector") steers a model that
+        # is loaded; it is not itself loadable - never present it as a model row
+        if row.get("family") != "controlvector":
+            rows.append(row)
     for p in packs:
-        rows.append(_row_for_pack(p, used))
+        prow = _row_for_pack(p, used)
+        # a pack is setup's converted form of its source GGUF: when that GGUF is still on disk
+        # the GGUF row is the one to show (a pack-only model, with no GGUF twin, keeps its row)
+        if _slug(prow.get("title") or "") and _slug(prow.get("title") or "") in {_slug(r["title"]) for r in rows}:
+            continue
+        rows.append(prow)
     active = _active_id(cfg, rows)
     ram_free, vram_free = _pool()
     loaded = _loaded(svc)
