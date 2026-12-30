@@ -692,8 +692,8 @@ inline uint64_t tensor_payload_bytes(const TensorInfo& t) {
 // all, and output.weight, token_embd.weight and the PLE table live in shard 2.  So the architecture is checked
 // on `meta()` and a tensor is read from the shard that holds it.
 //
-// Refused at construction: a later shard whose split keys disagree with shard 1's (another model's shard, or a
-// shard renamed into the family), a split model whose tensor directories do not add up to split.tensors.count,
+// Refused at construction: a later shard whose split.count or split.no is not its place's (a shard renamed into
+// the family), a split model whose tensor directories do not add up to split.tensors.count,
 // and a tensor name present in two shards (GGUF has no index to say which one is meant).
 class GgufModel {
 public:
@@ -761,11 +761,11 @@ private:
             const GgufFile& g = *shards_[i];
             const MetaValue* count = g.get("split.count");
             const MetaValue* no = g.get("split.no");
-            const MetaValue* tc = g.get("split.tensors.count");
-            if (!count || !no || count->u != n || no->u != i || (total && (!tc || tc->u != total->u)))
+            // upstream #12271: a shard that replaces another (Unsloth's BF16 one) can keep an old split.tensors.count;
+            // the shards' tensors are counted against the first shard's below.
+            if (!count || !no || count->u != n || no->u != i)
                 throw std::runtime_error("GGUF: " + g.path() + " does not declare itself shard " + std::to_string(i + 1) +
-                                         " of " + std::to_string(n) + " of this model (split.count / split.no / "
-                                         "split.tensors.count)");
+                                         " of " + std::to_string(n) + " of this model (split.count / split.no)");
             tensors += g.directory_count();
         }
         if (total && tensors != total->u)

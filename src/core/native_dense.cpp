@@ -554,7 +554,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
             hc_blocks.push_back(own);
             return own.p;
         };
-        uint64_t split_count = 0, split_tensors = 0;
+        uint64_t split_count = 0, split_tensors = 0, split_found = 0;
         std::set<uint64_t> split_numbers;
         bool have_architecture = false;
         for (const auto& path : shards) {
@@ -571,12 +571,13 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     split_count = count->u;
                     split_tensors = tensors->u;
                 }
-            } else if (!have_architecture || !split_count || !count || !number || !tensors ||
-                       count->u != split_count || number->u == 0 || number->u >= split_count ||
-                       tensors->u != split_tensors) {
+            } else if (!have_architecture || !split_count || !count || !number ||
+                       count->u != split_count || number->u == 0 || number->u >= split_count) {
+                // (its own split.tensors.count may be old, upstream #12271: the shards' tensors are counted below)
                 err = "native dense: additional shard must match the architecture-validated first shard's split metadata";
                 return false;
             }
+            split_found += gguf.directory_count();
             if (number && !split_numbers.insert(number->u).second) {
                 err = "native dense: duplicate split shard number"; return false;
             }
@@ -730,6 +731,11 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 hc_q8_bytes += bytes;
                 hc_q8.emplace_back(&ref, data);
             }
+        }
+        if (split_count > 1 && split_tensors > 0 && split_numbers.size() == split_count && split_found != split_tensors) {
+            err = "native dense: the shards hold " + std::to_string(split_found) + " tensors, but split.tensors.count is " +
+                  std::to_string(split_tensors);
+            return false;
         }
         for (const auto& [name, entry] : g_dense_nq) {
             (void) entry;
