@@ -70,10 +70,24 @@ Size reader_size(int64_t width, int64_t height, int64_t align, int64_t min_token
     return {w, h};
 }
 
+// A picture with transparency goes onto white (upstream f1a5d48b2).  The colour under a transparent pixel is mostly
+// black, so with the alpha dropped dark text on a transparent background was one black area.
+void over_white(std::vector<uint8_t>& rgba) {
+    for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
+        const unsigned a = rgba[i + 3];
+        if (a == 255) continue;
+        for (size_t c = 0; c < 3; ++c) {
+            const unsigned v = rgba[i + c] * a + 255u * (255u - a) + 128u;
+            rgba[i + c] = (uint8_t) ((v + (v >> 8)) >> 8);   // v / 255, rounded
+        }
+        rgba[i + 3] = 255;
+    }
+}
+
 // The picture's planes [3][h][w] in -1 .. 1, the pixels mtmd's qwen3vl preprocessing makes of the same file: its
 // img_tool::resize with PAD_CEIL (the hparams' default, and qwen3vl does not change it) scales the picture to fit the
 // reader's size with its aspect kept - the sides to their ceilings, never past the target - and centres it on a canvas
-// of the pad color (black).  The alpha is dropped: mtmd reads three channels.
+// of the pad color (black).  The alpha is not read: over_white() has put it on white.
 std::vector<float> picture_planes(const std::vector<uint8_t>& rgba, int64_t width, int64_t height, const Size& size) {
     const float scale = std::min((float) size.w / (float) width, (float) size.h / (float) height);
     const int64_t new_w = std::min<int64_t>((int64_t) std::ceil((float) width * scale), size.w);
@@ -355,12 +369,13 @@ static int read_pictures(int argc, char** argv) {
         }
         const auto t0 = std::chrono::steady_clock::now();
         int64_t w = 0, h = 0;
-        const std::vector<uint8_t> rgba = strata::image::load_rgba8(img, w, h, err);
+        std::vector<uint8_t> rgba = strata::image::load_rgba8(img, w, h, err);
         if (rgba.empty() || w <= 0 || h <= 0) {
             std::printf("ERR cannot read the image %s (%s)\n", img.c_str(), err.c_str());
             std::fflush(stdout);
             continue;
         }
+        over_white(rgba);
         const Size sz = target_size(w, h);
         strata::core::VisionOut out;
         try {
