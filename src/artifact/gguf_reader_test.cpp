@@ -45,12 +45,21 @@ void put_str(std::vector<uint8_t>& b, const std::string& s) {
 
 // A GGUF v3 file of F32[8] tensors named `names`, laid out 32 bytes apart from a 32-byte-aligned data start.
 // `header_only`: the file ends right after the tensor directory - no alignment padding, no data.
-std::filesystem::path write_gguf(const std::vector<std::string>& names, bool header_only = false) {
+// `align`: a general.alignment of this value and of GGUF type `align_type` (4: u32, 10: u64, 6: f32), none for nullptr.
+std::filesystem::path write_gguf(const std::vector<std::string>& names, bool header_only = false,
+                                 const uint64_t* align = nullptr, uint32_t align_type = 10) {
     std::vector<uint8_t> b;
     put<uint32_t>(b, 0x46554747u);   // "GGUF"
     put<uint32_t>(b, 3);
     put<uint64_t>(b, names.size());  // n_tensors
-    put<uint64_t>(b, 0);             // n_kv
+    put<uint64_t>(b, align ? 1 : 0);   // n_kv
+    if (align) {
+        put_str(b, "general.alignment");
+        put<uint32_t>(b, align_type);
+        if (align_type == 10) put<uint64_t>(b, *align);
+        else if (align_type == 6) put<float>(b, (float) *align);
+        else put<uint32_t>(b, (uint32_t) *align);
+    }
     for (size_t i = 0; i < names.size(); ++i) {
         put_str(b, names[i]);
         put<uint32_t>(b, 1);         // n_dims
@@ -67,6 +76,22 @@ std::filesystem::path write_gguf(const std::vector<std::string>& names, bool hea
 
 int main() {
     std::printf("gguf_reader_test\n");
+    {   // general.alignment: a power of two, as an integer (upstream 18f63396a)
+        auto opens = [](uint64_t value, uint32_t type) {
+            const auto path = write_gguf({"a"}, false, &value, type);
+            bool ok = true;
+            try {
+                strata::GgufFile g(path.string());
+                ok = g.data_start() % value == 0 && g.data_start() < g.file_size();
+            } catch (const std::exception&) { ok = false; }
+            std::filesystem::remove(path);
+            return ok;
+        };
+        check(opens(32, 4) && opens(32, 10) && opens(8, 4), "general.alignment 32 and 8 open");
+        check(!opens(0, 4) && !opens(48, 4) && !opens(UINT64_MAX, 10) && !opens((1ull << 63) + 32, 10),
+              "0, 48, 2^64-1 and 2^63+32 are refused");
+        check(!opens(32, 6), "a float is refused");
+    }
     {
         const auto path = write_gguf({"blk.0.attn_q.weight", "blk.0.attn_k.weight"});
         std::string err;
