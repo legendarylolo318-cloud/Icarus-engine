@@ -268,6 +268,7 @@ class Tokenizer:
         self._bytes_cache: dict[int, bytes] = {}
         # How far a special-token match can look ahead of where it starts (PromptEncoder's margin).
         self.max_special_len = max((len(t) for t in self.special_tokens), default=1)
+        self._has_nl_special = any("\n" in t for t in self.special_tokens)
 
     @staticmethod
     def _alt(literals: list[str]):
@@ -476,13 +477,18 @@ class Tokenizer:
 
     PIECE_CACHE_MAX = 200_000    # pre-tokenizer pieces remembered (an agent resends its whole history every turn)
 
-    def _encode_plain(self, text: str) -> list[int]:
+    def _encode_plain(self, text: str, marks: list | None = None, base_off: int = 0, base_toks: int = 0) -> list[int]:
+        """`marks` receives resume points inside a long text too (`_encode_matching`): `base_off` and `base_toks` are
+        what stands before this text, in characters and ids."""
         if self.normalizer == "NFC":
             text = unicodedata.normalize("NFC", text)
         out: list[int] = []
         # A piece's ids depend on the piece alone, so repeated pieces (most of a resent conversation) are looked up
         # instead of merged again.  The ids are the ones _bpe gives: this only skips the work.
         cache = self._piece_ids
+        # a normalizer changes the lengths, and a literal with a newline could start before the mark
+        emit = marks is not None and self.normalizer is None and not self._has_nl_special and len(text) >= 1024
+        off, last_mark = 0, -512
         for piece in self._split(text):
             got = cache.get(piece)
             if got is None:
@@ -500,6 +506,14 @@ class Tokenizer:
                 if len(cache) < self.PIECE_CACHE_MAX:
                     cache[piece] = got
             out.extend(got)
+            if emit and marks is not None:
+                # a piece that ends with a newline, before an ASCII character that is no space: no splitting rule
+                # joins text across it, so the encoding can resume here (upstream ecf00f7ff)
+                off += len(piece)
+                if off - last_mark >= 512 and piece[-1:] == "\n" and off < len(text) and text[off].isascii() \
+                        and not text[off].isspace():
+                    marks.append((base_off + off, base_toks + len(out)))
+                    last_mark = off
         return out
 
     def _encode_matching(self, text: str, pat, plain=(), marks: list | None = None) -> list[int]:
@@ -511,10 +525,11 @@ class Tokenizer:
         inside one of the `plain` (start, end) spans is left to the text around it (#537).
 
         `marks`, when given, receives (end of the match in `text`, ids so far) for every match: the points where
-        the encoding of a longer text with the same beginning can resume (PromptEncoder).
+        the encoding of a longer text with the same beginning can resume (PromptEncoder).  A long text between two
+        matches adds some of its line starts.
         """
         if pat is None:
-            return self._encode_plain(text)
+            return self._encode_plain(text, marks)
         out: list[int] = []
         pos = 0
         # Matches arrive in text order. For reusable span sequences, consume each
@@ -537,13 +552,13 @@ class Tokenizer:
             elif plain and any(a <= start < b for a, b in plain):
                 continue
             if start > pos:
-                out.extend(self._encode_plain(text[pos:start]))
+                out.extend(self._encode_plain(text[pos:start], marks, pos, len(out)))
             out.append(self.special_tokens[m.group(0)])
             pos = m.end()
             if marks is not None:
                 marks.append((pos, len(out)))
         if pos < len(text):
-            out.extend(self._encode_plain(text[pos:]))
+            out.extend(self._encode_plain(text[pos:], marks, pos, len(out)))
         return out
 
     def encode(self, text: str, parse_special: bool = False, plain=()) -> list[int]:
@@ -710,6 +725,12 @@ class PromptEncoder:
     afresh, exactly as it does on text[c:] with the spans shifted by c.  Hence encode(new) == ids_old[:ids at c] +
     encode(new[c:]).  The margin matters only for a vocabulary where a literal overlaps another's end; it costs
     re-encoding one short stretch.
+    A long stretch has boundaries of its own (upstream ecf00f7ff): the start of a line whose first character is ASCII
+    and no space.  Every splitting rule ends a piece at that newline, and the one character after it that this rests on
+    is inside the margin, which is at least 1.  So an edit late in a long system prompt or file re-encodes the rest
+    from there, not the whole text.
+
+    Requests that arrive together with the same long new text encode it once: the others wait for it, then reuse it.
 
     A few recent prompts are kept (one per conversation: a prompt replaces the one it continues, that is, one whose
     text it reuses for more than half; a prompt that shares only the template's head with every entry is a new
@@ -723,19 +744,34 @@ class PromptEncoder:
         # (text, plain spans, ids, mark ends, mark counts)
         self.entries: list[tuple[str, tuple, list[int], list[int], list[int]]] = []
         self.lock = threading.Lock()
+        self.cold = threading.Lock()                    # held while a long new text is encoded
         self.last_reused = 0                            # characters taken from an earlier prompt (for tests)
 
-    def encode(self, text: str, plain=(), store: bool = True) -> list[int]:
-        plain = tuple(sorted(plain))
+    COLD_CHARS = 8192            # new text longer than this is encoded by one request at a time
+
+    def _best(self, text: str, plain: tuple):
+        """The kept prompt that shares the most with `text`, and its last boundary inside what they share."""
         with self.lock:
             entries = self.entries                      # replaced, never changed in place
-        margin = self.tok.max_special_len - 1
+        margin = max(1, self.tok.max_special_len - 1)
         src, cut_k = None, -1
         for e in entries:
             same = plain_agree_until(e[1], plain, common_prefix_len(e[0], text))
             k = bisect.bisect_right(e[3], same - margin) - 1   # the last boundary c with c <= same - margin
             if k >= 0 and (src is None or e[3][k] > src[3][cut_k]):
                 src, cut_k = e, k
+        return src, cut_k
+
+    def encode(self, text: str, plain=(), store: bool = True) -> list[int]:
+        plain = tuple(sorted(plain))
+        src, cut_k = self._best(text, plain)
+        if store and len(text) - (src[3][cut_k] if src is not None else 0) > self.COLD_CHARS:
+            with self.cold:
+                src, cut_k = self._best(text, plain)    # what the request before this one has kept meanwhile
+                return self._encode_from(text, plain, store, src, cut_k)
+        return self._encode_from(text, plain, store, src, cut_k)
+
+    def _encode_from(self, text: str, plain: tuple, store: bool, src, cut_k: int) -> list[int]:
         if src is None:
             ids, marks = self.tok.encode_marked(text, parse_special=True, plain=plain)
             ends, counts = [m[0] for m in marks], [m[1] for m in marks]

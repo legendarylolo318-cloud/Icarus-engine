@@ -11,6 +11,8 @@ from __future__ import annotations
 import random
 import re
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -19,7 +21,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.server import ByteTokenizer, MockEngine, Service  # noqa: E402
-from strata_tokenizer import PromptEncoder, plain_agree_until  # noqa: E402
+from strata_tokenizer import (BYTE_TO_UNICODE, PRE_TYPES, PromptEncoder, Tokenizer,  # noqa: E402
+                              plain_agree_until)
 
 
 class ThinkTokenizer(ByteTokenizer):
@@ -161,6 +164,57 @@ class Served(unittest.TestCase):
                 reused += svc.prompts.last_reused > 0
                 msgs.append({"role": "assistant", "content": text()})
         self.assertGreater(reused, 1000)
+
+    LINES = ["def f(x):\n", "    return x\n", "\n", "\n\n", "// a path\n", "/usr/lib\n", "2026 12345\n", "é你好\n", "end.\r\n",
+             "don't\n", "} // x\n", "\t\ttab \n", "MiXeD Case ", "  two  ", "...\n", "1234567", "'s\n", "- item ", "<|im_start|>",
+             "</think>", "\u0301mark\n", "\u2003\n"]
+
+    @staticmethod
+    def bpe(pre):
+        """A byte-level vocabulary with a few merges (two of them join a newline to what stands beside it)."""
+        tokens = [BYTE_TO_UNICODE[b] for b in range(256)]
+        nl = BYTE_TO_UNICODE[10]
+        merges = [f"{a} {b}" for a, b in ((nl, nl), (".", nl), ("e", "t"), ("1", "2"), ("12", "3"), (nl, "/"), ("t", "a"))]
+        tokens += [m.replace(" ", "") for m in merges] + ["<|im_start|>", "</think>"]
+        return Tokenizer(tokens, merges, [1] * (len(tokens) - 2) + [3, 4], pre)
+
+    def test_a_long_text_resumes_at_a_line_start(self):
+        """Upstream ecf00f7ff, for each splitting rule of this engine: an edit late in a long text takes the ids before it
+        from the earlier prompt, and the ids are a full encode's wherever the edit is."""
+        for pre in sorted(PRE_TYPES):
+            tok, rng, late = self.bpe(pre), random.Random(11), 0
+            for conv in range(40):
+                enc = PromptEncoder(tok)
+                text = "".join(rng.choice(self.LINES[:18]) for _ in range(400))
+                for turn in range(6):
+                    plain = tuple((m.start(), m.end()) for m in re.finditer("</think>", text) if rng.random() < 0.5)
+                    with self.subTest(pre=pre, conv=conv, turn=turn):
+                        self.assertEqual(enc.encode(text, plain), tok.encode(text, True, plain))
+                    late += enc.last_reused > 1000
+                    cut = rng.randrange(len(text) // 2, len(text))
+                    text = text[:cut] + "".join(rng.choice(self.LINES) for _ in range(rng.randint(0, 60)))
+            self.assertGreater(late, 60, pre)
+
+    def test_requests_that_arrive_together_encode_a_long_prompt_once(self):
+        tok, whole = self.bpe("qwen35"), []
+        enc, real = PromptEncoder(tok), tok.encode_marked
+
+        def slow(text, *a, **k):
+            whole.append(len(text))
+            time.sleep(0.05)
+            return real(text, *a, **k)
+
+        tok.encode_marked = slow
+        head = "a line of a system prompt\n" * 1000
+        out = {}
+        threads = [threading.Thread(target=lambda i=i: out.update({i: enc.encode(head + f"Task {i}")})) for i in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sum(n > 8192 for n in whole), 1)
+        for i in range(3):
+            self.assertEqual(out[i], tok.encode(head + f"Task {i}", True))
 
 
 if __name__ == "__main__":
