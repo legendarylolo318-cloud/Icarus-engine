@@ -110,6 +110,15 @@ class RoleChunkAfterPrefill(unittest.TestCase):
                          {"total": 1000, "cache": 50, "processed": 100, "time_ms": 25})
         self.assertEqual(sum("role" in c["choices"][0]["delta"] for c in chunks), 1)
 
+    def test_a_waiting_request_does_not_show_another_ones_progress(self):
+        """Queued or waiting for a tool, the engine's progress line is another request's (upstream #12108)."""
+        for why in ("queued", "tool"):
+            svc = FakeSvc([("ping", why), ("ping", None), DONE])
+            svc.engine = SimpleNamespace(progress=(100, 1000), reused=50, progress_ms=25)
+            out = list(openai_chunks(svc, {"return_progress": True}, [1], False, None, 16, None))
+            self.assertIsNone(out[0], why)
+            self.assertEqual(sum("prompt_progress" in c for c in out if c), 1)
+
     def test_unavailable_progress_keeps_stream_closed(self):
         out = stream([("ping", None), "prompt-read", DONE], {"return_progress": True})
         self.assertIsNone(out[0][1])

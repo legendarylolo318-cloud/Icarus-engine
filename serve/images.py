@@ -6898,9 +6898,10 @@ def _make_room(svc, gen: ImageGen, policy: str, need: dict):
                     eng.vram(svc.vram_reserve)
                 return _make_room(svc, gen, "unload", need)
             return "shrunk"
-        except Exception as e:                       # noqa: BLE001 - the job still runs, with what is free
-            gen._say(f"image job: the engine could not give VRAM back ({e}); the job runs with what is free")
-            return None
+        except Exception as e:                       # noqa: BLE001 - unloading still frees the GPU
+            # a job started short of VRAM hung an RTX 3090 (upstream eaf015252, #12624)
+            gen._say(f"image job: the engine could not give VRAM back ({e}); the model is unloaded for it instead")
+            return _make_room(svc, gen, "unload", need)
     if policy == "unload":
         saved = None
         if hasattr(eng, "session_file") and not getattr(eng, "batch", 0):

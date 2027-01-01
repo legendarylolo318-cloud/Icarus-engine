@@ -154,6 +154,18 @@ class UnreadContentParts(unittest.TestCase):
                 got = input_messages({"input": [{"role": "user", "content": "go"}, call[0], item, call[1], *results]})
                 self.assertEqual([m["content"] for m in got if m["role"] == "tool"], ["RESULT-a", "RESULT-b"])
 
+    def test_text_between_the_calls_and_their_outputs_stays_in_the_turn(self):
+        """Upstream a27265a6d (#11839): an adapter that sends a turn's calls before its text."""
+        from serve.responses import input_messages
+        call = {"type": "function_call", "name": "f", "arguments": "{}", "call_id": "a"}
+        said = {"role": "assistant", "content": "I look."}
+        result = {"type": "function_call_output", "call_id": "a", "output": "42"}
+        got = input_messages({"input": [{"role": "user", "content": "go"}, call, said, result, said]})
+        self.assertEqual([m["role"] for m in got], ["user", "assistant", "tool", "assistant"])
+        self.assertEqual(got[1]["content"], "I look.")
+        self.assertEqual(len(got[1]["tool_calls"]), 1)
+        self.assertNotIn("tool_calls", got[3])
+
     def test_function_call_none_or_null_without_functions(self):
         # a null is no field, and function_call "none" without functions is OpenAI's default: an ordinary request
         for req in ({"function_call": "none"}, {"functions": None, "function_call": None}, {"functions": None}):

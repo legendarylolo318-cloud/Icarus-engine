@@ -3135,6 +3135,19 @@ def vision_attempts(cfg: dict) -> list[dict]:
     return out
 
 
+def vision_missing_file(cfg: dict) -> str | None:
+    """The file without which the vision section reads no picture: its reader program (the fallback's counts) or the
+    mmproj; None when they are there.  A reader that starts with the first picture said "images on" without them and then
+    refused every picture (upstream 125654bf9)."""
+    why = None
+    for one in vision_attempts(cfg):
+        gone = next((str(one[k]) for k in ("exe", "mmproj") if one.get(k) and not Path(one[k]).is_file()), None)
+        if gone is None:
+            return None
+        why = why or gone
+    return why
+
+
 def vision_log_size(log=None) -> int:
     """How long the encoder's stderr file is now (0 when there is none): a start reads only what it wrote after this."""
     try:
@@ -3299,13 +3312,15 @@ class Vision:
                 pass
         return min(floor, limit) if limit else floor
 
-    def _ensure_dir(self):
+    def _ensure_dir(self) -> bool:
         """#3370: a temp cleaner (Windows Storage Sense) removes the empty work folder while the encoder is unloaded;
         the next start then failed with WinError 267 for as long as the server lived.  Make it again; pictures cached in
-        it are gone."""
+        it are gone.  -> whether it was missing."""
         if not self.dir.is_dir():
             self.dir.mkdir(parents=True, exist_ok=True)
             self.cache.clear()
+            return True
+        return False
 
     #: a GPU reader whose start failed the GPU runtime's transient way (TRANSIENT_START_MARKS) is tried again before
     #: the CPU reader takes over: upstream a95046690's bounds (12 tries, 18 s of budget, 1 s apart).  A reader that
@@ -3668,7 +3683,8 @@ class Vision:
         has to start for them.  Upstream 9f0794e99.  False on any error (encode() then says what is wrong)."""
         try:
             with self.lock:
-                self._ensure_dir()
+                if not self.dir.is_dir():                  # left missing for encode(), which starts the reader again
+                    self.cache.clear()                     # (upstream ae04ca2db)
                 return all(hashlib.sha256(self.normalize(src if isinstance(src, bytes) else self.load(src)))
                            .hexdigest()[:32] in self.cache for src in sources)
         except (ValueError, OSError):
@@ -3680,7 +3696,11 @@ class Vision:
         data = self.normalize(source if isinstance(source, bytes) else self.load(source))
         key = hashlib.sha256(data).hexdigest()[:32]
         with self.lock:
-            self._ensure_dir()
+            if self._ensure_dir() and self.proc is not None and not self.dead and self.alive():
+                # its work folder is the removed one: it would not see the file written below, and every picture would
+                # fail until the server starts again (upstream #5755)
+                with contextlib.suppress(OSError, RuntimeError):      # a start that fails: the reason is in `dead`
+                    self.restart()
             if key in self.cache:
                 self.cache[key] = self.cache.pop(key)                  # most recently used last
                 return self.cache[key]
@@ -6684,7 +6704,7 @@ class Service:
                         elif cancel.is_set():
                             break
                         else:
-                            yield "ping", None
+                            yield "ping", "queued"
                 except BaseException:                    # the consumer closed us at a ping: no longer queued
                     with self.status_lock:
                         self.status["queued"] -= 1
@@ -7627,7 +7647,7 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
                                       "b64": base64.b64encode(data).decode("ascii")}
                     yield from flush()
                     if worker.is_alive():
-                        yield "ping", None
+                        yield "ping", "tool"
             except GeneratorExit:
                 cancel.set()                             # the client is gone: stop the tool too
                 raise
@@ -7643,7 +7663,7 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
                     runner.join(1.0)
                     yield from flush()
                     if runner.alive():
-                        yield "ping", None
+                        yield "ping", "tool"
                 yield from flush()
             except GeneratorExit:
                 cancel.set()
@@ -8065,7 +8085,9 @@ def _openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cance
         if kind == "ping":
             # a PP line: the prompt is being read and there is nothing to say yet.  It used to be only the SSE comment;
             # now it carries the progress when the client asked, and stays the comment when there is nothing to report.
-            pp = prompt_progress(svc) if want_progress else None
+            # While this request is queued or waits for a tool (`x` says which), the engine's line is another
+            # request's (upstream c1143c518, #12108).
+            pp = prompt_progress(svc) if want_progress and x is None else None
             if pp is not None:
                 yield from first()
             yield None if pp is None else {**chunk({}), "prompt_progress": pp}
@@ -13485,6 +13507,9 @@ def _main() -> int:
                       '(the engine turns --vram-elastic off); keep its VRAM free with "--vram-reserve-mib" on the '
                       "encoder's GPU, or the first picture may not get it", flush=True)
             try:                                        # the GPU reader, or the processor's when it does not start
+                gone = vision_missing_file(vcfg)
+                if gone:
+                    raise FileNotFoundError(f"{gone} is not there")
                 vision = Vision(vcfg, log=open(cfg["log"], "a", encoding="utf-8") if cfg.get("log") else None,
                                 env=env, lazy=lazy)
                 import atexit
